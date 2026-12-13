@@ -1,0 +1,762 @@
+'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { open } = require('./lib/db');
+const ipu = require('./lib/ip');
+const pol = require('./lib/policy');
+const U = require('./lib/util');
+
+const ROLE_RANK = { member: 1, admin: 2, owner: 3 };
+const ONLINE_MS = 70_000;
+const SESSION_MS = 7 * 24 * 3600_000;
+const POLL_WAIT_MS = 25_000;
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+const bad = (m) => new HttpError(400, m);
+
+function createApp(opts = {}) {
+  const cfg = {
+    dbPath: opts.dbPath || process.env.MESHGATE_DB || path.join(__dirname, '..', 'data', 'meshgate.db'),
+    publicUrl: (opts.publicUrl || process.env.MESHGATE_PUBLIC_URL || '').replace(/\/$/, ''),
+    allowSignup: opts.allowSignup ?? process.env.MESHGATE_ALLOW_SIGNUP !== 'false',
+    trustProxy: opts.trustProxy ?? process.env.MESHGATE_TRUST_PROXY === 'true',
+    secureCookies: opts.secureCookies ?? process.env.MESHGATE_SECURE_COOKIES === 'true',
+  };
+  const db = open(cfg.dbPath);
+  const bus = new EventEmitter();
+  bus.setMaxListeners(0);
+  const versions = new Map(); // tenantId -> generation counter
+  const ctxCache = new Map(); // tenantId -> { ver, ctx }
+  const loginAttempts = new Map();
+
+  const bump = (tid) => {
+    versions.set(tid, (versions.get(tid) || 0) + 1);
+    ctxCache.delete(tid);
+    bus.emit(`t:${tid}`);
+  };
+
+  const audit = (tid, actor, action, target = '', detail = '') =>
+    db.run('INSERT INTO audit (tenant_id, actor, action, target, detail, created_at) VALUES (?,?,?,?,?,?)',
+      tid, actor, action, target, typeof detail === 'string' ? detail : JSON.stringify(detail), U.now());
+
+  // ---------- data helpers ----------
+  const parseNode = (n) => n && ({
+    ...n,
+    tags: JSON.parse(n.tags),
+    local_endpoints: JSON.parse(n.local_endpoints),
+    advertised_routes: JSON.parse(n.advertised_routes),
+    approved_routes: JSON.parse(n.approved_routes),
+    is_relay: !!n.is_relay,
+    managed: !!n.managed,
+    disabled: !!n.disabled,
+    ephemeral: !!n.ephemeral,
+  });
+
+  const NODE_SQL = `SELECT n.*, u.email AS owner_email FROM nodes n LEFT JOIN users u ON u.id = n.user_id`;
+
+  function tenantCtx(tid) {
+    const ver = versions.get(tid) || 0;
+    const c = ctxCache.get(tid);
+    if (c && c.ver === ver) return c.ctx;
+    const t = db.get('SELECT * FROM tenants WHERE id = ?', tid);
+    if (!t) throw new HttpError(404, 'organization not found');
+    const nodes = db.all(`${NODE_SQL} WHERE n.tenant_id = ? AND n.disabled = 0`, tid).map(parseNode);
+    const ctx = { nodes, policy: pol.validate(t.policy), tenantCidr: t.cidr };
+    ctx.flows = pol.computeFlows(ctx);
+    ctxCache.set(tid, { ver, ctx });
+    return ctx;
+  }
+
+  function publicNode(n) {
+    return {
+      id: n.id, name: n.name, hostname: n.hostname, os: n.os, ip: n.ip,
+      owner: n.tags.length ? null : n.owner_email || null, userId: n.user_id, tags: n.tags,
+      managed: n.managed, listenPort: n.listen_port, localEndpoints: n.local_endpoints,
+      observedIp: n.observed_ip, publicEndpoint: n.public_endpoint, reachable: n.reachable,
+      directlyReachable: pol.isReachable(n), isRelay: n.is_relay,
+      advertisedRoutes: n.advertised_routes, approvedRoutes: n.approved_routes,
+      ephemeral: n.ephemeral, disabled: n.disabled, agentVersion: n.agent_version,
+      lastSeen: n.last_seen, online: !!n.last_seen && U.now() - n.last_seen < ONLINE_MS, createdAt: n.created_at,
+    };
+  }
+
+  function normRoutes(list) {
+    if (!Array.isArray(list)) throw bad('routes must be a list of CIDRs');
+    return [...new Set(list.map((r) => {
+      if (!ipu.isCidr(r)) throw bad(`invalid route "${r}"`);
+      const c = ipu.normCidr(r);
+      if (c.endsWith('/0')) throw bad('default routes (exit nodes) are not supported');
+      return c;
+    }))];
+  }
+
+  function normTags(list) {
+    if (!Array.isArray(list)) throw bad('tags must be a list');
+    for (const t of list) if (!/^tag:[a-z0-9][a-z0-9-]{0,62}$/.test(t)) throw bad(`invalid tag "${t}" (use tag:name)`);
+    return [...new Set(list)];
+  }
+
+  function uniqueName(tid, base, exceptId = '') {
+    const label = U.hostLabel(base);
+    let name = label, i = 1;
+    while (db.get('SELECT 1 FROM nodes WHERE tenant_id = ? AND name = ? AND id != ?', tid, name, exceptId)) name = `${label}-${++i}`;
+    return name;
+  }
+
+  function createNode(tid, { publicKey, hostname, os, userId, tags, ephemeral, managed, listenPort, advertisedRoutes }) {
+    const t = db.get('SELECT cidr FROM tenants WHERE id = ?', tid);
+    const used = db.all('SELECT ip FROM nodes WHERE tenant_id = ?', tid).map((r) => r.ip);
+    const nodeToken = managed ? U.token('mgn', 32) : null;
+    const node = {
+      id: U.id('node'), ip: ipu.allocate(t.cidr, used), name: uniqueName(tid, hostname),
+    };
+    db.run(`INSERT INTO nodes (id, tenant_id, name, hostname, os, user_id, tags, public_key, token_hash, ip, managed,
+      listen_port, advertised_routes, ephemeral, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    node.id, tid, node.name, String(hostname || ''), String(os || ''), tags.length ? null : userId,
+    JSON.stringify(tags), publicKey, nodeToken ? U.sha256(nodeToken) : null, node.ip, managed ? 1 : 0,
+    listenPort || 51820, JSON.stringify(advertisedRoutes || []), ephemeral ? 1 : 0, U.now());
+    bump(tid);
+    return { ...node, nodeToken };
+  }
+
+  // ---------- request plumbing ----------
+  function send(res, status, body, headers = {}) {
+    const data = body === undefined ? '' : JSON.stringify(body);
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers });
+    res.end(data);
+  }
+
+  function readBody(req) {
+    return new Promise((resolve, reject) => {
+      let size = 0; const chunks = [];
+      req.on('data', (c) => {
+        size += c.length;
+        if (size > 1_000_000) { reject(new HttpError(413, 'body too large')); req.destroy(); return; }
+        chunks.push(c);
+      });
+      req.on('end', () => {
+        if (!chunks.length) return resolve({});
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { reject(bad('invalid JSON body')); }
+      });
+      req.on('error', reject);
+    });
+  }
+
+  const cookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';').map((c) => c.trim().split('=')).filter((p) => p[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
+
+  const clientIp = (req) => {
+    let a = cfg.trustProxy && req.headers['x-forwarded-for'] ? req.headers['x-forwarded-for'].split(',')[0].trim() : req.socket.remoteAddress;
+    if (a && a.startsWith('::ffff:')) a = a.slice(7);
+    return a;
+  };
+
+  function sessionUser(req) {
+    const tok = cookies(req).mg_session;
+    if (!tok) return null;
+    const s = db.get('SELECT * FROM sessions WHERE token_hash = ?', U.sha256(tok));
+    if (!s || s.expires_at < U.now()) return null;
+    return db.get('SELECT id, email, name, is_superadmin, must_change_password FROM users WHERE id = ?', s.user_id);
+  }
+
+  function requireUser(req) {
+    if (!req.user) throw new HttpError(401, 'sign in required');
+    return req.user;
+  }
+
+  function roleIn(user, tid) {
+    if (user.is_superadmin) return 'owner';
+    return db.get('SELECT role FROM memberships WHERE tenant_id = ? AND user_id = ?', tid, user.id)?.role || null;
+  }
+
+  function requireRole(req, tid, min) {
+    const user = requireUser(req);
+    const role = roleIn(user, tid);
+    if (!role || !db.get('SELECT 1 FROM tenants WHERE id = ?', tid)) throw new HttpError(404, 'organization not found');
+    if (ROLE_RANK[role] < ROLE_RANK[min]) throw new HttpError(403, `requires ${min} role`);
+    return role;
+  }
+
+  function nodeAuth(req) {
+    const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
+    if (!m) throw new HttpError(401, 'missing node token');
+    const n = parseNode(db.get(`${NODE_SQL} WHERE n.token_hash = ?`, U.sha256(m[1])));
+    if (!n) throw new HttpError(401, 'unknown node token (node deleted?)');
+    return n;
+  }
+
+  function startSession(res, userId) {
+    const tok = U.token('mgs', 32);
+    db.run('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)', U.sha256(tok), userId, U.now() + SESSION_MS);
+    res.setHeader('set-cookie', `mg_session=${tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}${cfg.secureCookies ? '; Secure' : ''}`);
+  }
+
+  function rateLimit(key) {
+    const t = U.now();
+    const a = (loginAttempts.get(key) || []).filter((x) => t - x < 15 * 60_000);
+    if (a.length >= 10) throw new HttpError(429, 'too many attempts, try again later');
+    a.push(t); loginAttempts.set(key, a);
+  }
+
+  function validPassword(pw) {
+    if (typeof pw !== 'string' || pw.length < 10) throw bad('password must be at least 10 characters');
+    return pw;
+  }
+
+  function createTenant(name, cidr, ownerId) {
+    const nm = String(name || '').trim();
+    if (!nm) throw bad('organization name is required');
+    const range = cidr ? ipu.normCidr(cidr) : '100.64.0.0/10';
+    const bits = ipu.parseCidr(range).bits;
+    if (bits > 24 || bits < 8) throw bad('address range must be between /8 and /24');
+    let slug = U.slugify(nm), i = 1;
+    while (db.get('SELECT 1 FROM tenants WHERE slug = ?', slug)) slug = `${U.slugify(nm)}-${++i}`;
+    const t = { id: U.id('org'), name: nm, slug, cidr: range };
+    db.run('INSERT INTO tenants (id, name, slug, cidr, policy, created_at) VALUES (?,?,?,?,?,?)',
+      t.id, nm, slug, range, JSON.stringify(pol.DEFAULT_POLICY, null, 2), U.now());
+    if (ownerId) db.run('INSERT INTO memberships (tenant_id, user_id, role, created_at) VALUES (?,?,?,?)', t.id, ownerId, 'owner', U.now());
+    return t;
+  }
+
+  // ---------- routes ----------
+  const routes = [];
+  const route = (method, pattern, handler) => {
+    const keys = [];
+    const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
+    routes.push({ method, re, keys, handler });
+  };
+
+  // ---- public / auth
+  route('GET', '/api/config', () => ({
+    allowSignup: cfg.allowSignup || !db.get('SELECT 1 FROM users LIMIT 1'),
+    needsSetup: !db.get('SELECT 1 FROM users LIMIT 1'),
+  }));
+
+  route('POST', '/api/auth/signup', ({ body, res }) => {
+    const first = !db.get('SELECT 1 FROM users LIMIT 1');
+    if (!first && !cfg.allowSignup) throw new HttpError(403, 'sign-up is disabled; ask an admin to invite you');
+    const email = String(body.email || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('valid email is required');
+    if (db.get('SELECT 1 FROM users WHERE email = ?', email)) throw new HttpError(409, 'an account with that email already exists');
+    validPassword(body.password);
+    const uid = U.id('usr');
+    return db.tx(() => {
+      db.run('INSERT INTO users (id, email, name, password_hash, is_superadmin, created_at) VALUES (?,?,?,?,?,?)',
+        uid, email, String(body.name || email.split('@')[0]).slice(0, 80), U.hashPassword(body.password), first ? 1 : 0, U.now());
+      const t = createTenant(body.orgName || `${email.split('@')[1]}`, body.cidr, uid);
+      audit(t.id, email, 'org.create', t.name);
+      startSession(res, uid);
+      return { ok: true, tenantId: t.id };
+    });
+  });
+
+  route('POST', '/api/auth/login', ({ body, req, res }) => {
+    rateLimit(`${clientIp(req)}|${String(body.email).toLowerCase()}`);
+    const u = db.get('SELECT * FROM users WHERE email = ?', String(body.email || '').trim());
+    if (!u || !U.verifyPassword(String(body.password || ''), u.password_hash)) throw new HttpError(401, 'wrong email or password');
+    startSession(res, u.id);
+    return { ok: true };
+  });
+
+  route('POST', '/api/auth/logout', ({ req, res }) => {
+    const tok = cookies(req).mg_session;
+    if (tok) db.run('DELETE FROM sessions WHERE token_hash = ?', U.sha256(tok));
+    res.setHeader('set-cookie', 'mg_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+    return { ok: true };
+  });
+
+  route('GET', '/api/me', ({ req }) => {
+    const u = requireUser(req);
+    const tenants = u.is_superadmin
+      ? db.all(`SELECT t.id, t.name, t.slug, COALESCE(m.role, 'owner') AS role FROM tenants t
+                LEFT JOIN memberships m ON m.tenant_id = t.id AND m.user_id = ? ORDER BY t.name`, u.id)
+      : db.all(`SELECT t.id, t.name, t.slug, m.role FROM memberships m JOIN tenants t ON t.id = m.tenant_id
+                WHERE m.user_id = ? ORDER BY t.name`, u.id);
+    return { user: { id: u.id, email: u.email, name: u.name, superadmin: !!u.is_superadmin, mustChangePassword: !!u.must_change_password }, tenants, allowCreateOrg: cfg.allowSignup || !!u.is_superadmin };
+  });
+
+  route('POST', '/api/me/password', ({ req, body }) => {
+    const u = requireUser(req);
+    const row = db.get('SELECT password_hash FROM users WHERE id = ?', u.id);
+    if (!U.verifyPassword(String(body.current || ''), row.password_hash)) throw new HttpError(401, 'current password is wrong');
+    db.run('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?', U.hashPassword(validPassword(body.password)), u.id);
+    return { ok: true };
+  });
+
+  // ---- tenants
+  route('POST', '/api/tenants', ({ req, body }) => {
+    const u = requireUser(req);
+    if (!cfg.allowSignup && !u.is_superadmin) throw new HttpError(403, 'only platform admins can create organizations');
+    const t = db.tx(() => createTenant(body.name, body.cidr, u.id));
+    audit(t.id, u.email, 'org.create', t.name);
+    return t;
+  });
+
+  route('GET', '/api/t/:tid', ({ req, p }) => {
+    const role = requireRole(req, p.tid, 'member');
+    const t = db.get('SELECT id, name, slug, cidr, created_at FROM tenants WHERE id = ?', p.tid);
+    const nodes = db.all('SELECT last_seen, advertised_routes, approved_routes FROM nodes WHERE tenant_id = ?', p.tid);
+    const pendingRoutes = nodes.reduce((a, n) => a + JSON.parse(n.advertised_routes).filter((r) => !JSON.parse(n.approved_routes).includes(r)).length, 0);
+    return {
+      ...t, role,
+      stats: {
+        nodes: nodes.length,
+        online: nodes.filter((n) => n.last_seen && U.now() - n.last_seen < ONLINE_MS).length,
+        pendingRoutes,
+        members: db.get('SELECT COUNT(*) AS c FROM memberships WHERE tenant_id = ?', p.tid).c,
+      },
+    };
+  });
+
+  route('PATCH', '/api/t/:tid', ({ req, p, body }) => {
+    requireRole(req, p.tid, 'admin');
+    const name = String(body.name || '').trim();
+    if (!name) throw bad('name is required');
+    db.run('UPDATE tenants SET name = ? WHERE id = ?', name, p.tid);
+    audit(p.tid, req.user.email, 'org.rename', name);
+    return { ok: true };
+  });
+
+  route('DELETE', '/api/t/:tid', ({ req, p, body }) => {
+    requireRole(req, p.tid, 'owner');
+    const t = db.get('SELECT slug FROM tenants WHERE id = ?', p.tid);
+    if (body.confirm !== t.slug) throw bad(`type the organization slug "${t.slug}" to confirm`);
+    db.run('DELETE FROM tenants WHERE id = ?', p.tid);
+    bump(p.tid);
+    return { ok: true };
+  });
+
+  // ---- nodes
+  route('GET', '/api/t/:tid/nodes', ({ req, p }) => {
+    requireRole(req, p.tid, 'member');
+    return db.all(`${NODE_SQL} WHERE n.tenant_id = ? ORDER BY n.name`, p.tid).map(parseNode).map(publicNode);
+  });
+
+  function getNode(tid, nid) {
+    const n = parseNode(db.get(`${NODE_SQL} WHERE n.tenant_id = ? AND n.id = ?`, tid, nid));
+    if (!n) throw new HttpError(404, 'machine not found');
+    return n;
+  }
+
+  route('PATCH', '/api/t/:tid/nodes/:nid', ({ req, p, body }) => {
+    const role = requireRole(req, p.tid, 'member');
+    const n = getNode(p.tid, p.nid);
+    const isAdmin = ROLE_RANK[role] >= ROLE_RANK.admin;
+    const own = n.user_id === req.user.id && !n.tags.length;
+    const set = {};
+    if (body.name !== undefined) {
+      if (!isAdmin && !own) throw new HttpError(403, 'you can only rename your own machines');
+      const nm = U.hostLabel(body.name);
+      if (db.get('SELECT 1 FROM nodes WHERE tenant_id = ? AND name = ? AND id != ?', p.tid, nm, n.id)) throw new HttpError(409, `name "${nm}" is taken`);
+      set.name = nm;
+    }
+    const adminFields = ['tags', 'approvedRoutes', 'isRelay', 'reachable', 'publicEndpoint', 'disabled'];
+    if (adminFields.some((f) => body[f] !== undefined) && !isAdmin) throw new HttpError(403, 'requires admin role');
+    if (body.tags !== undefined) {
+      set.tags = JSON.stringify(normTags(body.tags));
+      if (!JSON.parse(set.tags).length && !n.user_id) set.user_id = req.user.id; // untagging hands it to the editor
+    }
+    if (body.approvedRoutes !== undefined) {
+      const r = normRoutes(body.approvedRoutes);
+      const notAdv = r.filter((x) => !n.advertised_routes.includes(x));
+      if (notAdv.length) throw bad(`not advertised by this machine: ${notAdv.join(', ')}`);
+      set.approved_routes = JSON.stringify(r);
+    }
+    if (body.isRelay !== undefined) set.is_relay = body.isRelay ? 1 : 0;
+    if (body.reachable !== undefined) {
+      if (!['auto', 'yes', 'no'].includes(body.reachable)) throw bad('reachable must be auto, yes or no');
+      set.reachable = body.reachable;
+    }
+    if (body.publicEndpoint !== undefined) {
+      const e = body.publicEndpoint ? String(body.publicEndpoint).trim() : null;
+      if (e && !/^[A-Za-z0-9.-]+:\d{1,5}$/.test(e)) throw bad('public endpoint must look like host:port');
+      set.public_endpoint = e;
+    }
+    if (body.disabled !== undefined) set.disabled = body.disabled ? 1 : 0;
+    const keys = Object.keys(set);
+    if (!keys.length) throw bad('nothing to update');
+    db.run(`UPDATE nodes SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => set[k]), n.id);
+    audit(p.tid, req.user.email, 'machine.update', n.name, body);
+    bump(p.tid);
+    return publicNode(getNode(p.tid, n.id));
+  });
+
+  route('DELETE', '/api/t/:tid/nodes/:nid', ({ req, p }) => {
+    const role = requireRole(req, p.tid, 'member');
+    const n = getNode(p.tid, p.nid);
+    if (ROLE_RANK[role] < ROLE_RANK.admin && n.user_id !== req.user.id) throw new HttpError(403, 'you can only remove your own machines');
+    db.run('DELETE FROM nodes WHERE id = ?', n.id);
+    audit(p.tid, req.user.email, 'machine.delete', n.name);
+    bump(p.tid);
+    return { ok: true };
+  });
+
+  route('GET', '/api/t/:tid/nodes/:nid/netmap', ({ req, p }) => {
+    requireRole(req, p.tid, 'admin');
+    const n = getNode(p.tid, p.nid);
+    if (n.disabled) return { disabled: true };
+    return pol.buildNetmap(n.id, tenantCtx(p.tid));
+  });
+
+  function wgQuickConfig(nm, privateKey) {
+    const lines = ['[Interface]', `# ${nm.self.name} — generated by Meshgate. Re-download after network changes.`,
+      `PrivateKey = ${privateKey}`, `Address = ${nm.self.ip}/32`, ''];
+    for (const peer of nm.peers) {
+      lines.push('[Peer]', `# ${peer.name}${peer.relayFor.length ? ` (relays for ${peer.relayFor.join(', ')})` : ''}`,
+        `PublicKey = ${peer.publicKey}`, `AllowedIPs = ${peer.allowedIps.join(', ')}`);
+      if (peer.endpoint) lines.push(`Endpoint = ${peer.endpoint}`);
+      lines.push('PersistentKeepalive = 25', '');
+    }
+    return lines.join('\n');
+  }
+
+  // Devices that cannot run the agent (phones, appliances): server generates a key and a static config.
+  route('POST', '/api/t/:tid/manual-devices', ({ req, p, body }) => {
+    const role = requireRole(req, p.tid, 'member');
+    const tags = normTags(body.tags || []);
+    if (tags.length && ROLE_RANK[role] < ROLE_RANK.admin) throw new HttpError(403, 'only admins can create tagged devices');
+    const kp = U.wgKeypair();
+    const node = createNode(p.tid, { publicKey: kp.publicKey, hostname: body.name || 'phone', os: body.os || 'manual', userId: req.user.id, tags, managed: false });
+    audit(p.tid, req.user.email, 'machine.create_manual', node.name);
+    const nm = pol.buildNetmap(node.id, tenantCtx(p.tid));
+    return { node: publicNode(getNode(p.tid, node.id)), config: wgQuickConfig(nm, kp.privateKey) };
+  });
+
+  route('GET', '/api/t/:tid/nodes/:nid/config', ({ req, p }) => {
+    const role = requireRole(req, p.tid, 'member');
+    const n = getNode(p.tid, p.nid);
+    if (ROLE_RANK[role] < ROLE_RANK.admin && n.user_id !== req.user.id) throw new HttpError(403, 'not your machine');
+    return { config: wgQuickConfig(pol.buildNetmap(n.id, tenantCtx(p.tid)), '<paste this device\'s existing private key>') };
+  });
+
+  route('GET', '/api/t/:tid/graph', ({ req, p }) => {
+    requireRole(req, p.tid, 'member');
+    const ctx = tenantCtx(p.tid);
+    return { nodes: ctx.nodes.map(publicNode), edges: pol.edges(ctx) };
+  });
+
+  // ---- auth keys
+  route('GET', '/api/t/:tid/keys', ({ req, p }) => {
+    const role = requireRole(req, p.tid, 'member');
+    const rows = db.all(`SELECT k.*, u.email AS creator FROM auth_keys k LEFT JOIN users u ON u.id = k.created_by
+      WHERE k.tenant_id = ? ${ROLE_RANK[role] < 2 ? 'AND k.created_by = ?' : ''} ORDER BY k.created_at DESC`,
+    ...(ROLE_RANK[role] < 2 ? [p.tid, req.user.id] : [p.tid]));
+    return rows.map((k) => ({
+      id: k.id, prefix: k.prefix, description: k.description, reusable: !!k.reusable, ephemeral: !!k.ephemeral,
+      tags: JSON.parse(k.tags), creator: k.creator, expiresAt: k.expires_at, usedCount: k.used_count,
+      revoked: !!k.revoked, createdAt: k.created_at,
+      status: k.revoked ? 'revoked' : k.expires_at < U.now() ? 'expired' : (!k.reusable && k.used_count) ? 'used' : 'active',
+    }));
+  });
+
+  route('POST', '/api/t/:tid/keys', ({ req, p, body }) => {
+    const role = requireRole(req, p.tid, 'member');
+    const tags = normTags(body.tags || []);
+    if (tags.length && ROLE_RANK[role] < ROLE_RANK.admin) throw new HttpError(403, 'only admins can create tagged keys');
+    const days = Math.min(Math.max(+body.expiryDays || 7, 1), 365);
+    const key = U.token('mgk', 24);
+    const row = { id: U.id('key'), prefix: key.slice(0, 12) };
+    db.run(`INSERT INTO auth_keys (id, tenant_id, key_hash, prefix, description, reusable, ephemeral, tags, created_by, expires_at, created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`, row.id, p.tid, U.sha256(key), row.prefix, String(body.description || '').slice(0, 120),
+    body.reusable ? 1 : 0, body.ephemeral ? 1 : 0, JSON.stringify(tags), req.user.id, U.now() + days * 86400_000, U.now());
+    audit(p.tid, req.user.email, 'authkey.create', row.prefix, { reusable: !!body.reusable, ephemeral: !!body.ephemeral, tags });
+    return { ...row, key };
+  });
+
+  route('DELETE', '/api/t/:tid/keys/:kid', ({ req, p }) => {
+    const role = requireRole(req, p.tid, 'member');
+    const k = db.get('SELECT * FROM auth_keys WHERE id = ? AND tenant_id = ?', p.kid, p.tid);
+    if (!k) throw new HttpError(404, 'key not found');
+    if (ROLE_RANK[role] < 2 && k.created_by !== req.user.id) throw new HttpError(403, 'not your key');
+    db.run('UPDATE auth_keys SET revoked = 1 WHERE id = ?', k.id);
+    audit(p.tid, req.user.email, 'authkey.revoke', k.prefix);
+    return { ok: true };
+  });
+
+  // ---- policy
+  route('GET', '/api/t/:tid/policy', ({ req, p }) => {
+    requireRole(req, p.tid, 'member');
+    return { policy: db.get('SELECT policy FROM tenants WHERE id = ?', p.tid).policy };
+  });
+
+  function previewPolicy(tid, text) {
+    let policy;
+    try { policy = pol.validate(text); } catch (e) { throw bad(`policy error: ${e.message}`); }
+    const base = tenantCtx(tid);
+    const ctx = { nodes: base.nodes, policy, tenantCidr: base.tenantCidr };
+    ctx.flows = pol.computeFlows(ctx);
+    return { policy, ctx };
+  }
+
+  route('POST', '/api/t/:tid/policy/preview', ({ req, p, body }) => {
+    requireRole(req, p.tid, 'member');
+    const { ctx } = previewPolicy(p.tid, String(body.policy || ''));
+    return { ok: true, edges: pol.edges(ctx), nodes: ctx.nodes.map((n) => ({ id: n.id, name: n.name, ip: n.ip })) };
+  });
+
+  route('PUT', '/api/t/:tid/policy', ({ req, p, body }) => {
+    requireRole(req, p.tid, 'admin');
+    const text = String(body.policy || '');
+    previewPolicy(p.tid, text);
+    db.run('UPDATE tenants SET policy = ? WHERE id = ?', text, p.tid);
+    audit(p.tid, req.user.email, 'policy.update', '', `${text.length} bytes`);
+    bump(p.tid);
+    return { ok: true };
+  });
+
+  // ---- members
+  route('GET', '/api/t/:tid/members', ({ req, p }) => {
+    requireRole(req, p.tid, 'member');
+    return db.all(`SELECT u.id, u.email, u.name, m.role, m.created_at AS joinedAt,
+      (SELECT COUNT(*) FROM nodes n WHERE n.user_id = u.id AND n.tenant_id = m.tenant_id) AS machines
+      FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = ? ORDER BY u.email`, p.tid);
+  });
+
+  route('POST', '/api/t/:tid/members', ({ req, p, body }) => {
+    const myRole = requireRole(req, p.tid, 'admin');
+    const email = String(body.email || '').trim().toLowerCase();
+    const role = body.role || 'member';
+    if (!ROLE_RANK[role]) throw bad('invalid role');
+    if (ROLE_RANK[role] > ROLE_RANK[myRole]) throw new HttpError(403, `you cannot grant ${role}`);
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('valid email is required');
+    let u = db.get('SELECT id FROM users WHERE email = ?', email);
+    let tempPassword = null;
+    return db.tx(() => {
+      if (!u) {
+        tempPassword = U.token('tmp', 9);
+        u = { id: U.id('usr') };
+        db.run('INSERT INTO users (id, email, name, password_hash, must_change_password, created_at) VALUES (?,?,?,?,1,?)',
+          u.id, email, String(body.name || email.split('@')[0]), U.hashPassword(tempPassword), U.now());
+      }
+      if (db.get('SELECT 1 FROM memberships WHERE tenant_id = ? AND user_id = ?', p.tid, u.id)) throw new HttpError(409, 'already a member');
+      db.run('INSERT INTO memberships (tenant_id, user_id, role, created_at) VALUES (?,?,?,?)', p.tid, u.id, role, U.now());
+      audit(p.tid, req.user.email, 'member.add', email, role);
+      bump(p.tid);
+      return { ok: true, tempPassword };
+    });
+  });
+
+  function ownersLeft(tid, exceptUid) {
+    return db.get("SELECT COUNT(*) AS c FROM memberships WHERE tenant_id = ? AND role = 'owner' AND user_id != ?", tid, exceptUid).c;
+  }
+
+  route('PATCH', '/api/t/:tid/members/:uid', ({ req, p, body }) => {
+    const myRole = requireRole(req, p.tid, 'admin');
+    const m = db.get('SELECT role FROM memberships WHERE tenant_id = ? AND user_id = ?', p.tid, p.uid);
+    if (!m) throw new HttpError(404, 'member not found');
+    if (!ROLE_RANK[body.role]) throw bad('invalid role');
+    if (Math.max(ROLE_RANK[body.role], ROLE_RANK[m.role]) > ROLE_RANK[myRole]) throw new HttpError(403, 'not allowed');
+    if (m.role === 'owner' && body.role !== 'owner' && !ownersLeft(p.tid, p.uid)) throw bad('an organization needs at least one owner');
+    db.run('UPDATE memberships SET role = ? WHERE tenant_id = ? AND user_id = ?', body.role, p.tid, p.uid);
+    audit(p.tid, req.user.email, 'member.role', p.uid, body.role);
+    return { ok: true };
+  });
+
+  route('DELETE', '/api/t/:tid/members/:uid', ({ req, p }) => {
+    const myRole = requireRole(req, p.tid, p.uid === req.user.id ? 'member' : 'admin');
+    const m = db.get('SELECT role FROM memberships WHERE tenant_id = ? AND user_id = ?', p.tid, p.uid);
+    if (!m) throw new HttpError(404, 'member not found');
+    if (ROLE_RANK[m.role] > ROLE_RANK[myRole]) throw new HttpError(403, 'not allowed');
+    if (m.role === 'owner' && !ownersLeft(p.tid, p.uid)) throw bad('an organization needs at least one owner');
+    db.tx(() => {
+      db.run('DELETE FROM memberships WHERE tenant_id = ? AND user_id = ?', p.tid, p.uid);
+      db.run('UPDATE nodes SET disabled = 1 WHERE tenant_id = ? AND user_id = ?', p.tid, p.uid);
+    });
+    audit(p.tid, req.user.email, 'member.remove', p.uid, 'their machines were disabled');
+    bump(p.tid);
+    return { ok: true };
+  });
+
+  route('GET', '/api/t/:tid/audit', ({ req, p, url }) => {
+    requireRole(req, p.tid, 'admin');
+    const before = +url.searchParams.get('before') || Number.MAX_SAFE_INTEGER;
+    return db.all('SELECT id, actor, action, target, detail, created_at AS at FROM audit WHERE tenant_id = ? AND id < ? ORDER BY id DESC LIMIT 100', p.tid, before);
+  });
+
+  // ---- interactive device login (agent prints a URL, a signed-in user approves it)
+  route('GET', '/api/login-requests/:code', ({ req, p }) => {
+    requireUser(req);
+    const r = db.get('SELECT code, hostname, os, advertised_routes, status, expires_at FROM login_requests WHERE code = ?', p.code);
+    if (!r || r.expires_at < U.now()) throw new HttpError(404, 'this login link has expired; run the agent again');
+    return { ...r, advertised_routes: JSON.parse(r.advertised_routes) };
+  });
+
+  route('POST', '/api/login-requests/:code/approve', ({ req, p, body }) => {
+    const role = requireRole(req, String(body.tenantId), 'member');
+    const r = db.get('SELECT * FROM login_requests WHERE code = ?', p.code);
+    if (!r || r.expires_at < U.now()) throw new HttpError(404, 'this login link has expired');
+    if (r.status !== 'pending') throw new HttpError(409, 'already handled');
+    const tags = normTags(body.tags || []);
+    if (tags.length && ROLE_RANK[role] < 2) throw new HttpError(403, 'only admins can tag machines');
+    const existing = db.get('SELECT id FROM nodes WHERE tenant_id = ? AND public_key = ?', body.tenantId, r.public_key);
+    if (existing) throw new HttpError(409, 'this device key is already registered in that organization');
+    const node = createNode(body.tenantId, { publicKey: r.public_key, hostname: r.hostname, os: r.os, userId: req.user.id, tags, managed: true, advertisedRoutes: JSON.parse(r.advertised_routes) });
+    db.run("UPDATE login_requests SET status = 'approved', node_id = ?, node_token = ? WHERE code = ?", node.id, node.nodeToken, p.code);
+    audit(body.tenantId, req.user.email, 'machine.login', node.name);
+    return { ok: true, node: { id: node.id, name: node.name, ip: node.ip } };
+  });
+
+  // ---- agent API
+  route('POST', '/api/agent/v1/register', ({ body, req }) => {
+    if (!U.isWgKey(body.publicKey)) throw bad('publicKey must be a WireGuard public key');
+    rateLimit(`reg|${clientIp(req)}`);
+    const k = db.get('SELECT * FROM auth_keys WHERE key_hash = ?', U.sha256(String(body.authKey || '')));
+    if (!k || k.revoked || k.expires_at < U.now() || (!k.reusable && k.used_count > 0)) throw new HttpError(401, 'auth key is invalid, expired, revoked or already used');
+    loginAttempts.delete(`reg|${clientIp(req)}`);
+    const tags = JSON.parse(k.tags);
+    const adv = normRoutes(body.advertiseRoutes || []);
+    return db.tx(() => {
+      db.run('UPDATE auth_keys SET used_count = used_count + 1 WHERE id = ?', k.id);
+      const existing = db.get('SELECT id FROM nodes WHERE tenant_id = ? AND public_key = ?', k.tenant_id, body.publicKey);
+      let node;
+      if (existing) {
+        const nodeToken = U.token('mgn', 32);
+        db.run('UPDATE nodes SET token_hash = ?, disabled = 0 WHERE id = ?', U.sha256(nodeToken), existing.id);
+        const n = db.get('SELECT id, name, ip FROM nodes WHERE id = ?', existing.id);
+        node = { ...n, nodeToken };
+        bump(k.tenant_id);
+      } else {
+        node = createNode(k.tenant_id, { publicKey: body.publicKey, hostname: body.hostname, os: body.os, userId: k.created_by, tags, ephemeral: !!k.ephemeral, managed: true, listenPort: +body.listenPort || 51820, advertisedRoutes: adv });
+      }
+      audit(k.tenant_id, `key:${k.prefix}`, existing ? 'machine.reauth' : 'machine.register', node.name);
+      const t = db.get('SELECT name FROM tenants WHERE id = ?', k.tenant_id);
+      return { nodeId: node.id, nodeToken: node.nodeToken, name: node.name, ip: node.ip, organization: t.name };
+    });
+  });
+
+  route('POST', '/api/agent/v1/login', ({ body, req }) => {
+    if (!U.isWgKey(body.publicKey)) throw bad('publicKey must be a WireGuard public key');
+    rateLimit(`login|${clientIp(req)}`);
+    const code = U.token('mgl', 12).slice(4);
+    db.run('INSERT INTO login_requests (code, public_key, hostname, os, advertised_routes, expires_at) VALUES (?,?,?,?,?,?)',
+      code, body.publicKey, String(body.hostname || 'device'), String(body.os || ''), JSON.stringify(normRoutes(body.advertiseRoutes || [])), U.now() + 15 * 60_000);
+    const base = cfg.publicUrl || `http://${req.headers.host}`;
+    return { code, url: `${base}/#/authorize/${code}` };
+  });
+
+  route('GET', '/api/agent/v1/login/:code', ({ p }) => {
+    const r = db.get('SELECT * FROM login_requests WHERE code = ?', p.code);
+    if (!r || r.expires_at < U.now()) throw new HttpError(404, 'login request expired');
+    if (r.status !== 'approved' || !r.node_token) return { status: r.status };
+    db.run("UPDATE login_requests SET node_token = NULL, status = 'done' WHERE code = ?", p.code);
+    const n = db.get('SELECT n.name, n.ip, t.name AS org FROM nodes n JOIN tenants t ON t.id = n.tenant_id WHERE n.id = ?', r.node_id);
+    return { status: 'approved', nodeId: r.node_id, nodeToken: r.node_token, name: n.name, ip: n.ip, organization: n.org };
+  });
+
+  route('POST', '/api/agent/v1/poll', async ({ body, req, res }) => {
+    let n = nodeAuth(req);
+    // Record what the agent tells us about itself; only bump peers when something they care about changed.
+    const observed = clientIp(req);
+    const local = Array.isArray(body.endpoints) ? body.endpoints.filter((e) => /^[\d.]+:\d+$/.test(e)).slice(0, 16) : n.local_endpoints;
+    const port = +body.listenPort || n.listen_port;
+    const adv = body.advertiseRoutes ? normRoutes(body.advertiseRoutes) : n.advertised_routes;
+    const approved = n.approved_routes.filter((r) => adv.includes(r));
+    const changed = observed !== n.observed_ip || JSON.stringify(local) !== JSON.stringify(n.local_endpoints)
+      || port !== n.listen_port || JSON.stringify(adv) !== JSON.stringify(n.advertised_routes);
+    db.run(`UPDATE nodes SET last_seen = ?, observed_ip = ?, local_endpoints = ?, listen_port = ?, advertised_routes = ?,
+      approved_routes = ?, agent_version = ?, os = COALESCE(?, os) WHERE id = ?`, U.now(), observed, JSON.stringify(local), port,
+    JSON.stringify(adv), JSON.stringify(approved), String(body.version || ''), body.os ? String(body.os) : null, n.id);
+    if (changed) bump(n.tenant_id);
+
+    const compute = () => {
+      const cur = db.get('SELECT disabled FROM nodes WHERE id = ?', n.id);
+      if (!cur) throw new HttpError(401, 'node was removed');
+      if (cur.disabled) return { hash: 'disabled', disabled: true };
+      const netmap = pol.buildNetmap(n.id, tenantCtx(n.tenant_id));
+      return { hash: U.sha256(JSON.stringify(netmap)).slice(0, 16), netmap };
+    };
+    let out = compute();
+    if (body.wait && body.hash && body.hash === out.hash) {
+      await new Promise((resolve) => {
+        const ev = `t:${n.tenant_id}`;
+        const done = () => { clearTimeout(timer); bus.off(ev, done); req.off('close', done); resolve(); };
+        const timer = setTimeout(done, POLL_WAIT_MS);
+        bus.on(ev, done);
+        req.on('close', done);
+      });
+      if (res.destroyed) return undefined;
+      db.run('UPDATE nodes SET last_seen = ? WHERE id = ?', U.now(), n.id);
+      out = compute();
+    }
+    return out.hash === body.hash ? { hash: out.hash, unchanged: true } : out;
+  });
+
+  route('POST', '/api/agent/v1/logout', ({ req }) => {
+    const n = nodeAuth(req);
+    db.run('DELETE FROM nodes WHERE id = ?', n.id);
+    audit(n.tenant_id, `node:${n.name}`, 'machine.logout', n.name);
+    bump(n.tenant_id);
+    return { ok: true };
+  });
+
+  // ---------- static files ----------
+  const PUBLIC = path.join(__dirname, 'public');
+  const AGENT = path.join(__dirname, '..', 'agent', 'meshgate-agent.js');
+  const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+  function serveStatic(req, res, pathname) {
+    if (pathname === '/agent/meshgate-agent.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-disposition': 'attachment; filename="meshgate-agent.js"' });
+      return fs.createReadStream(AGENT).pipe(res);
+    }
+    const rel = pathname === '/' ? 'index.html' : pathname.slice(1);
+    const file = path.join(PUBLIC, path.normalize(rel));
+    if (!file.startsWith(PUBLIC) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('not found');
+    }
+    res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' });
+    fs.createReadStream(file).pipe(res);
+  }
+
+  // ---------- server ----------
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.setHeader('x-frame-options', 'DENY');
+    res.setHeader('referrer-policy', 'no-referrer');
+    res.setHeader('content-security-policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'");
+    const url = new URL(req.url, 'http://x');
+    try {
+      if (!url.pathname.startsWith('/api/')) {
+        if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method not allowed');
+        return serveStatic(req, res, url.pathname);
+      }
+      const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
+      if (!r) throw new HttpError(404, 'no such endpoint');
+      const m = r.re.exec(url.pathname);
+      const p = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+      const isAgent = url.pathname.startsWith('/api/agent/');
+      // CSRF: browser mutations must carry a custom header (impossible cross-site without CORS).
+      if (!isAgent && req.method !== 'GET' && req.headers['x-meshgate'] !== '1') throw new HttpError(403, 'missing x-meshgate header');
+      req.user = isAgent ? null : sessionUser(req);
+      const body = req.method === 'GET' ? {} : await readBody(req);
+      const out = await r.handler({ req, res, p, body, url });
+      if (out !== undefined && !res.headersSent) send(res, 200, out);
+    } catch (e) {
+      const status = e.status || (e.message?.includes('exhausted') ? 409 : 500);
+      if (status === 500) console.error(e);
+      if (!res.headersSent) send(res, status, { error: status === 500 ? 'internal error' : e.message });
+    }
+  });
+
+  // housekeeping: expired sessions / login links, and ephemeral nodes that went away
+  const sweep = () => {
+    const t = U.now();
+    db.run('DELETE FROM sessions WHERE expires_at < ?', t);
+    db.run('DELETE FROM login_requests WHERE expires_at < ?', t - 3600_000);
+    const gone = db.all('SELECT id, tenant_id, name FROM nodes WHERE ephemeral = 1 AND COALESCE(last_seen, created_at) < ?', t - 10 * 60_000);
+    for (const n of gone) {
+      db.run('DELETE FROM nodes WHERE id = ?', n.id);
+      audit(n.tenant_id, 'system', 'machine.ephemeral_cleanup', n.name);
+      bump(n.tenant_id);
+    }
+  };
+  const sweeper = setInterval(sweep, 60_000);
+  sweeper.unref();
+  server.on('close', () => clearInterval(sweeper));
+
+  return { server, db, cfg, sweep };
+}
+
+module.exports = { createApp };

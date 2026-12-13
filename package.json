@@ -1,0 +1,13 @@
+{
+  "name": "meshgate",
+  "version": "1.0.0",
+  "description": "Multi-tenant WireGuard mesh VPN control plane: device-to-device and site-to-site networks for many organizations.",
+  "license": "MIT",
+  "private": true,
+  "engines": { "node": ">=22.5" },
+  "scripts": {
+    "start": "node server/server.js",
+    "demo": "node scripts/demo.js",
+    "test": "node --test test/e2e.test.js"
+  }
+}

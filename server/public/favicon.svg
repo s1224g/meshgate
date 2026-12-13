@@ -1,0 +1,1 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0f172a"/><g fill="#5eead4"><circle cx="9" cy="9" r="3"/><circle cx="23" cy="9" r="3"/><circle cx="9" cy="23" r="3"/><circle cx="23" cy="23" r="3"/></g><path d="M9 9L23 23M23 9L9 23M9 9H23M9 23H23" stroke="#5eead4" stroke-width="1.5" opacity=".6"/></svg>

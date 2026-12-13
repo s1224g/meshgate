@@ -1,0 +1,136 @@
+'use strict';
+const path = require('node:path');
+const fs = require('node:fs');
+const { DatabaseSync } = require('node:sqlite');
+
+const SCHEMA = `
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS tenants (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  cidr TEXT NOT NULL DEFAULT '100.64.0.0/10',
+  policy TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  is_superadmin INTEGER NOT NULL DEFAULT 0,
+  must_change_password INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memberships (
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('owner','admin','member')),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (tenant_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_keys (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  key_hash TEXT NOT NULL UNIQUE,
+  prefix TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  reusable INTEGER NOT NULL DEFAULT 0,
+  ephemeral INTEGER NOT NULL DEFAULT 0,
+  tags TEXT NOT NULL DEFAULT '[]',
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  expires_at INTEGER NOT NULL,
+  used_count INTEGER NOT NULL DEFAULT 0,
+  revoked INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS nodes (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  hostname TEXT NOT NULL DEFAULT '',
+  os TEXT NOT NULL DEFAULT '',
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  tags TEXT NOT NULL DEFAULT '[]',
+  public_key TEXT NOT NULL,
+  token_hash TEXT,
+  ip TEXT NOT NULL,
+  managed INTEGER NOT NULL DEFAULT 1,
+  listen_port INTEGER NOT NULL DEFAULT 51820,
+  local_endpoints TEXT NOT NULL DEFAULT '[]',
+  observed_ip TEXT,
+  public_endpoint TEXT,
+  reachable TEXT NOT NULL DEFAULT 'auto' CHECK (reachable IN ('auto','yes','no')),
+  is_relay INTEGER NOT NULL DEFAULT 0,
+  advertised_routes TEXT NOT NULL DEFAULT '[]',
+  approved_routes TEXT NOT NULL DEFAULT '[]',
+  ephemeral INTEGER NOT NULL DEFAULT 0,
+  disabled INTEGER NOT NULL DEFAULT 0,
+  agent_version TEXT,
+  last_seen INTEGER,
+  created_at INTEGER NOT NULL,
+  UNIQUE (tenant_id, public_key),
+  UNIQUE (tenant_id, ip)
+);
+CREATE INDEX IF NOT EXISTS nodes_tenant ON nodes(tenant_id);
+
+CREATE TABLE IF NOT EXISTS login_requests (
+  code TEXT PRIMARY KEY,
+  public_key TEXT NOT NULL,
+  hostname TEXT NOT NULL,
+  os TEXT NOT NULL DEFAULT '',
+  advertised_routes TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'pending',
+  node_id TEXT,
+  node_token TEXT,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS audit_tenant ON audit(tenant_id, id);
+`;
+
+function open(file) {
+  if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec(SCHEMA);
+  const cache = new Map();
+  const prep = (sql) => {
+    let s = cache.get(sql);
+    if (!s) { s = db.prepare(sql); cache.set(sql, s); }
+    return s;
+  };
+  return {
+    raw: db,
+    get: (sql, ...a) => prep(sql).get(...a),
+    all: (sql, ...a) => prep(sql).all(...a),
+    run: (sql, ...a) => prep(sql).run(...a),
+    tx(fn) {
+      db.exec('BEGIN IMMEDIATE');
+      try { const r = fn(); db.exec('COMMIT'); return r; }
+      catch (e) { db.exec('ROLLBACK'); throw e; }
+    },
+  };
+}
+
+module.exports = { open };

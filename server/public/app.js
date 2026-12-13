@@ -1,0 +1,604 @@
+'use strict';
+/* Meshgate admin console — dependency-free SPA. All text goes through textContent (no innerHTML with data). */
+
+// ---------- tiny DOM helper ----------
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === false || v == null) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'value') el.value = v;
+    else if (k === 'checked') el.checked = !!v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat(Infinity)) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
+  return el;
+}
+const svg = (tag, attrs, ...kids) => {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+  for (const c of kids.flat()) if (c != null) el.append(c instanceof Node ? c : String(c));
+  return el;
+};
+const $app = document.getElementById('app');
+const modal = document.getElementById('modal');
+const modalBody = document.getElementById('modal-body');
+
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+function openModal(title, ...content) {
+  modalBody.replaceChildren(h('div', { class: 'mhead' }, h('h2', {}, title), h('button', { class: 'ghost', onclick: closeModal, 'aria-label': 'Close' }, '✕')), ...content);
+  if (!modal.open) modal.showModal();
+}
+function closeModal() { modal.close(); }
+
+function codeBlock(text) {
+  return h('div', { class: 'code' }, text, h('button', { onclick: () => { navigator.clipboard.writeText(text); toast('Copied'); } }, 'Copy'));
+}
+function download(name, text) {
+  const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/plain' })), download: name });
+  document.body.append(a); a.click(); a.remove();
+}
+
+const ago = (t) => {
+  if (!t) return 'never';
+  const s = Math.round((Date.now() - t) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+};
+const fmtDate = (t) => new Date(t).toLocaleString();
+
+// ---------- API ----------
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: { 'content-type': 'application/json', 'x-meshgate': '1' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !path.startsWith('/api/auth')) { state.me = null; go('#/login'); throw new Error('signed out'); }
+  if (!res.ok) throw new Error(data.error || `request failed (${res.status})`);
+  return data;
+}
+
+// Wraps a form submit / button action, showing errors in `errEl`.
+function action(fn, errEl) {
+  return async (ev) => {
+    ev?.preventDefault?.();
+    const btn = ev?.submitter || (ev?.currentTarget instanceof HTMLButtonElement ? ev.currentTarget : null);
+    if (btn) btn.disabled = true;
+    if (errEl) errEl.replaceChildren();
+    try { await fn(ev); } catch (e) {
+      if (e.message === 'signed out') return;
+      if (errEl) errEl.replaceChildren(h('div', { class: 'err' }, e.message)); else toast(e.message);
+    } finally { if (btn) btn.disabled = false; }
+  };
+}
+
+// ---------- state & router ----------
+const state = { me: null, config: null, tenant: null, timer: null };
+const go = (hash) => { if (location.hash !== hash) location.hash = hash; else render(); };
+window.addEventListener('hashchange', render);
+
+async function loadMe() {
+  try { state.me = await api('GET', '/api/me'); } catch { state.me = null; }
+}
+
+async function render() {
+  clearInterval(state.timer);
+  if (modal.open) closeModal();
+  const hash = location.hash || '#/';
+  if (!state.config) state.config = await api('GET', '/api/config');
+  if (hash.startsWith('#/login') || hash.startsWith('#/signup')) return authPage(hash.startsWith('#/signup') ? 'signup' : 'login');
+  if (!state.me) await loadMe();
+  if (!state.me) {
+    sessionStorage.setItem('after', hash);
+    return go(state.config.needsSetup ? '#/signup' : '#/login');
+  }
+  const after = sessionStorage.getItem('after');
+  if (after) { sessionStorage.removeItem('after'); if (after !== hash) return go(after); }
+  let m;
+  if ((m = /^#\/authorize\/([\w-]+)/.exec(hash))) return authorizePage(m[1]);
+  if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
+  if ((m = /^#\/t\/([\w-]+)\/?(\w*)/.exec(hash))) {
+    const page = m[2] || 'machines';
+    const pages = { machines: machinesPage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    if (!pages[page]) return go(`#/t/${m[1]}/machines`);
+    return shell(m[1], page, pages[page]);
+  }
+  const last = localStorage.getItem('tenant');
+  const t = state.me.tenants.find((x) => x.id === last) || state.me.tenants[0];
+  return go(t ? `#/t/${t.id}/machines` : '#/new-org');
+}
+
+// ---------- auth ----------
+function authPage(mode) {
+  const err = h('div');
+  const signup = mode === 'signup';
+  const form = h('form', {
+    onsubmit: action(async () => {
+      const f = Object.fromEntries(new FormData(form));
+      await api('POST', signup ? '/api/auth/signup' : '/api/auth/login', f);
+      state.me = null;
+      go('#/');
+    }, err),
+  },
+  err,
+  signup && h('div', { class: 'field' }, h('label', {}, 'Your name'), h('input', { type: 'text', name: 'name', autocomplete: 'name' })),
+  h('div', { class: 'field' }, h('label', {}, 'Email'), h('input', { type: 'email', name: 'email', required: true, autocomplete: 'email' })),
+  h('div', { class: 'field' }, h('label', {}, 'Password'), h('input', { type: 'password', name: 'password', required: true, minlength: signup ? 10 : null, autocomplete: signup ? 'new-password' : 'current-password' }),
+    signup && h('div', { class: 'hint' }, 'At least 10 characters.')),
+  signup && h('div', { class: 'field' }, h('label', {}, 'Organization name'), h('input', { type: 'text', name: 'orgName', required: true, placeholder: 'Acme Inc.' }),
+    h('div', { class: 'hint' }, 'Each organization is a separate private network with its own machines, users and rules.')),
+  h('button', { class: 'primary', type: 'submit', style: 'width:100%;justify-content:center' }, signup ? 'Create account' : 'Sign in'));
+  $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' },
+    h('div', { class: 'brand' }, h('img', { src: '/favicon.svg', alt: '' }), 'Meshgate'),
+    h('h1', { style: 'margin-bottom:4px' }, signup ? (state.config.needsSetup ? 'Set up Meshgate' : 'Create your network') : 'Sign in'),
+    h('p', { class: 'muted' }, signup && state.config.needsSetup ? 'The first account becomes the platform administrator.' : 'Private networks for devices and sites.'),
+    form,
+    h('p', { class: 'muted small', style: 'margin-top:16px;text-align:center' },
+      signup ? h('a', { href: '#/login' }, 'I already have an account')
+        : state.config.allowSignup ? h('a', { href: '#/signup' }, 'Create an account') : 'Ask an administrator for an invite.'))));
+}
+
+// ---------- shell ----------
+async function shell(tid, page, fn) {
+  if (tid) {
+    try { state.tenant = await api('GET', `/api/t/${tid}`); } catch (e) { if (e.message !== 'signed out') { toast(e.message); localStorage.removeItem('tenant'); go('#/'); } return; }
+    localStorage.setItem('tenant', tid);
+  } else state.tenant = null;
+  const t = state.tenant;
+  const admin = t && (t.role === 'admin' || t.role === 'owner');
+  const link = (p, label, count) => h('a', { href: `#/t/${tid}/${p}`, class: page === p ? 'on' : '' }, label, count ? h('span', { class: 'count' }, count) : null);
+  const picker = h('select', {
+    'aria-label': 'Organization',
+    onchange: (e) => (e.target.value === '__new' ? go('#/new-org') : go(`#/t/${e.target.value}/machines`)),
+  }, state.me.tenants.map((x) => h('option', { value: x.id, selected: x.id === tid }, x.name)),
+  !tid && h('option', { value: '', selected: true }, 'Choose…'),
+  state.me.allowCreateOrg && h('option', { value: '__new' }, '+ New organization'));
+  const main = h('main');
+  $app.replaceChildren(h('div', { class: 'shell' },
+    h('aside', { class: 'side' },
+      h('div', { class: 'brand' }, h('img', { src: '/favicon.svg', alt: '' }), 'Meshgate'),
+      h('div', { class: 'orgpick' }, picker),
+      tid && h('nav', { class: 'nav' },
+        link('machines', 'Machines'),
+        link('add', 'Add device'),
+        link('sites', 'Sites & routes', t.stats.pendingRoutes),
+        link('access', 'Access rules'),
+        link('keys', 'Auth keys'),
+        link('users', 'Users'),
+        admin && link('audit', 'Audit log'),
+        link('settings', 'Settings')),
+      h('div', { class: 'foot' }, h('b', {}, state.me.user.email), state.me.user.superadmin ? 'Platform admin' : t ? t.role : '',
+        h('br'), h('button', { class: 'sm', onclick: action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }) }, 'Sign out'))),
+    main));
+  if (state.me.user.mustChangePassword && page !== 'settings') {
+    main.append(h('div', { class: 'secret' }, 'You are using a temporary password. ', h('a', { href: `#/t/${tid}/settings` }, 'Set your own password'), '.'));
+  }
+  try { await fn(main, t, admin); } catch (e) { if (e.message !== 'signed out') main.append(h('div', { class: 'err' }, e.message)); }
+}
+
+const header = (title, sub, ...right) => h('div', { class: 'head' }, h('div', {}, h('h1', {}, title), sub && h('p', {}, sub)), h('div', { class: 'row' }, right));
+
+// ---------- machines ----------
+function connBadge(n) {
+  if (!n.managed) return h('span', { class: 'chip' }, 'static config');
+  if (n.isRelay) return h('span', { class: 'chip accent' }, 'relay');
+  return n.directlyReachable ? h('span', { class: 'chip ok' }, 'direct') : h('span', { class: 'chip' }, 'behind NAT');
+}
+
+async function machinesPage(main, t, admin) {
+  const stats = h('div', { class: 'stats' },
+    [['Machines', t.stats.nodes], ['Online', t.stats.online], ['Routes awaiting approval', t.stats.pendingRoutes, t.stats.pendingRoutes ? 'warn' : ''], ['Users', t.stats.members]]
+      .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l))));
+  const filter = h('input', { type: 'text', placeholder: 'Filter by name, IP, tag or owner…', style: 'max-width:320px' });
+  const wrap = h('div', { class: 'tablewrap' });
+  main.append(header('Machines', `${t.name} · address range ${t.cidr}`, filter, h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/add`) }, '+ Add device')), stats, wrap);
+  let nodes = [];
+  const draw = () => {
+    const q = filter.value.trim().toLowerCase();
+    const list = nodes.filter((n) => !q || [n.name, n.ip, n.owner, n.hostname, ...n.tags].join(' ').toLowerCase().includes(q));
+    if (!nodes.length) {
+      wrap.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'No machines yet.'), h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/add`) }, 'Add your first device')));
+      return;
+    }
+    wrap.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Machine', 'Address', 'Owner / tags', 'Connectivity', 'Subnet routes', 'Last seen'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, list.map((n) => h('tr', { class: 'click', onclick: () => machineModal(t, n, admin, refresh) },
+        h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.name), h('div', { class: 'sub' }, [n.os, n.disabled && 'disabled', n.ephemeral && 'ephemeral'].filter(Boolean).join(' · '))),
+        h('td', { class: 'mono' }, n.ip),
+        h('td', {}, n.tags.length ? n.tags.map((x) => h('span', { class: 'chip tag' }, x)) : h('span', { class: 'sub' }, n.owner || '—')),
+        h('td', {}, connBadge(n), n.disabled && h('span', { class: 'chip bad' }, 'disabled')),
+        h('td', {}, n.advertisedRoutes.length ? n.advertisedRoutes.map((r) => h('span', { class: `chip ${n.approvedRoutes.includes(r) ? 'ok' : 'warn'}`, title: n.approvedRoutes.includes(r) ? 'approved' : 'awaiting approval' }, r)) : h('span', { class: 'sub' }, '—')),
+        h('td', { class: 'sub' }, n.managed ? (n.online ? 'Connected' : ago(n.lastSeen)) : 'n/a'))))));
+  };
+  const refresh = async () => { nodes = await api('GET', `/api/t/${t.id}/nodes`); draw(); };
+  filter.addEventListener('input', draw);
+  await refresh();
+  state.timer = setInterval(() => refresh().catch(() => {}), 10_000);
+}
+
+function machineModal(t, n, admin, refresh) {
+  const err = h('div');
+  const own = n.userId === state.me.user.id && !n.tags.length;
+  const name = h('input', { type: 'text', value: n.name, disabled: !(admin || own) });
+  const tags = h('input', { type: 'text', value: n.tags.join(', '), placeholder: 'tag:server, tag:nyc', disabled: !admin });
+  const routeBoxes = n.advertisedRoutes.map((r) => h('input', { type: 'checkbox', value: r, checked: n.approvedRoutes.includes(r), disabled: !admin }));
+  const relay = h('input', { type: 'checkbox', checked: n.isRelay, disabled: !admin });
+  const reach = h('select', { disabled: !admin }, [['auto', 'Detect automatically'], ['yes', 'Directly reachable'], ['no', 'Behind NAT / firewall']].map(([v, l]) => h('option', { value: v, selected: n.reachable === v }, l)));
+  const pub = h('input', { type: 'text', value: n.publicEndpoint || '', placeholder: 'vpn.office.example.com:51820', disabled: !admin });
+  const out = h('div');
+  const save = action(async () => {
+    const body = {};
+    if (name.value !== n.name) body.name = name.value;
+    if (admin) {
+      body.tags = tags.value.split(',').map((s) => s.trim()).filter(Boolean);
+      body.approvedRoutes = routeBoxes.filter((b) => b.checked).map((b) => b.value);
+      body.isRelay = relay.checked;
+      body.reachable = reach.value;
+      body.publicEndpoint = pub.value.trim() || null;
+    }
+    await api('PATCH', `/api/t/${t.id}/nodes/${n.id}`, body);
+    toast('Saved'); closeModal(); refresh();
+  }, err);
+  openModal(n.name,
+    err,
+    h('div', { class: 'grid2' },
+      h('div', {}, h('h3', {}, 'Address'), h('p', { class: 'mono' }, n.ip)),
+      h('div', {}, h('h3', {}, 'Status'), h('p', {}, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.managed ? (n.online ? 'Connected' : `Last seen ${ago(n.lastSeen)}`) : 'Static WireGuard config'))),
+    h('div', { class: 'grid2' },
+      h('div', {}, h('h3', {}, 'Seen from'), h('p', { class: 'mono small' }, n.observedIp || '—')),
+      h('div', {}, h('h3', {}, 'Local endpoints'), h('p', { class: 'mono small' }, n.localEndpoints.join(', ') || '—'))),
+    h('div', { class: 'field' }, h('label', {}, 'Machine name'), name),
+    h('div', { class: 'field' }, h('label', {}, 'Tags'), tags, h('div', { class: 'hint' }, 'Tagged machines belong to the organization rather than a person. Use tags in access rules.')),
+    n.advertisedRoutes.length > 0 && h('div', { class: 'field' }, h('label', {}, 'Subnet routes'),
+      routeBoxes.map((b) => h('label', { class: 'check' }, b, h('span', { class: 'mono' }, b.value), n.approvedRoutes.includes(b.value) ? '' : h('span', { class: 'chip warn' }, 'pending'))),
+      h('div', { class: 'hint' }, 'Approving a route lets other machines reach that LAN through this one (subject to access rules).')),
+    admin && h('div', { class: 'section' },
+      h('h3', {}, 'Connectivity'),
+      h('div', { class: 'grid2' },
+        h('div', { class: 'field' }, h('label', {}, 'Reachability'), reach),
+        h('div', { class: 'field' }, h('label', {}, 'Public endpoint override'), pub)),
+      h('label', { class: 'check' }, relay, h('span', {}, 'Use as relay', h('div', { class: 'hint' }, 'Machines that are both behind NAT send traffic through a reachable relay. The relay needs a public IP or a port forward.')))),
+    h('div', { class: 'row', style: 'margin-top:12px' },
+      (admin || own) && h('button', { class: 'primary', onclick: save }, 'Save'),
+      admin && h('button', { onclick: action(async () => { out.replaceChildren(codeBlock(JSON.stringify(await api('GET', `/api/t/${t.id}/nodes/${n.id}/netmap`), null, 2))); }, err) }, 'View network map'),
+      !n.managed && h('button', { onclick: action(async () => { const r = await api('GET', `/api/t/${t.id}/nodes/${n.id}/config`); download(`${n.name}.conf`, r.config); }, err) }, 'Download config'),
+      admin && h('button', { onclick: action(async () => { await api('PATCH', `/api/t/${t.id}/nodes/${n.id}`, { disabled: !n.disabled }); toast(n.disabled ? 'Enabled' : 'Disabled'); closeModal(); refresh(); }, err) }, n.disabled ? 'Enable' : 'Disable'),
+      (admin || own) && h('button', { class: 'danger', onclick: action(async () => {
+        if (!confirm(`Remove ${n.name}? It will lose access immediately.`)) return;
+        await api('DELETE', `/api/t/${t.id}/nodes/${n.id}`); toast('Removed'); closeModal(); refresh();
+      }, err) }, 'Remove')),
+    out);
+}
+
+// ---------- add device ----------
+async function addPage(main, t, admin) {
+  const origin = location.origin;
+  const install = `sudo curl -fsSL ${origin}/agent/meshgate-agent.js -o /usr/local/bin/meshgate-agent\nsudo chmod +x /usr/local/bin/meshgate-agent`;
+  main.append(header('Add a device', 'Connect laptops, servers, cloud VMs, phones, or a whole office network.'));
+
+  // Agent with auth key
+  const err1 = h('div'), res1 = h('div');
+  const kind = h('select', {}, h('option', { value: 'device' }, 'A single device (server, laptop, VM)'), h('option', { value: 'site' }, 'A site gateway (shares a LAN with the network)'));
+  const routes = h('input', { type: 'text', placeholder: '192.168.1.0/24, 10.20.0.0/16' });
+  const tags = h('input', { type: 'text', placeholder: admin ? 'tag:server' : 'only admins can tag', disabled: !admin });
+  const reusable = h('input', { type: 'checkbox' }), ephemeral = h('input', { type: 'checkbox' });
+  const routesField = h('div', { class: 'field', style: 'display:none' }, h('label', {}, 'LAN subnets behind this gateway'), routes, h('div', { class: 'hint' }, 'An admin approves these on the Sites page before they are used.'));
+  kind.addEventListener('change', () => { routesField.style.display = kind.value === 'site' ? '' : 'none'; if (kind.value === 'site' && admin && !tags.value) tags.value = 'tag:site'; });
+  const gen = action(async () => {
+    const tagList = tags.value.split(',').map((s) => s.trim()).filter(Boolean);
+    const k = await api('POST', `/api/t/${t.id}/keys`, { description: kind.value === 'site' ? 'site gateway' : 'device', reusable: reusable.checked, ephemeral: ephemeral.checked, tags: tagList });
+    const r = routes.value.split(',').map((s) => s.trim()).filter(Boolean);
+    const up = `sudo meshgate-agent up --server ${origin} --auth-key ${k.key}${kind.value === 'site' && r.length ? ` --advertise-routes ${r.join(',')}` : ''}`;
+    res1.replaceChildren(
+      h('div', { class: 'secret' }, 'This auth key is shown only once. ', reusable.checked ? 'It can enroll many machines.' : 'It can enroll one machine.'),
+      h('h3', {}, '1 · Install (Linux, Node.js 18+, wireguard-tools)'), codeBlock(install),
+      h('h3', {}, '2 · Register and connect'), codeBlock(`${up} --once`),
+      h('h3', {}, '3 · Run as a service (now and after reboots)'), codeBlock(`sudo meshgate-agent install-service --server ${origin}${kind.value === 'site' && r.length ? ` --advertise-routes ${r.join(',')}` : ''}`),
+      kind.value === 'site' && h('p', { class: 'muted small' }, 'For site-to-site links where both LANs should see each other’s real addresses, add --no-snat and point each LAN’s router at its gateway for the remote subnets.'));
+  }, err1);
+
+  // Manual WireGuard config
+  const err2 = h('div'), res2 = h('div');
+  const devName = h('input', { type: 'text', placeholder: 'alice-iphone' });
+  const genManual = action(async () => {
+    const r = await api('POST', `/api/t/${t.id}/manual-devices`, { name: devName.value || 'phone', os: 'mobile' });
+    res2.replaceChildren(
+      h('div', { class: 'secret' }, 'This file contains the device’s private key and is shown only once.'),
+      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => download(`${r.node.name}.conf`, r.config) }, `Download ${r.node.name}.conf`)),
+      codeBlock(r.config),
+      h('p', { class: 'muted small' }, 'Import into the official WireGuard app (iOS, Android, macOS, Windows). This config is a snapshot: re-download it from the machine’s page after adding peers or changing rules.'));
+  }, err2);
+
+  main.append(h('div', { class: 'grid2' },
+    h('div', { class: 'card' }, h('h2', {}, 'Linux agent (recommended)'),
+      h('p', { class: 'muted' }, 'The agent creates its key locally, keeps peers and routes up to date automatically, and enforces access rules on the device.'),
+      err1,
+      h('div', { class: 'field' }, h('label', {}, 'What are you connecting?'), kind),
+      routesField,
+      h('div', { class: 'field' }, h('label', {}, 'Tags'), tags),
+      h('label', { class: 'check' }, reusable, h('span', {}, 'Reusable key', h('div', { class: 'hint' }, 'For enrolling a fleet of servers.'))),
+      h('label', { class: 'check' }, ephemeral, h('span', {}, 'Ephemeral', h('div', { class: 'hint' }, 'Machine is removed 10 minutes after it goes offline (containers, CI).'))),
+      h('button', { class: 'primary', onclick: gen }, 'Generate install command'),
+      h('div', { style: 'margin-top:16px' }, res1)),
+    h('div', {},
+      h('div', { class: 'card' }, h('h2', {}, 'Phones & other devices'),
+        h('p', { class: 'muted' }, 'For devices that can’t run the agent, download a standard WireGuard config.'),
+        err2,
+        h('div', { class: 'field' }, h('label', {}, 'Device name'), devName),
+        h('button', { class: 'primary', onclick: genManual }, 'Create config'),
+        h('div', { style: 'margin-top:16px' }, res2)),
+      h('div', { class: 'card' }, h('h2', {}, 'Sign in from the device instead'),
+        h('p', { class: 'muted' }, 'Run the agent without a key; it prints a link. Open it while signed in here to approve the device.'),
+        codeBlock(`sudo meshgate-agent up --server ${origin}`)))));
+}
+
+// ---------- authorize (device login link) ----------
+async function authorizePage(code) {
+  const err = h('div');
+  let req;
+  try { req = await api('GET', `/api/login-requests/${code}`); } catch (e) { err.append(h('div', { class: 'err' }, e.message)); }
+  const tenants = state.me.tenants;
+  const sel = h('select', {}, tenants.map((x) => h('option', { value: x.id, selected: x.id === localStorage.getItem('tenant') }, x.name)));
+  const tags = h('input', { type: 'text', placeholder: 'optional, e.g. tag:server (admins only)' });
+  const body = h('div', {}, err);
+  if (req && req.status === 'pending') {
+    body.append(
+      h('p', {}, 'A device is asking to join one of your networks:'),
+      h('div', { class: 'card', style: 'background:var(--soft)' }, h('div', { class: 'name' }, req.hostname), h('div', { class: 'sub' }, req.os || 'unknown OS'),
+        req.advertised_routes.length > 0 && h('div', { style: 'margin-top:6px' }, 'Offers subnets: ', req.advertised_routes.map((r) => h('span', { class: 'chip warn' }, r)))),
+      h('div', { class: 'field' }, h('label', {}, 'Add to organization'), sel),
+      h('div', { class: 'field' }, h('label', {}, 'Tags'), tags),
+      h('p', { class: 'muted small' }, 'Only approve devices you just started yourself.'),
+      h('button', { class: 'primary', onclick: action(async () => {
+        const r = await api('POST', `/api/login-requests/${code}/approve`, { tenantId: sel.value, tags: tags.value.split(',').map((s) => s.trim()).filter(Boolean) });
+        body.replaceChildren(h('div', { class: 'okbox' }, `${r.node.name} joined with address ${r.node.ip}. You can close this page.`), h('a', { href: `#/t/${sel.value}/machines` }, 'Go to machines →'));
+      }, err) }, 'Authorize device'));
+  } else if (req) body.append(h('div', { class: 'okbox' }, 'This device has already been handled.'));
+  $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' }, h('div', { class: 'brand' }, h('img', { src: '/favicon.svg', alt: '' }), 'Meshgate'), h('h1', { style: 'margin-bottom:12px' }, 'Authorize device'), body)));
+}
+
+// ---------- sites ----------
+async function sitesPage(main, t, admin) {
+  const [nodes, graph] = await Promise.all([api('GET', `/api/t/${t.id}/nodes`), api('GET', `/api/t/${t.id}/graph`)]);
+  const gws = nodes.filter((n) => n.advertisedRoutes.length);
+  main.append(header('Sites & routes', 'Site gateways share whole LANs with the network. Approve each subnet before it is used.'));
+  const list = h('div', { class: 'tablewrap', style: 'margin-bottom:18px' });
+  if (!gws.length) list.append(h('div', { class: 'empty' }, 'No gateways yet. Use “Add device → A site gateway” on a Linux box inside each office or VPC.'));
+  else list.append(h('table', {}, h('thead', {}, h('tr', {}, ['Gateway', 'Address', 'Subnets', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, gws.map((n) => h('tr', {},
+      h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.name), h('div', {}, n.tags.map((x) => h('span', { class: 'chip tag' }, x)), connBadge(n))),
+      h('td', { class: 'mono' }, n.ip),
+      h('td', {}, n.advertisedRoutes.map((r) => {
+        const on = n.approvedRoutes.includes(r);
+        return h('div', { class: 'row', style: 'margin-bottom:4px' }, h('span', { class: 'mono' }, r), h('span', { class: `chip ${on ? 'ok' : 'warn'}` }, on ? 'approved' : 'pending'),
+          admin && h('button', { class: 'sm', onclick: action(async () => {
+            const approved = on ? n.approvedRoutes.filter((x) => x !== r) : [...n.approvedRoutes, r];
+            await api('PATCH', `/api/t/${t.id}/nodes/${n.id}`, { approvedRoutes: approved }); toast(on ? 'Route disabled' : 'Route approved'); render();
+          }) }, on ? 'Disable' : 'Approve'));
+      })),
+      h('td', {}, admin && n.advertisedRoutes.some((r) => !n.approvedRoutes.includes(r)) && h('button', { class: 'sm primary', onclick: action(async () => {
+        await api('PATCH', `/api/t/${t.id}/nodes/${n.id}`, { approvedRoutes: n.advertisedRoutes }); toast('All routes approved'); render();
+      }) }, 'Approve all')))))));
+  main.append(list);
+  main.append(h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:6px' }, h('h2', { style: 'margin:0' }, 'Topology'),
+    h('div', { class: 'legend' }, h('span', {}, h('i', { style: 'background:#94a3b8' }), 'machine ↔ machine'), h('span', {}, h('i', { style: 'background:#0d9488' }), 'carries subnet traffic'), h('span', {}, h('i', { style: 'background:#f59e0b' }), 'relay'))),
+  topology(graph)));
+  main.append(h('div', { class: 'grid2' },
+    h('div', { class: 'card' }, h('h2', {}, 'Site-to-site in three steps'),
+      h('p', {}, '1. Run a gateway in each site with ', h('code', {}, '--advertise-routes <LAN> --no-snat'), ' and approve the routes here.'),
+      h('p', {}, '2. On each site’s router, add a static route for the other site’s LAN pointing at the local gateway’s LAN address.'),
+      h('p', {}, '3. Allow the traffic in Access rules, for example:'),
+      codeBlock('{ "action": "accept", "src": ["10.1.0.0/16"], "dst": ["10.2.0.0/16:*"] },\n{ "action": "accept", "src": ["10.2.0.0/16"], "dst": ["10.1.0.0/16:*"] }')),
+    h('div', { class: 'card' }, h('h2', {}, 'How traffic finds its way'),
+      h('p', { class: 'muted' }, 'Machines connect directly whenever at least one side is reachable (a public IP or port forward). Machines on the same office network use their LAN addresses.'),
+      h('p', { class: 'muted' }, 'When both sides are behind NAT, traffic goes through a machine marked as a relay. Make one well-connected gateway or cloud VM a relay.'))));
+}
+
+function topology(graph) {
+  const W = 900, H = 420, cx = W / 2, cy = H / 2;
+  const nodes = graph.nodes;
+  if (!nodes.length) return h('div', { class: 'empty' }, 'Nothing to draw yet.');
+  const pos = new Map(nodes.map((n, i) => {
+    const a = (2 * Math.PI * i) / nodes.length - Math.PI / 2;
+    return [n.id, nodes.length === 1 ? [cx, cy, a] : [cx + (W / 2 - 110) * Math.cos(a), cy + (H / 2 - 60) * Math.sin(a), a]];
+  }));
+  const pair = new Map();
+  for (const e of graph.edges) {
+    const k = [e.from, e.to].sort().join('|');
+    const cur = pair.get(k) || { subnet: false };
+    pair.set(k, { a: e.from, b: e.to, subnet: cur.subnet || e.subnet });
+  }
+  const s = svg('svg', { class: 'topo', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Network topology' });
+  for (const e of pair.values()) {
+    const [x1, y1] = pos.get(e.a), [x2, y2] = pos.get(e.b);
+    s.append(svg('line', { x1, y1, x2, y2, stroke: e.subnet ? '#0d9488' : '#cbd5e1', 'stroke-width': e.subnet ? 2.2 : 1.2 }));
+  }
+  for (const n of nodes) {
+    const [x, y, a] = pos.get(n.id);
+    const up = Math.sin(a) < -0.2; // labels go outside the ring
+    const ly = up ? y - 34 : y + 26;
+    const fill = n.isRelay ? '#f59e0b' : n.advertisedRoutes.length ? '#0d9488' : '#334155';
+    s.append(svg('g', {},
+      svg('title', {}, `${n.name} ${n.ip}${n.approvedRoutes.length ? ' · ' + n.approvedRoutes.join(', ') : ''}`),
+      svg('circle', { cx: x, cy: y, r: n.advertisedRoutes.length || n.isRelay ? 11 : 8, fill, stroke: n.online ? '#22c55e' : '#fff', 'stroke-width': 3 }),
+      svg('text', { x, y: ly, 'text-anchor': 'middle', 'font-weight': 600, class: 'halo' }, n.name),
+      svg('text', { x, y: ly + 14, 'text-anchor': 'middle', fill: '#64748b', class: 'halo' }, n.approvedRoutes[0] || n.ip)));
+  }
+  return s;
+}
+
+// ---------- access rules ----------
+async function accessPage(main, t, admin) {
+  const { policy } = await api('GET', `/api/t/${t.id}/policy`);
+  const err = h('div'), preview = h('div');
+  const ta = h('textarea', { spellcheck: 'false', readonly: !admin, style: 'border:0;border-radius:0' });
+  ta.value = policy;
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') { e.preventDefault(); const s = ta.selectionStart; ta.setRangeText('  ', s, ta.selectionEnd, 'end'); }
+  });
+  const runPreview = action(async () => {
+    const r = await api('POST', `/api/t/${t.id}/policy/preview`, { policy: ta.value });
+    preview.replaceChildren(h('div', { class: 'okbox' }, 'Policy is valid.'), matrix(r));
+  }, err);
+  main.append(header('Access rules', 'Everything is denied unless a rule accepts it. Rules apply to every machine in this organization.',
+    h('button', { onclick: runPreview }, 'Check & preview'),
+    admin && h('button', { class: 'primary', onclick: action(async () => {
+      await api('PUT', `/api/t/${t.id}/policy`, { policy: ta.value }); toast('Rules saved — machines update within seconds'); runPreview();
+    }, err) }, 'Save rules')));
+  main.append(h('div', { class: 'editor' },
+    h('div', {}, err, h('div', { class: 'card', style: 'padding:0;overflow:hidden' }, ta), preview),
+    h('div', { class: 'card ref' }, h('h2', {}, 'Reference'),
+      h('dl', {},
+        h('dt', {}, '"src": [ … ]'), h('dd', {}, 'Who starts the connection.'),
+        h('dt', {}, '"dst": [ "target:ports" ]'), h('dd', {}, 'What they can reach. Ports: *, 22, 80,443 or 8000-8100.'),
+        h('dt', {}, '*'), h('dd', {}, 'Every machine and approved subnet.'),
+        h('dt', {}, 'tag:server'), h('dd', {}, 'Machines with that tag.'),
+        h('dt', {}, 'group:eng'), h('dd', {}, 'Machines owned by members of a group defined in "groups".'),
+        h('dt', {}, 'alice@acme.com'), h('dd', {}, 'Machines owned by one user.'),
+        h('dt', {}, 'autogroup:member / autogroup:tagged'), h('dd', {}, 'All user-owned / all tagged machines.'),
+        h('dt', {}, '10.1.0.0/16 or a "hosts" alias'), h('dd', {}, 'Addresses: mesh IPs or LANs behind approved gateways. Use subnets in src for site-to-site.')),
+      h('h3', { style: 'margin-top:16px' }, 'Example'),
+      codeBlock(JSON.stringify({ groups: { 'group:eng': ['alice@acme.com'] }, hosts: { 'office-lan': '192.168.1.0/24' }, acls: [{ action: 'accept', src: ['group:eng'], dst: ['tag:server:22,443', 'office-lan:*'] }, { action: 'accept', src: ['tag:server'], dst: ['tag:db:5432'] }] }, null, 2)))));
+  runPreview();
+}
+
+function matrix(r) {
+  const names = r.nodes;
+  if (!names.length) return h('p', { class: 'muted' }, 'Add machines to see who can reach whom.');
+  if (names.length > 30) return h('p', { class: 'muted' }, `${r.edges.length} allowed connections between ${names.length} machines.`);
+  const allow = new Map(r.edges.map((e) => [`${e.from}>${e.to}`, e]));
+  return h('div', { class: 'card' }, h('h2', {}, 'Who can start connections to whom'),
+    h('div', { style: 'overflow:auto' }, h('table', { class: 'matrix' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'from ↓  to →'), names.map((n) => h('th', {}, n.name)))),
+      h('tbody', {}, names.map((a) => h('tr', {}, h('th', { class: 'rowh' }, a.name),
+        names.map((b) => {
+          if (a.id === b.id) return h('td', { class: 'self' }, '');
+          const e = allow.get(`${a.id}>${b.id}`);
+          return h('td', { class: e ? (e.subnet ? 'sn' : 'yes') : 'muted', title: e?.subnet ? 'includes subnet traffic' : '' }, e ? (e.subnet ? '◆' : '✓') : '·');
+        })))))),
+    h('p', { class: 'muted small', style: 'margin-top:8px' }, '✓ machine to machine · ◆ includes LAN subnets behind a gateway'));
+}
+
+// ---------- keys ----------
+async function keysPage(main, t, admin) {
+  const keys = await api('GET', `/api/t/${t.id}/keys`);
+  main.append(header('Auth keys', 'Keys let machines join without an interactive sign-in. Keys are stored hashed and shown only once.',
+    h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/add`) }, '+ Generate key')));
+  main.append(h('div', { class: 'tablewrap' }, keys.length ? h('table', {},
+    h('thead', {}, h('tr', {}, ['Key', 'Description', 'Type', 'Tags', 'Used', 'Expires', 'Status', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, keys.map((k) => h('tr', {},
+      h('td', { class: 'mono' }, `${k.prefix}…`),
+      h('td', {}, k.description || '—', h('div', { class: 'sub' }, k.creator || '')),
+      h('td', {}, k.reusable ? 'Reusable' : 'One-off', k.ephemeral ? h('div', { class: 'sub' }, 'ephemeral') : null),
+      h('td', {}, k.tags.map((x) => h('span', { class: 'chip tag' }, x))),
+      h('td', {}, k.usedCount),
+      h('td', { class: 'sub' }, fmtDate(k.expiresAt)),
+      h('td', {}, h('span', { class: `chip ${k.status === 'active' ? 'ok' : ''}` }, k.status)),
+      h('td', {}, k.status === 'active' && h('button', { class: 'sm danger', onclick: action(async () => { await api('DELETE', `/api/t/${t.id}/keys/${k.id}`); toast('Revoked'); render(); }) }, 'Revoke')))))) : h('div', { class: 'empty' }, 'No keys yet.')));
+}
+
+// ---------- users ----------
+async function usersPage(main, t, admin) {
+  const members = await api('GET', `/api/t/${t.id}/members`);
+  const err = h('div'), res = h('div');
+  const email = h('input', { type: 'email', placeholder: 'person@company.com', required: true });
+  const role = h('select', {}, ['member', 'admin', ...(t.role === 'owner' ? ['owner'] : [])].map((r) => h('option', { value: r }, r)));
+  main.append(header('Users', 'People who can sign in to this organization and add their own devices.'));
+  if (admin) {
+    main.append(h('div', { class: 'card' }, h('h2', {}, 'Add a person'), err,
+      h('form', { class: 'row', onsubmit: action(async () => {
+        const r = await api('POST', `/api/t/${t.id}/members`, { email: email.value, role: role.value });
+        res.replaceChildren(r.tempPassword
+          ? h('div', { class: 'secret' }, `Account created. Send ${email.value} this temporary password (shown once): `, h('code', {}, r.tempPassword), ' — they’ll be asked to change it.')
+          : h('div', { class: 'okbox' }, `${email.value} added.`));
+        email.value = '';
+        const list = await api('GET', `/api/t/${t.id}/members`); table.replaceChildren(rows(list));
+      }, err) }, h('div', { style: 'flex:1;min-width:220px' }, email), role, h('button', { class: 'primary', type: 'submit' }, 'Add')), res));
+  }
+  const roleHelp = { owner: 'Everything, including deleting the organization', admin: 'Machines, routes, rules, keys and users', member: 'Adds and manages their own devices' };
+  const rows = (list) => h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Machines', 'Joined', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, list.map((m) => h('tr', {},
+      h('td', {}, h('div', { class: 'name' }, m.name), h('div', { class: 'sub' }, m.email)),
+      h('td', {}, admin && m.id !== state.me.user.id
+        ? h('select', { style: 'width:auto', onchange: action(async (e) => { await api('PATCH', `/api/t/${t.id}/members/${m.id}`, { role: e.target.value }); toast('Role updated'); }) },
+          ['member', 'admin', 'owner'].map((r) => h('option', { value: r, selected: m.role === r }, r)))
+        : h('span', { class: 'chip' }, m.role), h('div', { class: 'sub' }, roleHelp[m.role])),
+      h('td', {}, m.machines),
+      h('td', { class: 'sub' }, fmtDate(m.joinedAt)),
+      h('td', {}, (admin || m.id === state.me.user.id) && h('button', { class: 'sm danger', onclick: action(async () => {
+        if (!confirm(m.id === state.me.user.id ? 'Leave this organization?' : `Remove ${m.email}? Their machines will be disabled.`)) return;
+        await api('DELETE', `/api/t/${t.id}/members/${m.id}`); toast('Removed');
+        if (m.id === state.me.user.id) { await loadMe(); localStorage.removeItem('tenant'); go('#/'); } else render();
+      }) }, m.id === state.me.user.id ? 'Leave' : 'Remove'))))));
+  const table = h('div', { class: 'tablewrap' }, rows(members));
+  main.append(table);
+}
+
+// ---------- audit ----------
+async function auditPage(main, t) {
+  const rows = await api('GET', `/api/t/${t.id}/audit`);
+  main.append(header('Audit log', 'The most recent 100 changes in this organization.'));
+  main.append(h('div', { class: 'tablewrap' }, rows.length ? h('table', {},
+    h('thead', {}, h('tr', {}, ['When', 'Who', 'Action', 'Target', 'Details'].map((x) => h('th', {}, x)))),
+    h('tbody', {}, rows.map((r) => h('tr', {},
+      h('td', { class: 'sub', style: 'white-space:nowrap' }, fmtDate(r.at)),
+      h('td', {}, r.actor),
+      h('td', {}, h('span', { class: 'chip' }, r.action)),
+      h('td', { class: 'mono' }, r.target),
+      h('td', { class: 'mono sub', style: 'max-width:360px;word-break:break-all' }, r.detail))))) : h('div', { class: 'empty' }, 'Nothing yet.')));
+}
+
+// ---------- settings ----------
+async function settingsPage(main, t, admin) {
+  main.append(header('Settings'));
+  const e1 = h('div'), e2 = h('div'), e3 = h('div');
+  const name = h('input', { type: 'text', value: t.name, disabled: !admin });
+  const cur = h('input', { type: 'password', autocomplete: 'current-password' });
+  const pw = h('input', { type: 'password', autocomplete: 'new-password', minlength: 10 });
+  const confirmSlug = h('input', { type: 'text', placeholder: t.slug });
+  main.append(h('div', { class: 'grid2' },
+    h('div', { class: 'card' }, h('h2', {}, 'Organization'), e1,
+      h('div', { class: 'field' }, h('label', {}, 'Name'), name),
+      h('div', { class: 'field' }, h('label', {}, 'Address range'), h('div', { class: 'mono' }, t.cidr), h('div', { class: 'hint' }, 'Every machine gets a stable address from this range. Organizations are isolated from each other, so ranges may overlap between them.')),
+      h('div', { class: 'field' }, h('label', {}, 'Organization ID'), h('div', { class: 'mono' }, t.id)),
+      admin && h('button', { class: 'primary', onclick: action(async () => { await api('PATCH', `/api/t/${t.id}`, { name: name.value }); await loadMe(); toast('Saved'); render(); }, e1) }, 'Save')),
+    h('div', { class: 'card' }, h('h2', {}, 'Your password'), e2,
+      h('div', { class: 'field' }, h('label', {}, 'Current password'), cur),
+      h('div', { class: 'field' }, h('label', {}, 'New password'), pw, h('div', { class: 'hint' }, 'At least 10 characters.')),
+      h('button', { class: 'primary', onclick: action(async () => { await api('POST', '/api/me/password', { current: cur.value, password: pw.value }); cur.value = pw.value = ''; await loadMe(); toast('Password changed'); render(); }, e2) }, 'Change password'))));
+  if (t.role === 'owner') {
+    main.append(h('div', { class: 'card', style: 'border-color:#fecaca' }, h('h2', { style: 'color:var(--bad)' }, 'Delete organization'), e3,
+      h('p', { class: 'muted' }, 'Removes every machine, key, rule and membership. Connected machines lose access within seconds. This cannot be undone.'),
+      h('div', { class: 'row' }, h('div', { style: 'flex:1;max-width:300px' }, confirmSlug),
+        h('button', { class: 'danger', onclick: action(async () => {
+          await api('DELETE', `/api/t/${t.id}`, { confirm: confirmSlug.value }); localStorage.removeItem('tenant'); await loadMe(); toast('Organization deleted'); go('#/');
+        }, e3) }, 'Delete permanently')),
+      h('p', { class: 'hint muted small', style: 'margin-top:6px' }, `Type ${t.slug} to confirm.`)));
+  }
+}
+
+async function newOrgPage(main) {
+  const err = h('div');
+  const name = h('input', { type: 'text', required: true, placeholder: 'Customer name' });
+  const cidr = h('input', { type: 'text', value: '100.64.0.0/10' });
+  main.append(header('New organization', 'A separate private network — use one per company or customer.'));
+  main.append(h('div', { class: 'card', style: 'max-width:520px' }, err,
+    h('form', { onsubmit: action(async () => {
+      const t = await api('POST', '/api/tenants', { name: name.value, cidr: cidr.value });
+      await loadMe(); go(`#/t/${t.id}/machines`);
+    }, err) },
+    h('div', { class: 'field' }, h('label', {}, 'Name'), name),
+    h('div', { class: 'field' }, h('label', {}, 'Address range'), cidr, h('div', { class: 'hint' }, 'Choose a range that doesn’t clash with the LANs this organization will connect. Can’t be changed later.')),
+    h('button', { class: 'primary', type: 'submit' }, 'Create organization'))));
+}
+
+render();
