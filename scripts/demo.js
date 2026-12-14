@@ -57,6 +57,11 @@ rt.listenOrExplain(server, port, undefined, async () => {
       { action: 'accept', src: ['tag:server'], dst: ['tag:server:5432'] },
     ],
   }, null, 2) });
+  // Remote desktop samples (the gateway shows as offline: there is no real agent in the demo).
+  await call('PUT', `/api/t/${acme}/rd/gateway`, { nodeId: ids['build-runner'] });
+  await call('POST', `/api/t/${acme}/rd/targets`, { nodeId: ids['dana-linux-ws'], protocol: 'rdp', username: 'dana' });
+  await call('POST', `/api/t/${acme}/rd/targets`, { nodeId: ids['dana-macbook'], protocol: 'vnc' });
+  await call('POST', `/api/t/${acme}/rd/targets`, { address: '10.10.0.50', name: 'nyc-reception-pc', protocol: 'rdp', allow: ['group:eng'] });
   const gk = (await call('POST', `/api/t/${globex}/keys`, { reusable: true })).key;
   for (const host of ['globex-hq-gw', 'globex-pos-01']) {
     await fetch(`${base}/api/agent/v1/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ authKey: gk, publicKey: wgKeypair().publicKey, hostname: host }) });

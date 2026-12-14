@@ -141,3 +141,8 @@ dialog .mhead h2 { margin: 0; font-size: 17px; }
   .grid2, .grid3, .editor, .stats { grid-template-columns: 1fr; }
   main { padding: 20px; }
 }
+
+/* remote desktop */
+.rdgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+.rdcard { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; min-height: 140px; }
+details summary { cursor: pointer; color: var(--accent); font-weight: 600; }

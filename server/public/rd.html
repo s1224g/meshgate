@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connecting… — Meshgate</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/rd.css">
+  <!-- Apache Guacamole browser client; install it with: node scripts/fetch-guacamole-client.js -->
+  <script src="/vendor/guacamole-common.js"></script>
+  <script src="/rd.js" defer></script>
+</head>
+<body>
+  <div class="bar pinned" id="bar">
+    <span class="title" id="title">Meshgate</span>
+    <button id="b-cad" title="Send Ctrl+Alt+Delete">Ctrl+Alt+Del</button>
+    <button id="b-clip">Clipboard</button>
+    <button id="b-fit">Fit: on</button>
+    <button id="b-full">Full screen</button>
+    <button id="b-pin" title="Keep this bar visible">Pin</button>
+    <button id="b-end">Disconnect</button>
+  </div>
+  <div class="clip hidden" id="clip">
+    <div class="small">Text here is sent to the remote clipboard. Text copied on the remote computer appears here.</div>
+    <textarea id="clip-text"></textarea>
+    <div class="row"><button id="clip-send">Send to remote</button><button id="clip-close">Close</button></div>
+  </div>
+  <div id="display" tabindex="0"></div>
+  <div class="status" id="status"><div class="box"><div id="status-text">Connecting…</div><div id="status-actions"></div></div></div>
+</body>
+</html>

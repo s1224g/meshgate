@@ -5,5 +5,5 @@
   "portsAttributes": {
     "8080": { "label": "Meshgate console", "onAutoForward": "openBrowser" }
   },
-  "postAttachCommand": "node scripts/demo.js"
+  "postAttachCommand": "node scripts/fetch-guacamole-client.js --if-missing; node scripts/demo.js"
 }

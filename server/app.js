@@ -32,6 +32,7 @@ function createApp(opts = {}) {
   const versions = new Map(); // tenantId -> generation counter
   const ctxCache = new Map(); // tenantId -> { ver, ctx }
   const loginAttempts = new Map();
+  const hooks = { extraAcls: () => [] }; // filled in by the remote-desktop module
 
   const bump = (tid) => {
     versions.set(tid, (versions.get(tid) || 0) + 1);
@@ -65,7 +66,9 @@ function createApp(opts = {}) {
     const t = db.get('SELECT * FROM tenants WHERE id = ?', tid);
     if (!t) throw new HttpError(404, 'organization not found');
     const nodes = db.all(`${NODE_SQL} WHERE n.tenant_id = ? AND n.disabled = 0`, tid).map(parseNode);
-    const ctx = { nodes, policy: pol.validate(t.policy), tenantCidr: t.cidr };
+    const policy = pol.validate(t.policy);
+    policy.acls.push(...hooks.extraAcls(tid));
+    const ctx = { nodes, policy, tenantCidr: t.cidr };
     ctx.flows = pol.computeFlows(ctx);
     ctxCache.set(tid, { ver, ctx });
     return ctx;
@@ -486,7 +489,8 @@ function createApp(opts = {}) {
     let policy;
     try { policy = pol.validate(text); } catch (e) { throw bad(`policy error: ${e.message}`); }
     const base = tenantCtx(tid);
-    const ctx = { nodes: base.nodes, policy, tenantCidr: base.tenantCidr };
+    const withRd = { ...policy, acls: [...policy.acls, ...hooks.extraAcls(tid)] };
+    const ctx = { nodes: base.nodes, policy: withRd, tenantCidr: base.tenantCidr };
     ctx.flows = pol.computeFlows(ctx);
     return { policy, ctx };
   }
@@ -672,10 +676,10 @@ function createApp(opts = {}) {
     if (body.wait && body.hash && body.hash === out.hash) {
       await new Promise((resolve) => {
         const ev = `t:${n.tenant_id}`;
-        const done = () => { clearTimeout(timer); bus.off(ev, done); req.off('close', done); resolve(); };
+        const done = () => { clearTimeout(timer); bus.off(ev, done); res.off('close', done); resolve(); };
         const timer = setTimeout(done, POLL_WAIT_MS);
         bus.on(ev, done);
-        req.on('close', done);
+        res.on('close', done);
       });
       if (res.destroyed) return undefined;
       db.run('UPDATE nodes SET last_seen = ? WHERE id = ?', U.now(), n.id);
@@ -695,7 +699,7 @@ function createApp(opts = {}) {
   // ---------- static files ----------
   const PUBLIC = path.join(__dirname, 'public');
   const AGENT = path.join(__dirname, '..', 'agent', 'meshgate-agent.js');
-  const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+  const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8' };
   function serveStatic(req, res, pathname) {
     if (pathname === '/agent/meshgate-agent.js') {
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-disposition': 'attachment; filename="meshgate-agent.js"' });
@@ -715,7 +719,8 @@ function createApp(opts = {}) {
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('x-frame-options', 'DENY');
     res.setHeader('referrer-policy', 'no-referrer');
-    res.setHeader('content-security-policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'");
+    const host = String(req.headers.host || '').replace(/[^A-Za-z0-9.:[\]-]/g, '');
+    res.setHeader('content-security-policy', `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws://${host} wss://${host}; frame-ancestors 'none'`);
     const url = new URL(req.url, 'http://x');
     try {
       if (!url.pathname.startsWith('/api/')) {
@@ -740,6 +745,13 @@ function createApp(opts = {}) {
     }
   });
 
+  // ---- remote desktop (browser sessions through a per-organization gateway)
+  const rd = require('./remote').install({
+    route, db, cfg, requireRole, ROLE_RANK, HttpError, bad, audit, bump, nodeAuth, bus, clientIp, U,
+  });
+  hooks.extraAcls = rd.extraAcls;
+  server.on('upgrade', rd.onUpgrade);
+
   // housekeeping: expired sessions / login links, and ephemeral nodes that went away
   const sweep = () => {
     const t = U.now();
@@ -754,7 +766,7 @@ function createApp(opts = {}) {
   };
   const sweeper = setInterval(sweep, 60_000);
   sweeper.unref();
-  server.on('close', () => clearInterval(sweeper));
+  server.on('close', () => { clearInterval(sweeper); rd.shutdown(); });
 
   return { server, db, cfg, sweep };
 }
