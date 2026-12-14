@@ -1,7 +1,8 @@
 :root {
   --bg: #f6f7f9; --panel: #fff; --ink: #0f172a; --muted: #64748b; --line: #e2e8f0; --soft: #f1f5f9;
-  --side: #0b1220; --side-ink: #cbd5e1; --side-muted: #64748b;
-  --accent: #0d9488; --accent-ink: #fff; --accent-soft: #ccfbf1;
+  --side: #0f1f38; --side-ink: #cbd5e1; --side-muted: #64748b;
+  --accent: #1f6fb2; --accent-ink: #fff; --accent-soft: #e3eff9;
+  --brand-sky: #4392cd; --brand-navy: #23508a; /* the SBS logo's two blues */
   --ok: #16a34a; --warn: #d97706; --warn-soft: #fef3c7; --bad: #dc2626; --bad-soft: #fee2e2;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --radius: 10px;
@@ -25,12 +26,12 @@ p { margin: 0 0 10px; }
 .brand { display: flex; align-items: center; gap: 10px; padding: 2px 10px 16px; font-weight: 700; font-size: 16px; color: #fff; }
 .brand img { width: 26px; height: 26px; }
 .orgpick { margin: 0 4px 14px; }
-.orgpick select { width: 100%; background: #111a2e; color: #fff; border: 1px solid #1e293b; border-radius: 8px; padding: 8px; font: inherit; }
+.orgpick select { width: 100%; background: #16294a; color: #fff; border: 1px solid #22385c; border-radius: 8px; padding: 8px; font: inherit; }
 .nav a { display: flex; align-items: center; gap: 10px; color: var(--side-ink); padding: 8px 12px; border-radius: 8px; font-weight: 500; }
-.nav a:hover { background: #111a2e; text-decoration: none; color: #fff; }
-.nav a.on { background: #13223a; color: #5eead4; }
+.nav a:hover { background: #16294a; text-decoration: none; color: #fff; }
+.nav a.on { background: #1b3358; color: #8cc4ee; }
 .nav .count { margin-left: auto; background: var(--warn); color: #fff; border-radius: 999px; font-size: 11px; padding: 0 7px; }
-.side .foot { margin-top: auto; padding: 10px; border-top: 1px solid #1e293b; font-size: 12.5px; color: var(--side-muted); }
+.side .foot { margin-top: auto; padding: 10px; border-top: 1px solid #22385c; font-size: 12.5px; color: var(--side-muted); }
 .side .foot b { color: var(--side-ink); font-weight: 600; display: block; overflow: hidden; text-overflow: ellipsis; }
 .side .foot button { margin-top: 8px; }
 main { padding: 28px 36px 60px; max-width: 1240px; width: 100%; }
@@ -66,7 +67,7 @@ tr.click:hover td { background: #fafbfc; }
 .chip.ok { background: #dcfce7; border-color: #bbf7d0; color: #166534; }
 .chip.warn { background: var(--warn-soft); border-color: #fde68a; color: #92400e; }
 .chip.bad { background: var(--bad-soft); border-color: #fecaca; color: #991b1b; }
-.chip.accent { background: var(--accent-soft); border-color: #99f6e4; color: #115e59; }
+.chip.accent { background: var(--accent-soft); border-color: #bcd8ef; color: #23508a; }
 .name { font-weight: 600; }
 .sub { color: var(--muted); font-size: 12.5px; }
 
@@ -86,23 +87,23 @@ textarea { font-family: var(--mono); font-size: 13px; line-height: 1.55; resize:
 button, .btn { font: inherit; font-weight: 600; border-radius: 8px; padding: 8px 14px; border: 1px solid #cbd5e1; background: #fff; color: var(--ink); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
 button:hover { background: var(--soft); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-button.primary:hover { background: #0f766e; }
+button.primary:hover { background: #23508a; }
 button.danger { color: var(--bad); border-color: #fecaca; }
 button.danger:hover { background: var(--bad-soft); }
 button.ghost { border-color: transparent; background: transparent; }
 button.sm { padding: 4px 10px; font-size: 12.5px; }
 button:disabled { opacity: .5; cursor: default; }
-.side button { background: transparent; color: var(--side-ink); border-color: #1e293b; }
+.side button { background: transparent; color: var(--side-ink); border-color: #22385c; }
 
 /* code blocks */
-.code { position: relative; padding-right: 64px !important; background: #0b1220; color: #e2e8f0; border-radius: 8px; padding: 12px 14px; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; word-break: break-all; margin: 6px 0 12px; }
-.code button { position: absolute; top: 8px; right: 8px; background: #1e293b; border-color: #334155; color: #e2e8f0; padding: 3px 9px; font-size: 11.5px; }
+.code { position: relative; padding-right: 64px !important; background: #0f1f38; color: #e2e8f0; border-radius: 8px; padding: 12px 14px; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; word-break: break-all; margin: 6px 0 12px; }
+.code button { position: absolute; top: 8px; right: 8px; background: #22385c; border-color: #334155; color: #e2e8f0; padding: 3px 9px; font-size: 11.5px; }
 .secret { background: var(--warn-soft); border: 1px solid #fde68a; border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-bottom: 10px; }
 .err { background: var(--bad-soft); color: #991b1b; border: 1px solid #fecaca; border-radius: 8px; padding: 9px 12px; margin-bottom: 12px; white-space: pre-wrap; }
 .okbox { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; border-radius: 8px; padding: 9px 12px; margin-bottom: 12px; }
 
 /* auth screens */
-.auth { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: radial-gradient(1200px 600px at 20% -10%, #134e4a 0, transparent 60%), var(--side); }
+.auth { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: radial-gradient(1200px 600px at 20% -10%, #23508a 0, transparent 60%), var(--side); }
 .auth .card { width: 100%; max-width: 420px; padding: 28px; }
 .auth .brand { color: var(--ink); padding: 0 0 18px; }
 

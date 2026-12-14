@@ -1334,9 +1334,11 @@ namespace MeshgateScreen {
     }
 
     // ---- consent ----
+    public static string IconPath;
     static bool AskConsent(string viewer) {
       using (Form f = new Form()) {
         f.Text = "SBS Command Center - remote access request";
+        try { if (IconPath != null && System.IO.File.Exists(IconPath)) f.Icon = new Icon(IconPath); } catch { }
         f.TopMost = true; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.MaximizeBox = false; f.MinimizeBox = false;
         f.StartPosition = FormStartPosition.CenterScreen; f.ClientSize = new Size(460, 150); f.Font = new Font("Segoe UI", 9.5f);
         Label text = new Label(); text.Left = 16; text.Top = 16; text.Width = 428; text.Height = 56;
@@ -1575,11 +1577,112 @@ if (-not ('MeshgateScreen.Helper' -as [type])) {
 }
 try {
   $name = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Viewer))
+  [MeshgateScreen.Helper]::IconPath = Join-Path $PSScriptRoot 'logo.ico'
   [MeshgateScreen.Helper]::Run($Port, $Secret, $name, [bool]$Ask)
 } catch {
   Send-Error ('Screen helper stopped: ' + $_.Exception.Message)
   exit 1
 }
+`;
+
+// ---------- tray icon (Windows) ----------
+// install-service adds a logon task that shows the logo in every signed-in
+// user's notification area, with connection status read from status.json
+// (which the agent keeps up to date; nothing secret in it).
+const AGENT_DIR = P.dirname(P.resolve(process.argv[1] || '.'));
+const TRAY_TASK = 'SBS Command Center tray';
+const STATUS_FILE = P.join(AGENT_DIR, 'status.json');
+let statusWritten = { body: '', at: 0 };
+function writeStatus(s) {
+  if (!WIN || DRY) return;
+  const body = JSON.stringify(s);
+  if (body === statusWritten.body && Date.now() - statusWritten.at < 60_000) return;
+  try { fs.writeFileSync(STATUS_FILE, JSON.stringify({ ...s, updatedAt: Date.now() })); statusWritten = { body, at: Date.now() }; } catch { /* not fatal */ }
+}
+async function ensureTrayFiles(server) {
+  if (!WIN || DRY) return null;
+  const ico = P.join(AGENT_DIR, 'logo.ico');
+  if (!fs.existsSync(ico) && server) {
+    try {
+      const res = await fetch(`${server.replace(/\/$/, '')}/agent/logo.ico`);
+      if (res.ok) fs.writeFileSync(ico, Buffer.from(await res.arrayBuffer()));
+    } catch (e) { log(`could not download the logo: ${e.message}`); }
+  }
+  const ps1 = writeIfChanged(P.join(AGENT_DIR, 'meshgate-tray.ps1'), TRAY_PS1);
+  // wscript runs PowerShell with no console window flashing up at logon. (VBScript files must not have a BOM.)
+  const vbs = P.join(AGENT_DIR, 'meshgate-tray.vbs');
+  const psExe = P.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const line = `CreateObject("WScript.Shell").Run """${psExe}"" -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File ""${ps1}""", 0, False\r\n`;
+  if (readFile(vbs) !== line) fs.writeFileSync(vbs, line);
+  return vbs;
+}
+const TRAY_PS1 = String.raw`# SBS Command Center tray icon: one per signed-in user.
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$created = $false
+$mutex = New-Object System.Threading.Mutex($true, 'Local\SBSCommandCenterTray', [ref]$created)
+if (-not $created) { exit }
+$dir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$statusFile = Join-Path $dir 'status.json'
+$icoFile = Join-Path $dir 'logo.ico'
+if (Test-Path $icoFile) { $icon = New-Object System.Drawing.Icon($icoFile, [System.Windows.Forms.SystemInformation]::SmallIconSize) }
+else { $icon = [System.Drawing.SystemIcons]::Application }
+
+$tray = New-Object System.Windows.Forms.NotifyIcon
+$tray.Icon = $icon
+$tray.Text = 'SBS Command Center'
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+$title = $menu.Items.Add('SBS Command Center')
+$title.Font = New-Object System.Drawing.Font($title.Font, [System.Drawing.FontStyle]::Bold)
+$title.Image = $icon.ToBitmap()
+$state = $menu.Items.Add('Checking...')
+$state.Enabled = $false
+$who = $menu.Items.Add('')
+$who.Enabled = $false
+[void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+$open = $menu.Items.Add('Open SBS Command Center')
+$script:server = $null
+$open.add_Click({ if ($script:server) { Start-Process $script:server } })
+$tray.ContextMenuStrip = $menu
+$tray.add_MouseUp({
+  param($s, $e)
+  if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
+    [System.Windows.Forms.NotifyIcon].GetMethod('ShowContextMenu', [System.Reflection.BindingFlags]'Instance,NonPublic').Invoke($tray, $null)
+  }
+})
+
+$script:missingSince = $null
+function Update-Tray {
+  $s = $null
+  try { $s = Get-Content -Raw -LiteralPath $statusFile | ConvertFrom-Json } catch { }
+  if (-not $s) {
+    # The agent was removed: go away after a minute.
+    if (-not $script:missingSince) { $script:missingSince = Get-Date }
+    elseif (((Get-Date) - $script:missingSince).TotalSeconds -gt 60) { $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() }
+    $state.Text = 'Not connected'
+    $tray.Text = 'SBS Command Center - not connected'
+    return
+  }
+  $script:missingSince = $null
+  $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  $ok = $s.connected -and (($now - [double]$s.updatedAt) -lt 180000)
+  $script:server = $s.server
+  $open.Enabled = [bool]$s.server
+  $state.Text = $(if ($ok) { 'Connected' } else { 'Not connected' })
+  $who.Text = (@($s.name, $s.ip) | Where-Object { $_ }) -join '   '
+  $who.Visible = [bool]$who.Text
+  $tip = 'SBS Command Center - ' + $(if ($ok) { 'connected' } else { 'not connected' })
+  $tray.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))
+}
+Update-Tray
+$tray.Visible = $true
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 5000
+$timer.add_Tick({ try { Update-Tray } catch { } })
+$timer.Start()
+[System.Windows.Forms.Application]::Run()
+$tray.Visible = $false
+$tray.Dispose()
 `;
 
 // ---------- commands ----------
@@ -1619,6 +1722,7 @@ async function up() {
   if (NETSCAN) netLoop(state, server).catch((e) => log(`network discovery stopped: ${e.message}`));
   let hash = null;
   let backoff = 2000;
+  let self = null;
   for (;;) {
     try {
       const r = await api(server, '/api/agent/v1/poll', {
@@ -1627,12 +1731,14 @@ async function up() {
       });
       backoff = 2000;
       if (r.disabled) { if (hash !== 'disabled') { log('this machine was disabled by an admin; tunnel removed'); teardown(); } hash = 'disabled'; }
-      else if (!r.unchanged) { apply(state, r.netmap); hash = r.hash; }
+      else if (!r.unchanged) { apply(state, r.netmap); hash = r.hash; self = r.netmap.self; }
+      writeStatus({ connected: hash !== 'disabled', name: self?.name || '', ip: self?.ip || '', server, version: VERSION });
       if (args.once) return;
       if (hash === 'disabled') await new Promise((res) => setTimeout(res, 30_000));
     } catch (e) {
       if (e.status === 401) { log(`control plane rejected this machine (${e.message}). Removing tunnel; re-run with a new auth key.`); teardown(); if (!DRY) fs.rmSync(STATE, { force: true }); process.exit(1); }
       log(`poll failed: ${e.message}; retrying in ${backoff / 1000}s`);
+      writeStatus({ connected: false, name: self?.name || '', ip: self?.ip || '', server, version: VERSION });
       if (args.once) throw e;
       await new Promise((res) => setTimeout(res, backoff));
       backoff = Math.min(backoff * 2, 60_000);
@@ -1643,7 +1749,7 @@ async function up() {
 const TASK = () => `SBS Command Center (${IFACE})`;
 const OLD_TASK = () => `Meshgate (${IFACE})`; // the name before the rename: removed on install
 
-function installService() {
+function installService(trayVbs) {
   const self = P.resolve(process.argv[1]);
   // Re-emit options for the service, minus one-shot flags and the (already used) auth key.
   const passList = Object.entries(args).filter(([k]) => !['_', 'auth-key', 'once', 'dry-run', 'platform'].includes(k))
@@ -1671,6 +1777,16 @@ function installService() {
       '$task.Settings.StopIfGoingOnBatteries = $false',
       'Set-ScheduledTask -InputObject $task | Out-Null',
       `Start-ScheduledTask -TaskName ${psQuote(TASK())}`,
+      // The tray icon for every user who signs in (BUILTIN\Users, by SID so it works in any language).
+      ...(trayVbs ? [
+        'try {',
+        `  $ta = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${psQuote(`"${trayVbs}"`)}`,
+        "  $tp = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited",
+        '  $tset = New-ScheduledTaskSettingsSet -MultipleInstances Parallel -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries',
+        `  Register-ScheduledTask -TaskName ${psQuote(TRAY_TASK)} -Action $ta -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Principal $tp -Settings $tset -Force | Out-Null`,
+        `  Start-ScheduledTask -TaskName ${psQuote(TRAY_TASK)} -ErrorAction SilentlyContinue`,
+        `} catch { Write-Output ('tray icon not added: ' + $_.Exception.Message) }`,
+      ] : []),
       `Write-Output ${psQuote(`installed and started the "${TASK()}" startup task; log: ${P.join(STATE_DIR, `${IFACE}.log`)}`)}`,
     ].join('\n'));
   }
@@ -1699,7 +1815,8 @@ WantedBy=multi-user.target
 
 function uninstallService() {
   if (WIN) {
-    for (const name of [TASK(), OLD_TASK()]) powershell(`Unregister-ScheduledTask -TaskName ${psQuote(name)} -Confirm:$false -ErrorAction SilentlyContinue`);
+    for (const name of [TASK(), OLD_TASK(), TRAY_TASK]) powershell(`Unregister-ScheduledTask -TaskName ${psQuote(name)} -Confirm:$false -ErrorAction SilentlyContinue`);
+    if (!DRY) fs.rmSync(STATUS_FILE, { force: true }); // tray icons close within a minute
     return log(`removed the "${TASK()}" startup task (run "down" to remove the tunnel)`);
   }
   sh('systemctl', ['disable', '--now', `meshgate-${IFACE}.service`], { ignore: true });
@@ -1726,7 +1843,12 @@ async function main() {
       console.log(`server: ${s.server}\nnode:   ${s.nodeId}\npublic key: ${s.publicKey}\n`);
       return console.log(sh(WIN ? P.join(WG_DIR, 'wg.exe') : 'wg', ['show', IFACE], { ignore: true }) || 'interface is down');
     }
-    case 'install-service': { const out = installService(); if (out) console.log(String(out).trim()); return undefined; }
+    case 'install-service': {
+      const trayVbs = DRY && WIN ? P.join(AGENT_DIR, 'meshgate-tray.vbs') : await ensureTrayFiles(args.server || loadState()?.server);
+      const out = installService(trayVbs);
+      if (out) console.log(String(out).trim());
+      return undefined;
+    }
     case 'uninstall-service': return uninstallService();
     default:
       console.log(`meshgate-agent ${VERSION}

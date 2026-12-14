@@ -141,7 +141,7 @@ function authPage(mode) {
     h('div', { class: 'hint' }, 'Each organization is a separate private network with its own machines, users and rules.')),
   h('button', { class: 'primary', type: 'submit', style: 'width:100%;justify-content:center' }, signup ? 'Create account' : 'Sign in'));
   $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' },
-    h('div', { class: 'brand' }, h('img', { src: '/favicon.svg', alt: '' }), 'SBS Command Center'),
+    h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Command Center'),
     h('h1', { style: 'margin-bottom:4px' }, signup ? (state.config.needsSetup ? 'Set up SBS Command Center' : 'Create your network') : 'Sign in'),
     h('p', { class: 'muted' }, signup && state.config.needsSetup ? 'The first account becomes the platform administrator.' : 'Private networks for devices and sites.'),
     form,
@@ -171,7 +171,7 @@ async function shell(tid, page, fn) {
   const main = h('main');
   $app.replaceChildren(h('div', { class: 'shell' },
     h('aside', { class: 'side' },
-      h('div', { class: 'brand' }, h('img', { src: '/favicon.svg', alt: '' }), 'SBS Command Center'),
+      h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Command Center'),
       h('div', { class: 'orgpick' }, picker, t?.managedBy && h('div', { class: 'managed' }, `Customer of ${t.managedBy}`)),
       tid && h('nav', { class: 'nav' },
         t.isProvider && state.me.provider?.staff && link('customers', 'Customers'),
@@ -393,7 +393,7 @@ async function authorizePage(code) {
         body.replaceChildren(h('div', { class: 'okbox' }, `${r.node.name} joined with address ${r.node.ip}. You can close this page.`), h('a', { href: `#/t/${sel.value}/machines` }, 'Go to machines →'));
       }, err) }, 'Authorize device'));
   } else if (req) body.append(h('div', { class: 'okbox' }, 'This device has already been handled.'));
-  $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' }, h('div', { class: 'brand' }, h('img', { src: '/favicon.svg', alt: '' }), 'SBS Command Center'), h('h1', { style: 'margin-bottom:12px' }, 'Authorize device'), body)));
+  $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' }, h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Command Center'), h('h1', { style: 'margin-bottom:12px' }, 'Authorize device'), body)));
 }
 
 // ---------- sites ----------
@@ -420,7 +420,7 @@ async function sitesPage(main, t, admin) {
       }) }, 'Approve all')))))));
   main.append(list);
   main.append(h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:6px' }, h('h2', { style: 'margin:0' }, 'Topology'),
-    h('div', { class: 'legend' }, h('span', {}, h('i', { style: 'background:#94a3b8' }), 'machine ↔ machine'), h('span', {}, h('i', { style: 'background:#0d9488' }), 'carries subnet traffic'), h('span', {}, h('i', { style: 'background:#f59e0b' }), 'relay'))),
+    h('div', { class: 'legend' }, h('span', {}, h('i', { style: 'background:#94a3b8' }), 'machine ↔ machine'), h('span', {}, h('i', { style: 'background:#4392cd' }), 'carries subnet traffic'), h('span', {}, h('i', { style: 'background:#f59e0b' }), 'relay'))),
   topology(graph)));
   main.append(h('div', { class: 'grid2' },
     h('div', { class: 'card' }, h('h2', {}, 'Site-to-site in three steps'),
@@ -450,13 +450,13 @@ function topology(graph) {
   const s = svg('svg', { class: 'topo', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Network topology' });
   for (const e of pair.values()) {
     const [x1, y1] = pos.get(e.a), [x2, y2] = pos.get(e.b);
-    s.append(svg('line', { x1, y1, x2, y2, stroke: e.subnet ? '#0d9488' : '#cbd5e1', 'stroke-width': e.subnet ? 2.2 : 1.2 }));
+    s.append(svg('line', { x1, y1, x2, y2, stroke: e.subnet ? '#4392cd' : '#cbd5e1', 'stroke-width': e.subnet ? 2.2 : 1.2 }));
   }
   for (const n of nodes) {
     const [x, y, a] = pos.get(n.id);
     const up = Math.sin(a) < -0.2; // labels go outside the ring
     const ly = up ? y - 34 : y + 26;
-    const fill = n.isRelay ? '#f59e0b' : n.advertisedRoutes.length ? '#0d9488' : '#334155';
+    const fill = n.isRelay ? '#f59e0b' : n.advertisedRoutes.length ? '#4392cd' : '#334155';
     s.append(svg('g', {},
       svg('title', {}, `${n.name} ${n.ip}${n.approvedRoutes.length ? ' · ' + n.approvedRoutes.join(', ') : ''}`),
       svg('circle', { cx: x, cy: y, r: n.advertisedRoutes.length || n.isRelay ? 11 : 8, fill, stroke: n.online ? '#22c55e' : '#fff', 'stroke-width': 3 }),
