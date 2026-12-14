@@ -304,6 +304,11 @@ CREATE TABLE IF NOT EXISTS node_services (
   PRIMARY KEY (node_id, service)
 );
 -- A customer's setting for those services (what its devices get from the customer's icons).
+-- One network: every VPN device of the organization reaches every other (on unless turned off).
+CREATE TABLE IF NOT EXISTS tenant_mesh (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  mesh INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tenant_services (
   tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   service TEXT NOT NULL,

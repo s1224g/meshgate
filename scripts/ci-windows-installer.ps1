@@ -52,6 +52,10 @@ try {
   if ($tasks.TaskName -contains 'SBS Command Center setup') { throw 'the one-time setup task was not removed' }
   foreach ($f in 'logo.ico', 'meshgate-tray.ps1', 'meshgate-tray.vbs', 'meshgate-agent.js') { if (-not (Test-Path "C:\Program Files\Meshgate\$f")) { throw "$f missing" } }
   Write-Output ('status.json: ' + (Get-Content 'C:\Program Files\Meshgate\status.json' -Raw))
+  $errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('C:\Program Files\Meshgate\meshgate-tray.ps1', [ref]$null, [ref]$errs)
+  if ($errs.Count) { $errs | Out-String | Write-Output; throw 'the tray script does not parse' }
+  $st = Get-Content 'C:\Program Files\Meshgate\status.json' -Raw | ConvertFrom-Json
+  if ($null -eq $st.devices) { throw 'status.json has no device list for the tray' }
   $nic = Get-NetAdapter | Where-Object Name -like 'meshgate*'
   $nic | Format-Table Name, Status | Out-String | Write-Output
   if (-not ($nic | Where-Object Status -eq 'Up')) { throw 'the VPN tunnel is not up' }

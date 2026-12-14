@@ -156,6 +156,9 @@ File backup covers Windows machines (Linux to follow). It is built on [restic](h
 - The hosting installer installs restic on the server and downloads restic for Windows, verified against the release's `SHA256SUMS`. Elsewhere, run `node scripts/fetch-restic.js`.
 - Agents download restic from the server and check its SHA-256 before using it.
 
+
+**From the device screen:** click a device under **Devices** to see its backup schedules, run one now, edit it, or add **+ New schedule for this device** (folders, time, how long to keep). It is the same plan as on the Backup page, with that device ticked.
+
 ## Billing (add-on pricing)
 
 **Billing** (provider admins) prices each customer's services per month. Every service has an icon on each device, and each device is billed for the icons switched on for it:
@@ -167,6 +170,14 @@ File backup covers Windows machines (Linux to follow). It is built on [restic](h
 | Backup storage | GB | everything stored in that customer's backups |
 
 **Prices** sets the default price list and your own add-ons (each add-on becomes an icon). **Special prices** sets a customer's own prices. Usage is recorded every hour, and each month is billed on its busiest day, so switching a service off part-way through a month takes effect on next month's bill. **Export CSV** gives one line per customer and item, ready for invoicing. The provider's own organization is never billed.
+
+## One VPN per customer
+
+Every customer has its own private network (its own address range); devices never see another customer's devices.
+
+**One network for all VPN devices** (VPN page and Access rules): every device of the customer with VPN on reaches every other one, and its sites' subnets, whatever the access rules say. It is on for customers with the standard rules, and turns on when you click a customer's VPN icon to switch VPN on for all its devices. Turn it off to let only the access rules decide.
+
+**On the PC:** the tray icon's **Devices on the network…** lists the other devices on the customer's VPN (name, address, online, office subnets). Double-click one for Remote Desktop, or copy its address.
 
 ## Service icons: VPN, Remote, Backup, Network scan and add-ons
 
