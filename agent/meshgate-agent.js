@@ -538,7 +538,7 @@ async function main() {
       console.log(`server: ${s.server}\nnode:   ${s.nodeId}\npublic key: ${s.publicKey}\n`);
       return console.log(sh(WIN ? P.join(WG_DIR, 'wg.exe') : 'wg', ['show', IFACE], { ignore: true }) || 'interface is down');
     }
-    case 'install-service': return installService();
+    case 'install-service': { const out = installService(); if (out) console.log(String(out).trim()); return undefined; }
     case 'uninstall-service': return uninstallService();
     default:
       console.log(`meshgate-agent ${VERSION}
