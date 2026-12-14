@@ -9,7 +9,7 @@ jobs:
         with:
           node-version: 22
       - name: msitools (builds the per-customer Windows installers)
-        run: sudo apt-get update -q && sudo apt-get install -y -q msitools
+        run: sudo apt-get update -q && sudo apt-get install -y -q msitools wixl
       - run: npm test
       - name: Build a test installer for the Windows job
         run: node scripts/ci-msi.js build ci-installer.msi

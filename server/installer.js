@@ -68,7 +68,7 @@ function install(deps) {
   // Downloads stream the file; errors come back as JSON like the rest of the API.
   route('GET', '/api/t/:tid/installer/windows.msi', async ({ req, res, p }) => {
     requireRole(req, p.tid, 'admin');
-    if (!available()) throw new HttpError(503, 'this server cannot build installers yet: install msitools (the hosting installer does this: bash /opt/meshgate/deploy/install.sh)');
+    if (!available()) throw new HttpError(503, 'this server cannot build installers yet: install msitools and wixl (the hosting installer does this: bash /opt/meshgate/deploy/install.sh)');
     const t = db.get('SELECT id, name, slug FROM tenants WHERE id = ?', p.tid);
     const k = current(p.tid) || createKey(p.tid, req.user);
     const server = serverUrl(req);
