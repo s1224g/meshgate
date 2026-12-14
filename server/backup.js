@@ -27,7 +27,7 @@ const RETENTION_EVERY_MS = 20 * 3600_000;
 const DEFAULT_RETENTION = { daily: 14, weekly: 8, monthly: 12 };
 
 function install(deps) {
-  const { route, db, cfg, requireRole, HttpError, bad, audit, nodeAuth, bus, U, server } = deps;
+  const { features, route, db, cfg, requireRole, HttpError, bad, audit, nodeAuth, bus, U, server } = deps;
   const secrets = box(loadKey(cfg.dbPath));
   const internalSecret = crypto.randomBytes(24).toString('hex'); // server-side restic: full access
   const agentSeen = new Map();
@@ -216,7 +216,8 @@ function install(deps) {
       const ok = db.get("SELECT finished_at, detail FROM backup_runs WHERE repo_id = ? AND kind = 'backup' AND status IN ('success','warning') ORDER BY finished_at DESC LIMIT 1", n.id);
       return {
         id: n.id, name: n.name, os: n.os, online: !!n.last_seen && U.now() - n.last_seen < AGENT_SEEN_MS,
-        available: !!agentSeen.get(n.id) && U.now() - agentSeen.get(n.id) < AGENT_SEEN_MS,
+        available: !!agentSeen.get(n.id) && U.now() - agentSeen.get(n.id) < AGENT_SEEN_MS && features(n.id, p.tid).backup,
+        backupOn: features(n.id, p.tid).backup,
         plans: plans.filter((pl) => pl.nodeIds.includes(n.id)).map((pl) => pl.id),
         hasBackups: !!db.get('SELECT 1 FROM backup_repos WHERE id = ?', n.id) && !!ok,
         last: last && { status: last.status, at: last.finished_at || last.started_at, message: last.message, plan: last.plan_name, ...JSON.parse(last.detail) },
@@ -282,6 +283,7 @@ function install(deps) {
     if (!n) throw new HttpError(404, 'machine not found');
     const plan = plansFor(n).find((x) => x.id === body.planId) || plansFor(n)[0];
     if (!plan) throw bad('this machine is not in any backup plan');
+    if (!features(n.id, p.tid).backup) throw new HttpError(409, `Backup is turned off for ${n.name}`);
     if (!agentSeen.get(n.id) || U.now() - agentSeen.get(n.id) > AGENT_SEEN_MS) throw new HttpError(409, `${n.name} is offline, or its agent does not support backup yet`);
     queueJob(n, { kind: 'backup', planId: plan.id, requestedBy: req.user.email });
     audit(p.tid, req.user.email, 'backup.run', n.name, plan.name);
@@ -381,6 +383,7 @@ function install(deps) {
 
   // ---------- agent API ----------
   function agentConfig(n) {
+    if (!features(n.id, n.tenant_id).backup) return { plans: [] }; // Backup turned off: nothing runs
     const plans = plansFor(n);
     if (!plans.length) return { plans: [] };
     const r = repoFor(n);

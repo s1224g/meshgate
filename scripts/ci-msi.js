@@ -37,6 +37,8 @@ async function main() {
     const db = new DatabaseSync(arg);
     db.prepare(`INSERT OR IGNORE INTO auth_keys (id, tenant_id, key_hash, prefix, description, reusable, ephemeral, tags, expires_at, created_at)
       VALUES ('key_ci', ?, ?, ?, 'CI installer', 1, 0, '[]', ?, ?)`).run(tid, sha256(KEY), KEY.slice(0, 12), Date.now() + 86400_000, Date.now());
+    // PCs from this installer start with every service on, so the test also covers the tunnel.
+    db.prepare(`INSERT OR REPLACE INTO key_features (key_id, features) VALUES ('key_ci', '["vpn","remote","backup"]')`).run();
     return console.log(`seeded ${tid}`);
   }
   if (cmd === 'machines') {

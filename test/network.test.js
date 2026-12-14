@@ -80,7 +80,7 @@ const listen = (ip, port = 0) => new Promise((r) => { const s = net.createServer
 
 test.before(async () => {
   fs.writeFileSync(ouiFile, '001B63\tApple, Inc.\n3C5282\tHewlett Packard\n');
-  app = createApp({ dbPath: ':memory:', allowSignup: true, ouiFile });
+  app = createApp({ newDeviceFeatures: ['vpn', 'remote', 'backup'], dbPath: ':memory:', allowSignup: true, ouiFile });
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
   snmpSock = dgram.createSocket('udp4');

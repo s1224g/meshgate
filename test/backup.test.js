@@ -16,7 +16,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-bak-'));
 let app, base, agentProc;
 
 test.before(async () => {
-  app = createApp({ dbPath: ':memory:', allowSignup: true, backupDir: path.join(tmp, 'store'), resticBin: FAKE });
+  app = createApp({ newDeviceFeatures: ['vpn', 'remote', 'backup'], dbPath: ':memory:', allowSignup: true, backupDir: path.join(tmp, 'store'), resticBin: FAKE });
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
 });

@@ -287,6 +287,62 @@ CREATE TABLE IF NOT EXISTS screen_sessions (
 );
 CREATE INDEX IF NOT EXISTS screen_sessions_tenant ON screen_sessions(tenant_id, requested_at);
 
+-- On/off switches for VPN, Remote and Backup. Customer level: no row = all on.
+-- Device level: no row = all off (devices that existed before the switches were switched on once).
+CREATE TABLE IF NOT EXISTS tenant_features (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  vpn INTEGER NOT NULL DEFAULT 1, remote INTEGER NOT NULL DEFAULT 1, backup INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS node_features (
+  node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  vpn INTEGER NOT NULL DEFAULT 0, remote INTEGER NOT NULL DEFAULT 0, backup INTEGER NOT NULL DEFAULT 0
+);
+-- which switches an auth key (including a customer's installer key) turns on for the devices it enrolls
+CREATE TABLE IF NOT EXISTS key_features (
+  key_id TEXT PRIMARY KEY REFERENCES auth_keys(id) ON DELETE CASCADE,
+  features TEXT NOT NULL DEFAULT '[]'
+);
+
+-- Helpdesk tickets. Numbers count up across the whole platform (#1001, #1002, ...).
+CREATE TABLE IF NOT EXISTS tickets (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  number INTEGER NOT NULL UNIQUE,
+  subject TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','in_progress','waiting','resolved','closed')),
+  priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low','normal','high','urgent')),
+  node_id TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+  node_name TEXT NOT NULL DEFAULT '',
+  alert_id TEXT,
+  requester_name TEXT NOT NULL DEFAULT '',
+  requester_email TEXT NOT NULL DEFAULT '',
+  requester_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  assignee_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  source TEXT NOT NULL DEFAULT 'web' CHECK (source IN ('web','portal','alert','tray','email')),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS tickets_tenant ON tickets(tenant_id, status, updated_at);
+CREATE TABLE IF NOT EXISTS ticket_comments (
+  id TEXT PRIMARY KEY,
+  ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  author_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  author_name TEXT NOT NULL DEFAULT '',
+  author_email TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  internal INTEGER NOT NULL DEFAULT 0,      -- technicians only
+  via TEXT NOT NULL DEFAULT 'web',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ticket_comments_ticket ON ticket_comments(ticket_id, created_at);
+
+-- Email from these domains opens tickets for that customer.
+CREATE TABLE IF NOT EXISTS customer_email_domains (
+  domain TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE
+);
+
 -- the enrollment key built into each organization's Windows installer (.msi)
 CREATE TABLE IF NOT EXISTS installer_keys (
   tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,

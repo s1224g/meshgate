@@ -34,11 +34,17 @@ try {
     if ($m.Count -ge 1 -and $m[0].online) { Write-Output "registered: $($m | ConvertTo-Json -Compress)"; break }
     Start-Sleep 10
   }
-  Get-Content "$env:ProgramData\Meshgate\install.log" -ErrorAction SilentlyContinue | Write-Output
-  if (-not ($m.Count -ge 1 -and $m[0].online)) { throw 'the PC did not register within 15 minutes' }
+  if (-not ($m.Count -ge 1 -and $m[0].online)) { Get-Content "$env:ProgramData\Meshgate\install.log" -ErrorAction SilentlyContinue | Write-Output; throw 'the PC did not register within 15 minutes' }
 
   Write-Output '==> Tasks, tray files, tunnel'
-  Start-Sleep 20
+  # Registration comes before the startup and tray tasks: wait for setup to say it is finished.
+  for ($i = 0; $i -lt 60; $i++) {
+    $log = Get-Content "$env:ProgramData\Meshgate\install.log" -Raw -ErrorAction SilentlyContinue
+    if ($log -match 'done: this PC is connected|install failed') { break }
+    Start-Sleep 5
+  }
+  if ($log -match 'install failed') { Write-Output $log; throw 'setup reported a failure' }
+  Start-Sleep 10
   $tasks = @(Get-ScheduledTask | Where-Object TaskName -like 'SBS Command Center*')
   $tasks | Select-Object TaskName, State | Format-Table | Out-String | Write-Output
   if ($tasks.TaskName -notcontains 'SBS Command Center (meshgate0)') { throw 'startup task missing' }
@@ -46,7 +52,9 @@ try {
   if ($tasks.TaskName -contains 'SBS Command Center setup') { throw 'the one-time setup task was not removed' }
   foreach ($f in 'logo.ico', 'meshgate-tray.ps1', 'meshgate-tray.vbs', 'meshgate-agent.js') { if (-not (Test-Path "C:\Program Files\Meshgate\$f")) { throw "$f missing" } }
   Write-Output ('status.json: ' + (Get-Content 'C:\Program Files\Meshgate\status.json' -Raw))
-  Get-NetAdapter | Where-Object Name -like 'meshgate*' | Format-Table Name, Status | Out-String | Write-Output
+  $nic = Get-NetAdapter | Where-Object Name -like 'meshgate*'
+  $nic | Format-Table Name, Status | Out-String | Write-Output
+  if (-not ($nic | Where-Object Status -eq 'Up')) { throw 'the VPN tunnel is not up' }
 
   Write-Output '==> Uninstalling'
   $p = Start-Process msiexec.exe -ArgumentList '/x', 'ci-installer.msi', '/qn', '/l*v', "$logs\msi-uninstall.log" -Wait -PassThru

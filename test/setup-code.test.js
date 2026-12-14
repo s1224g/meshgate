@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const { createApp } = require('../server/app');
 
 test('the first account needs the setup code; later sign-ups do not use it', async () => {
-  const app = createApp({ dbPath: ':memory:', setupToken: 'S3TUP-c0de-123', allowSignup: true });
+  const app = createApp({ newDeviceFeatures: ['vpn', 'remote', 'backup'], dbPath: ':memory:', setupToken: 'S3TUP-c0de-123', allowSignup: true });
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const post = (p, b) => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json', 'x-meshgate': '1' }, body: JSON.stringify(b) });
