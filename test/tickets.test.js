@@ -151,6 +151,21 @@ test('switches: backup plans only reach devices with Backup on', async () => {
   assert.equal(run.status, 409);
 });
 
+test('back up now: one device (every plan it is in), or every device at once', async () => {
+  await tech.post(`/api/t/${acme}/backup/plans`, { name: 'Accounting', paths: ['D:\\Books'], nodeIds: [pcA.nodeId], schedule: { type: 'hours', every: 4 } });
+  const one = await tech.post(`/api/t/${acme}/backup/machines/${pcA.nodeId}/run`, {});
+  assert.equal(one.status, 200, JSON.stringify(one.data));
+  assert.deepEqual(one.data.plans.sort(), ['Accounting', 'Docs']);
+  const jobs = (await agentCall(pcA.nodeToken, '/api/agent/v1/backup/poll', {})).data.jobs;
+  assert.equal(jobs.filter((j) => j.kind === 'backup').length, 2);
+  const all = await tech.post(`/api/t/${acme}/backup/run`, {});
+  assert.equal(all.status, 200);
+  assert.deepEqual(all.data.started, ['front-desk']);
+  assert.deepEqual(all.data.skipped.map((x) => x.name), ['xray-pc'], 'Backup is off there');
+  assert.match(all.data.skipped[0].reason, /turned off/);
+  assert.notEqual((await acmeUser.post(`/api/t/${acme}/backup/run`, {})).status, 200, 'customer staff who are not admins cannot');
+});
+
 let t1;
 test('one network: every VPN device reaches every other, even with strict access rules', async () => {
   const c = (await owner.post('/api/tenants', { name: 'Mesh Co' })).data.id;

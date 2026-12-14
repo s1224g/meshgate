@@ -1008,6 +1008,11 @@ async function backupPage(main, t, admin) {
   const nodes = (await api('GET', `/api/t/${t.id}/nodes`)).filter((n) => n.managed)
     .map((n) => ({ ...n, available: !!d.machines.find((m) => m.id === n.id)?.available })); // reachable for the folder picker
   main.append(header('Backup', 'File-level backup of Windows machines: encrypted, deduplicated, versioned. Machines can add backups but never delete them.',
+    d.plans.length > 0 && h('button', { onclick: action(async () => {
+      const r = await api('POST', `/api/t/${t.id}/backup/run`, {});
+      toast(`Backing up ${r.started.length} machine${r.started.length === 1 ? '' : 's'} now${r.skipped.length ? ` · skipped: ${r.skipped.map((x) => x.name).join(', ')}` : ''}`);
+      setTimeout(render, 2500);
+    }) }, 'Back up all now'),
     h('button', { class: 'primary', onclick: () => planModal(t, null, nodes) }, '+ New plan')));
   if (!d.storage) main.append(h('div', { class: 'err' }, 'Backup storage is not set up. The platform admin can connect S3-compatible storage under Settings.'));
   else if (d.storage.kind === 'disk') main.append(h('div', { class: 'secret' }, 'Backups are stored on this server\'s disk. For real use, the platform admin should connect S3-compatible storage (Backblaze B2, Wasabi, Hetzner Object Storage…) under Settings.'));
@@ -1036,7 +1041,7 @@ async function backupPage(main, t, admin) {
         m.last.status === 'failed' && h('div', { class: 'sub', style: 'color:var(--bad)' }, m.last.message)] : h('span', { class: 'sub' }, m.plans.length ? 'waiting for first backup' : '—')),
       h('td', { class: 'sub' }, m.lastSuccessAt ? fmtDate(m.lastSuccessAt) : '—'),
       h('td', {}, h('div', { class: 'row', style: 'flex-wrap:nowrap' },
-        m.plans.length > 0 && h('button', { class: 'sm', disabled: !m.available, title: m.available ? '' : m.backupOn === false ? 'Backup is off for this device (All devices)' : 'Machine offline or agent too old', onclick: action(async () => { await api('POST', `/api/t/${t.id}/backup/machines/${m.id}/run`, { planId: m.plans[0] }); toast('Backup started'); setTimeout(render, 1500); }) }, 'Back up now'),
+        m.plans.length > 0 && h('button', { class: 'sm', disabled: !m.available, title: m.available ? '' : m.backupOn === false ? 'Backup is off for this device (All devices)' : 'Machine offline or agent too old', onclick: action(async () => { const r = await api('POST', `/api/t/${t.id}/backup/machines/${m.id}/run`, {}); toast(`Backup started: ${r.plans.join(', ')}`); setTimeout(render, 2500); }) }, 'Back up now'),
         m.hasBackups && h('button', { class: 'sm', disabled: !d.resticOnServer, onclick: () => browseModal(t, m, d.machines) }, 'Browse & restore'))))))),
     !d.machines.some((m) => m.plans.length || m.hasBackups) && h('div', { class: 'empty' }, 'No machines in a plan yet.')));
 
@@ -1121,35 +1126,60 @@ function folderPicker(t, nodes, getMachineIds, paths, excludes, onChange) {
   return { panel, openBtn, redraw };
 }
 
-// The device's own backup schedules (plans that include it), on the device screen.
+// The device's own backup: Back up now, its last backup, and its schedules (plans that include it).
+const BACKUP_STATUS = { running: 'Backing up…', success: 'Succeeded', warning: 'Finished with warnings', failed: 'Failed', queued: 'Waiting to start' };
 function deviceBackup(t, n) {
-  const box = h('div', { style: 'margin-bottom:14px' }, h('h3', {}, 'Backup schedule'), h('div', { class: 'sub' }, 'Loading…'));
-  (async () => {
+  const box = h('div', { style: 'margin-bottom:14px' }, h('h3', {}, 'Backup'), h('div', { class: 'sub' }, 'Loading…'));
+  let timer = null, watchUntil = 0;
+  const when = (sch) => (sch.type === 'daily' ? `daily at ${sch.at}` : `every ${sch.every} hour${sch.every === 1 ? '' : 's'}`);
+  const draw = async () => {
+    if (!box.isConnected && timer) { clearTimeout(timer); return; } // modal closed
     const d = await api('GET', `/api/t/${t.id}/backup`);
     const nodes = (await api('GET', `/api/t/${t.id}/nodes`)).filter((x) => x.managed)
       .map((x) => ({ ...x, available: !!d.machines.find((m) => m.id === x.id)?.available }));
-    const mine = d.plans.filter((p) => p.nodeIds.includes(n.id));
-    const me = nodes.find((x) => x.id === n.id);
-    const when = (sch) => (sch.type === 'daily' ? `daily at ${sch.at}` : `every ${sch.every} hour${sch.every === 1 ? '' : 's'}`);
-    box.replaceChildren(h('h3', {}, 'Backup schedule'),
-      n.features.backup ? null : h('div', { class: 'secret', style: 'margin:6px 0' }, 'Backup is off for this device: switch on the Backup icon above for these schedules to run.'),
-      d.storage ? null : h('div', { class: 'err' }, 'Backup storage is not set up yet (Settings).'),
-      mine.length ? h('div', {}, mine.map((p) => h('div', { class: 'row', style: 'justify-content:space-between;margin:6px 0;flex-wrap:nowrap' },
-        h('div', {}, h('b', {}, p.name), p.enabled ? null : h('span', { class: 'chip' }, 'paused'),
+    const mine = d.plans.filter((p) => p.nodeIds.includes(n.id) && p.enabled);
+    const m = d.machines.find((x) => x.id === n.id) || {};
+    const run = d.runs.find((r) => r.nodeId === n.id && r.kind === 'backup');
+    const busy = run && (run.status === 'running' || run.status === 'queued');
+    const why = !n.features.backup ? 'Backup is off for this device: switch on its Backup icon above.' : !d.storage ? 'Backup storage is not set up yet (Settings).' : !m.available ? `${n.name} is offline, so it can't back up right now.` : '';
+    const now = h('button', {
+      class: 'primary sm', disabled: !!why || busy,
+      onclick: action(async () => {
+        if (!mine.length) { planModal(t, null, nodes, { name: `${n.name} backup`, nodeIds: [n.id], paths: ['C:\\Users'], runNow: n.id }); return; }
+        const r = await api('POST', `/api/t/${t.id}/backup/machines/${n.id}/run`, {});
+        toast(`Backup started: ${r.plans.join(', ')}`);
+        watchUntil = Date.now() + 10 * 60_000; setTimeout(draw, 3000);
+      }),
+    }, busy ? 'Backing up…' : mine.length ? 'Back up now' : 'Back up now…');
+    box.replaceChildren(...[h('h3', {}, 'Backup'),
+      h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:nowrap;margin:4px 0 8px' },
+        h('div', {}, run ? h('span', {}, h('span', { class: `chip ${run.status === 'failed' ? 'bad' : run.status === 'success' ? 'ok' : ''}` }, BACKUP_STATUS[run.status] || run.status),
+          ' ', h('span', { class: 'sub' }, `${run.plan || ''} · ${new Date(run.finishedAt || run.startedAt || run.createdAt).toLocaleString()}`),
+          run.message && run.status !== 'success' ? h('div', { class: 'sub' }, run.message) : null)
+          : h('span', { class: 'sub' }, 'Not backed up yet.'),
+          m.lastSuccessAt && run?.status !== 'success' ? h('div', { class: 'sub' }, `Last good backup: ${new Date(m.lastSuccessAt).toLocaleString()}`) : null),
+        h('div', { title: why }, now)),
+      why ? h('div', { class: 'sub', style: 'margin-bottom:6px' }, why) : null,
+      !mine.length ? h('div', { class: 'sub', style: 'margin-bottom:6px' }, 'No backup schedule yet: "Back up now…" first asks which folders (your Users folder is filled in) and when to back up from then on.') : null,
+      ...mine.map((p) => h('div', { class: 'row', style: 'justify-content:space-between;margin:6px 0;flex-wrap:nowrap' },
+        h('div', {}, h('b', {}, p.name),
           h('div', { class: 'sub' }, `${when(p.schedule)} · ${p.paths.slice(0, 3).join(', ')}${p.paths.length > 3 ? ` +${p.paths.length - 3}` : ''}${p.nodeIds.length > 1 ? ` · shared with ${p.nodeIds.length - 1} other device${p.nodeIds.length > 2 ? 's' : ''}` : ''}`)),
         h('div', { class: 'row', style: 'flex-wrap:nowrap' },
-          h('button', { class: 'sm', disabled: !me?.available, title: me?.available ? '' : 'Device offline, or Backup is off', onclick: action(async () => { await api('POST', `/api/t/${t.id}/backup/machines/${n.id}/run`, { planId: p.id }); toast('Backup started'); }) }, 'Back up now'),
-          h('button', { class: 'sm', onclick: () => planModal(t, p, nodes) }, 'Edit')))))
-        : h('div', { class: 'sub', style: 'margin:6px 0' }, 'No backup schedule for this device yet.'),
-      h('button', { class: 'sm', onclick: () => planModal(t, null, nodes, { name: `${n.name} backup`, nodeIds: [n.id] }) }, '+ New schedule for this device'));
-  })().catch((e) => box.replaceChildren(h('h3', {}, 'Backup schedule'), h('div', { class: 'err' }, e.message)));
+          mine.length > 1 ? h('button', { class: 'sm', disabled: !!why || busy, onclick: action(async () => { await api('POST', `/api/t/${t.id}/backup/machines/${n.id}/run`, { planId: p.id }); toast(`Backup started: ${p.name}`); watchUntil = Date.now() + 10 * 60_000; setTimeout(draw, 3000); }) }, 'Run this one') : null,
+          h('button', { class: 'sm', onclick: () => planModal(t, p, nodes) }, 'Edit')))),
+      h('button', { class: 'sm', style: 'margin-top:4px', onclick: () => planModal(t, null, nodes, { name: `${n.name} backup`, nodeIds: [n.id] }) }, '+ New schedule for this device'),
+      m.hasBackups ? h('button', { class: 'sm ghost', style: 'margin:4px 0 0 6px', onclick: () => browseModal(t, { id: n.id, name: n.name }, d.machines) }, 'Browse & restore') : null].filter(Boolean));
+    // While a backup runs (or was just started), keep the status fresh.
+    if (busy || Date.now() < watchUntil) { if (busy) watchUntil = Math.max(watchUntil, Date.now() + 60_000); timer = setTimeout(() => draw().catch(() => {}), 4000); }
+  };
+  draw().catch((e) => box.replaceChildren(h('h3', {}, 'Backup'), h('div', { class: 'err' }, e.message)));
   return box;
 }
 
 function planModal(t, p, nodes, preset) {
   const err = h('div');
   const name = h('input', { type: 'text', value: p?.name || preset?.name || '', placeholder: 'Documents and desktop' });
-  const paths = h('textarea', { rows: 4, placeholder: 'C:\\Users\nD:\\Shares\\Accounting' }, (p?.paths || []).join('\n'));
+  const paths = h('textarea', { rows: 4, placeholder: 'C:\\Users\nD:\\Shares\\Accounting' }, (p?.paths || preset?.paths || []).join('\n'));
   const excludes = h('textarea', { rows: 3, placeholder: '*.tmp\nC:\\Users\\*\\AppData' }, (p?.excludes || ['*.tmp', '**\\AppData\\Local\\Temp']).join('\n'));
   const sch = p?.schedule || { type: 'daily', at: '02:00' };
   const kind = h('select', {}, h('option', { value: 'daily', selected: sch.type === 'daily' }, 'Daily at'), h('option', { value: 'hours', selected: sch.type === 'hours' }, 'Every … hours'));
@@ -1182,9 +1212,12 @@ function planModal(t, p, nodes, preset) {
       nodeIds: boxes.filter((b) => b.checked).map((b) => b.value),
     };
     if (p) await api('PATCH', `/api/t/${t.id}/backup/plans/${p.id}`, body); else await api('POST', `/api/t/${t.id}/backup/plans`, body);
-    toast('Plan saved'); closeModal(); render();
+    if (preset?.runNow && body.nodeIds.includes(preset.runNow)) {
+      try { await api('POST', `/api/t/${t.id}/backup/machines/${preset.runNow}/run`, {}); toast('Plan saved; backup started'); } catch (e) { toast(`Plan saved; not started: ${e.message}`); }
+    } else toast('Plan saved');
+    closeModal(); render();
   }, err);
-  openModal(p ? `Edit ${p.name}` : 'New backup plan', err,
+  openModal(p ? `Edit ${p.name}` : preset?.runNow ? 'Back up now: what and when' : 'New backup plan', err,
     h('div', { class: 'field' }, h('label', {}, 'Name'), name),
     h('div', { class: 'field' }, h('label', {}, 'Folders to back up'), chosen, h('div', { class: 'row', style: 'margin:6px 0' }, picker.openBtn), picker.panel,
       h('details', { style: 'margin-top:8px' }, h('summary', { class: 'small' }, 'Type paths instead'), paths,
@@ -1196,7 +1229,7 @@ function planModal(t, p, nodes, preset) {
       h('div', { class: 'hint' }, 'Older backups are removed by the server, never by the machine.')),
     h('div', { class: 'field' }, h('label', {}, 'Machines'), nodes.length ? h('div', { style: 'max-height:180px;overflow:auto' }, nodes.map((n, i) => h('label', { class: 'check' }, boxes[i], h('span', {}, n.name, h('span', { class: 'sub' }, ` · ${n.os || ''}`))))) : h('div', { class: 'sub' }, 'No machines yet.')),
     h('label', { class: 'check' }, enabled, h('span', {}, 'Plan is active')),
-    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary', onclick: save }, 'Save'),
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary', onclick: save }, preset?.runNow ? 'Save and back up now' : 'Save'),
       p && h('button', { class: 'danger', onclick: action(async () => {
         if (!confirm(`Delete the plan "${p.name}"? Backups already made are kept.`)) return;
         await api('DELETE', `/api/t/${t.id}/backup/plans/${p.id}`); toast('Plan deleted'); closeModal(); render();
