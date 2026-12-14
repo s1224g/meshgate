@@ -277,17 +277,33 @@ function install(deps) {
     bus.emit(`backup:${node.id}`);
   }
 
+  // Back up now: one plan (planId), or every plan the machine is in.
+  function runNow(n, tid, user, planId) {
+    const all = plansFor(n);
+    const plans = planId ? all.filter((x) => x.id === planId) : all;
+    if (!plans.length) throw bad(planId ? 'this machine is not in that plan' : `${n.name} has no backup plan yet: choose its folders first`);
+    if (!features(n.id, tid).backup) throw new HttpError(409, `Backup is turned off for ${n.name}: switch on its Backup icon`);
+    if (!agentSeen.get(n.id) || U.now() - agentSeen.get(n.id) > AGENT_SEEN_MS) throw new HttpError(409, `${n.name} is offline, or its agent does not support backup yet`);
+    for (const plan of plans) queueJob(n, { kind: 'backup', planId: plan.id, requestedBy: user.email });
+    audit(tid, user.email, 'backup.run', n.name, plans.map((x) => x.name).join(', '));
+    return plans.map((x) => x.name);
+  }
   route('POST', '/api/t/:tid/backup/machines/:nid/run', ({ req, p, body }) => {
     requireRole(req, p.tid, 'admin');
     const n = db.get('SELECT * FROM nodes WHERE id = ? AND tenant_id = ?', p.nid, p.tid);
     if (!n) throw new HttpError(404, 'machine not found');
-    const plan = plansFor(n).find((x) => x.id === body.planId) || plansFor(n)[0];
-    if (!plan) throw bad('this machine is not in any backup plan');
-    if (!features(n.id, p.tid).backup) throw new HttpError(409, `Backup is turned off for ${n.name}`);
-    if (!agentSeen.get(n.id) || U.now() - agentSeen.get(n.id) > AGENT_SEEN_MS) throw new HttpError(409, `${n.name} is offline, or its agent does not support backup yet`);
-    queueJob(n, { kind: 'backup', planId: plan.id, requestedBy: req.user.email });
-    audit(p.tid, req.user.email, 'backup.run', n.name, plan.name);
-    return { ok: true };
+    return { ok: true, plans: runNow(n, p.tid, req.user, body.planId ? String(body.planId) : null) };
+  });
+  // Back up every machine of the organization that has a plan, now.
+  route('POST', '/api/t/:tid/backup/run', ({ req, p }) => {
+    requireRole(req, p.tid, 'admin');
+    const started = [], skipped = [];
+    for (const n of db.all('SELECT * FROM nodes WHERE tenant_id = ? AND managed = 1 AND disabled = 0 ORDER BY name', p.tid)) {
+      if (!plansFor(n).length) continue;
+      try { runNow(n, p.tid, req.user, null); started.push(n.name); } catch (e) { skipped.push({ name: n.name, reason: e.message }); }
+    }
+    if (!started.length && !skipped.length) throw bad('no machine has a backup plan yet');
+    return { started, skipped };
   });
 
   // ---------- browse / download / restore (server-side restic) ----------
