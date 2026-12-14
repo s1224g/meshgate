@@ -152,6 +152,30 @@ test('switches: backup plans only reach devices with Backup on', async () => {
 });
 
 let t1;
+test('one network: every VPN device reaches every other, even with strict access rules', async () => {
+  const c = (await owner.post('/api/tenants', { name: 'Mesh Co' })).data.id;
+  const x = await enroll(tech, c, 'mesh-a', ['vpn']), y = await enroll(tech, c, 'mesh-b', ['vpn']), z = await enroll(tech, c, 'mesh-c');
+  // Access rules that accept nothing.
+  assert.equal((await tech.put(`/api/t/${c}/policy`, { policy: JSON.stringify({ groups: {}, hosts: {}, acls: [] }) })).status, 200);
+  const fresh = (await owner.post('/api/tenants', { name: 'Fresh Co' })).data.id;
+  assert.equal((await tech.get(`/api/t/${fresh}/vpn/mesh`)).data.mesh, true, 'on for a customer with the standard rules');
+  const peers = async (d) => (await agentCall(d.nodeToken, '/api/agent/v1/poll', {})).data.netmap.peers.map((p) => p.name).sort();
+  // Custom rules stay in charge until someone switches it on.
+  assert.equal((await tech.get(`/api/t/${c}/vpn/mesh`)).data.mesh, false);
+  assert.deepEqual(await peers(x), []);
+  assert.equal((await tech.put(`/api/t/${c}/vpn/mesh`, { mesh: true })).status, 200);
+  assert.deepEqual(await peers(x), ['mesh-b']);
+  assert.deepEqual(await peers(y), ['mesh-a']);
+  // Off again: only the access rules apply (and they accept nothing).
+  assert.equal((await tech.put(`/api/t/${c}/vpn/mesh`, { mesh: false })).status, 200);
+  assert.deepEqual(await peers(x), []);
+  assert.notEqual((await acmeUser.put(`/api/t/${c}/vpn/mesh`, { mesh: true })).status, 200, 'other customers cannot change it');
+  // Turning VPN on for the customer brings every device in, all on one network.
+  assert.equal((await tech.put(`/api/t/${c}/features`, { vpn: true })).status, 200);
+  assert.equal((await tech.get(`/api/t/${c}/vpn/mesh`)).data.mesh, true);
+  assert.deepEqual(await peers(z), ['mesh-a', 'mesh-b']);
+});
+
 test('tickets: a customer opens one; technicians work it; internal notes stay internal', async () => {
   const r = await acmeUser.post(`/api/t/${acme}/tickets`, { subject: 'Printer will not print', body: 'Paper jam light is on', nodeId: pcA.nodeId, priority: 'high' });
   assert.equal(r.status, 200, JSON.stringify(r.data));

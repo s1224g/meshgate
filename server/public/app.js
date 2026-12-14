@@ -300,6 +300,20 @@ function customerPills(c, canChange, onChange, catalog) {
     }, serviceIcon(sv), n.total ? h('span', { class: 'svcn' }, `${n.on}`) : null);
   }));
 }
+// One network switch: every VPN device of the organization reaches every other.
+async function meshCard(t, after) {
+  const m = await api('GET', `/api/t/${t.id}/vpn/mesh`).catch(() => null);
+  if (!m) return null;
+  const box = h('input', { type: 'checkbox', checked: m.mesh, disabled: !m.canChange });
+  box.addEventListener('change', action(async () => {
+    await api('PUT', `/api/t/${t.id}/vpn/mesh`, { mesh: box.checked });
+    toast(box.checked ? `All of ${t.name}'s VPN devices are on one network` : 'Only the access rules decide who reaches whom'); after?.();
+  }));
+  return h('div', { class: 'card', style: 'margin-bottom:16px;padding:14px 18px' },
+    h('label', { class: 'check', style: 'margin:0' }, box, h('span', {}, h('b', {}, 'One network for all VPN devices'),
+      h('div', { class: 'sub' }, m.mesh ? `Every device of ${t.name} with VPN on can reach every other one, and their sites' subnets, over the same tunnel network.`
+        : 'Off: only the access rules decide which devices reach each other.'))));
+}
 // What each icon means.
 const serviceLegend = (list, note) => h('div', { class: 'svclegend' }, list.map((sv) => h('span', {}, h('span', { class: 'svci on' }, serviceIcon(sv)), sv.label)), note && h('span', { class: 'sub' }, note));
 // (Kept for pages that used to warn when a customer had a service off: switches are per device now.)
@@ -346,8 +360,9 @@ async function machinesPage(main, t, admin) {
 async function vpnPage(main, t, admin) {
   const filter = h('input', { type: 'text', placeholder: 'Filter…', style: 'max-width:260px' });
   const wrap = h('div', { class: 'tablewrap' });
-  main.append(header('VPN', `${t.name} · address range ${t.cidr}. Devices with VPN on join this private network.`, filter, h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/add`) }, '+ Add device')));
-  featureOff(main, t, 'vpn');
+  main.append(header('VPN', `${t.name} · address range ${t.cidr}. Devices with VPN on join ${t.name}'s own private network, separate from every other customer's.`, filter, h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/add`) }, '+ Add device')));
+  const mc = await meshCard(t, () => render());
+  if (mc) main.append(mc);
   main.append(wrap);
   let nodes = [];
   const draw = () => {
@@ -399,6 +414,7 @@ function machineModal(t, n, admin, refresh) {
     err,
     h('div', { style: 'margin-bottom:14px' }, h('h3', {}, 'Services'), featurePills(t, n, admin, (r) => { closeModal(); refresh?.(); machineModal(t, r, admin, refresh); }),
       h('div', { class: 'hint', style: 'margin-top:6px' }, 'VPN: joins the private network. Remote: screen sharing and remote desktop. Backup: file backups run. Network scan: this device scans its site\'s network. Each service that is on is billed from your price list.')),
+    admin && n.managed && deviceBackup(t, n),
     h('div', { class: 'grid2' },
       h('div', {}, h('h3', {}, 'VPN address'), h('p', { class: 'mono' }, n.active?.vpn ? n.ip : 'VPN off')),
       h('div', {}, h('h3', {}, 'Status'), h('p', {}, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.managed ? (n.online ? 'Connected' : `Last seen ${ago(n.lastSeen)}`) : 'Static WireGuard config'))),
@@ -659,6 +675,8 @@ async function accessPage(main, t, admin) {
     admin && h('button', { class: 'primary', onclick: action(async () => {
       await api('PUT', `/api/t/${t.id}/policy`, { policy: ta.value }); toast('Rules saved — machines update within seconds'); runPreview();
     }, err) }, 'Save rules')));
+  const mc = await meshCard(t, runPreview);
+  if (mc) main.append(mc);
   main.append(h('div', { class: 'editor' },
     h('div', {}, err, h('div', { class: 'card', style: 'padding:0;overflow:hidden' }, ta), preview),
     h('div', { class: 'card ref' }, h('h2', {}, 'Reference'),
@@ -1103,9 +1121,34 @@ function folderPicker(t, nodes, getMachineIds, paths, excludes, onChange) {
   return { panel, openBtn, redraw };
 }
 
-function planModal(t, p, nodes) {
+// The device's own backup schedules (plans that include it), on the device screen.
+function deviceBackup(t, n) {
+  const box = h('div', { style: 'margin-bottom:14px' }, h('h3', {}, 'Backup schedule'), h('div', { class: 'sub' }, 'Loading…'));
+  (async () => {
+    const d = await api('GET', `/api/t/${t.id}/backup`);
+    const nodes = (await api('GET', `/api/t/${t.id}/nodes`)).filter((x) => x.managed)
+      .map((x) => ({ ...x, available: !!d.machines.find((m) => m.id === x.id)?.available }));
+    const mine = d.plans.filter((p) => p.nodeIds.includes(n.id));
+    const me = nodes.find((x) => x.id === n.id);
+    const when = (sch) => (sch.type === 'daily' ? `daily at ${sch.at}` : `every ${sch.every} hour${sch.every === 1 ? '' : 's'}`);
+    box.replaceChildren(h('h3', {}, 'Backup schedule'),
+      n.features.backup ? null : h('div', { class: 'secret', style: 'margin:6px 0' }, 'Backup is off for this device: switch on the Backup icon above for these schedules to run.'),
+      d.storage ? null : h('div', { class: 'err' }, 'Backup storage is not set up yet (Settings).'),
+      mine.length ? h('div', {}, mine.map((p) => h('div', { class: 'row', style: 'justify-content:space-between;margin:6px 0;flex-wrap:nowrap' },
+        h('div', {}, h('b', {}, p.name), p.enabled ? null : h('span', { class: 'chip' }, 'paused'),
+          h('div', { class: 'sub' }, `${when(p.schedule)} · ${p.paths.slice(0, 3).join(', ')}${p.paths.length > 3 ? ` +${p.paths.length - 3}` : ''}${p.nodeIds.length > 1 ? ` · shared with ${p.nodeIds.length - 1} other device${p.nodeIds.length > 2 ? 's' : ''}` : ''}`)),
+        h('div', { class: 'row', style: 'flex-wrap:nowrap' },
+          h('button', { class: 'sm', disabled: !me?.available, title: me?.available ? '' : 'Device offline, or Backup is off', onclick: action(async () => { await api('POST', `/api/t/${t.id}/backup/machines/${n.id}/run`, { planId: p.id }); toast('Backup started'); }) }, 'Back up now'),
+          h('button', { class: 'sm', onclick: () => planModal(t, p, nodes) }, 'Edit')))))
+        : h('div', { class: 'sub', style: 'margin:6px 0' }, 'No backup schedule for this device yet.'),
+      h('button', { class: 'sm', onclick: () => planModal(t, null, nodes, { name: `${n.name} backup`, nodeIds: [n.id] }) }, '+ New schedule for this device'));
+  })().catch((e) => box.replaceChildren(h('h3', {}, 'Backup schedule'), h('div', { class: 'err' }, e.message)));
+  return box;
+}
+
+function planModal(t, p, nodes, preset) {
   const err = h('div');
-  const name = h('input', { type: 'text', value: p?.name || '', placeholder: 'Documents and desktop' });
+  const name = h('input', { type: 'text', value: p?.name || preset?.name || '', placeholder: 'Documents and desktop' });
   const paths = h('textarea', { rows: 4, placeholder: 'C:\\Users\nD:\\Shares\\Accounting' }, (p?.paths || []).join('\n'));
   const excludes = h('textarea', { rows: 3, placeholder: '*.tmp\nC:\\Users\\*\\AppData' }, (p?.excludes || ['*.tmp', '**\\AppData\\Local\\Temp']).join('\n'));
   const sch = p?.schedule || { type: 'daily', at: '02:00' };
@@ -1117,7 +1160,7 @@ function planModal(t, p, nodes) {
   const rt = p?.retention || { daily: 14, weekly: 8, monthly: 12 };
   const keep = (v) => h('input', { type: 'number', min: 0, max: 366, value: v, style: 'width:80px' });
   const kd = keep(rt.daily), kw = keep(rt.weekly), km = keep(rt.monthly);
-  const boxes = nodes.map((n) => h('input', { type: 'checkbox', value: n.id, checked: p?.nodeIds.includes(n.id) }));
+  const boxes = nodes.map((n) => h('input', { type: 'checkbox', value: n.id, checked: (p?.nodeIds || preset?.nodeIds || []).includes(n.id) }));
   const enabled = h('input', { type: 'checkbox', checked: p ? p.enabled : true });
   // What is chosen, as removable chips; the picker and the text box both edit the same list.
   const chosen = h('div', { class: 'chips' });

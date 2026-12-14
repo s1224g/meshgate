@@ -1636,6 +1636,20 @@ function writeStatus(s) {
   if (body === statusWritten.body && Date.now() - statusWritten.at < 60_000) return;
   try { fs.writeFileSync(STATUS_FILE, JSON.stringify({ ...s, updatedAt: Date.now() })); statusWritten = { body, at: Date.now() }; } catch { /* not fatal */ }
 }
+// The other devices on this customer's VPN, for the tray icon's "Devices on the network" window.
+let peerList = [];
+function trayDevices(peers) {
+  if (!WIN || DRY || !peers.length) return peers.map((p) => ({ name: p.name, ip: p.ip, os: p.os || '', sites: (p.allowedIps || []).filter((a) => a !== `${p.ip}/32`), online: null }));
+  const seen = new Map();
+  for (const line of (sh(P.join(WG_DIR, 'wg.exe'), ['show', IFACE, 'latest-handshakes'], { ignore: true }) || '').split('\n')) {
+    const [key, ts] = line.trim().split(/\s+/);
+    if (key && +ts) seen.set(key, +ts * 1000);
+  }
+  return peers.map((p) => ({
+    name: p.name, ip: p.ip, os: p.os || '', sites: (p.allowedIps || []).filter((a) => a !== `${p.ip}/32`),
+    online: seen.has(p.publicKey) ? Date.now() - seen.get(p.publicKey) < 180_000 : null,
+  }));
+}
 // "Request support" drop folder: signed-in users may add files, not read anyone's; the agent sends them as tickets.
 const SUPPORT_DIR = args['support-dir'] ? P.resolve(String(args['support-dir'])) : WIN ? P.join(process.env.ProgramData || 'C:\\ProgramData', 'SBS Command Center', 'support') : null;
 function ensureSupportDir() {
@@ -1708,6 +1722,8 @@ $state.Enabled = $false
 $who = $menu.Items.Add('')
 $who.Enabled = $false
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+$devs = $menu.Items.Add('Devices on the network...')
+$devs.add_Click({ Show-Devices })
 $help = $menu.Items.Add('Request support...')
 $help.add_Click({ Show-Support })
 $open = $menu.Items.Add('Open SBS Command Center')
@@ -1762,6 +1778,46 @@ function Show-Support {
   [void]$f.ShowDialog()
 }
 
+# "Devices on the network": the other computers on this company's VPN (read from status.json).
+function Show-Devices {
+  $s = $null
+  try { $s = Get-Content -Raw -LiteralPath $statusFile | ConvertFrom-Json } catch { }
+  $f = New-Object System.Windows.Forms.Form
+  $f.Text = 'Devices on the network - SBS Command Center'
+  $f.Icon = $icon; $f.StartPosition = 'CenterScreen'; $f.TopMost = $true
+  $f.ClientSize = New-Object System.Drawing.Size(620, 380)
+  $f.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+  $note = New-Object System.Windows.Forms.Label; $note.Left = 12; $note.Top = 10; $note.Width = 596; $note.Height = 36
+  $f.Controls.Add($note)
+  $list = New-Object System.Windows.Forms.ListView
+  $list.View = 'Details'; $list.FullRowSelect = $true; $list.MultiSelect = $false; $list.Left = 12; $list.Top = 48; $list.Width = 596; $list.Height = 280
+  $list.Anchor = 'Top,Bottom,Left,Right'
+  [void]$list.Columns.Add('Device', 170); [void]$list.Columns.Add('Address', 110); [void]$list.Columns.Add('Status', 90); [void]$list.Columns.Add('Office networks', 200)
+  $f.Controls.Add($list)
+  if (-not $s -or -not $s.vpn) {
+    $note.Text = 'The VPN is off for this computer, so it is not on the company network. Use Request support if you need it.'
+  } else {
+    $me = "$($s.name) ($($s.ip))"
+    $all = @($s.devices | Where-Object { $_ })
+    $note.Text = $(if ($all.Count) { "This computer: $me. These devices are on the same private network; double-click one to connect with Remote Desktop." } else { "This computer: $me. No other devices are on the network yet." })
+    foreach ($d in $all) {
+      $st = $(if ($d.online -eq $true) { 'Online' } elseif ($d.online -eq $false) { 'Not seen lately' } else { '' })
+      $it = New-Object System.Windows.Forms.ListViewItem($d.name)
+      [void]$it.SubItems.Add($d.ip); [void]$it.SubItems.Add($st); [void]$it.SubItems.Add((@($d.sites) -join ', '))
+      $it.Tag = $d.ip
+      [void]$list.Items.Add($it)
+    }
+  }
+  $rdp = New-Object System.Windows.Forms.Button; $rdp.Text = 'Remote Desktop'; $rdp.Left = 12; $rdp.Top = 340; $rdp.Width = 130; $rdp.Anchor = 'Bottom,Left'
+  $copy = New-Object System.Windows.Forms.Button; $copy.Text = 'Copy address'; $copy.Left = 150; $copy.Top = 340; $copy.Width = 120; $copy.Anchor = 'Bottom,Left'
+  $close = New-Object System.Windows.Forms.Button; $close.Text = 'Close'; $close.Left = 528; $close.Top = 340; $close.Width = 80; $close.Anchor = 'Bottom,Right'; $close.DialogResult = 'Cancel'
+  $connect = { if ($list.SelectedItems.Count) { Start-Process 'mstsc.exe' -ArgumentList "/v:$($list.SelectedItems[0].Tag)" } }
+  $rdp.add_Click($connect); $list.add_DoubleClick($connect)
+  $copy.add_Click({ if ($list.SelectedItems.Count) { [System.Windows.Forms.Clipboard]::SetText([string]$list.SelectedItems[0].Tag) } })
+  $f.Controls.Add($rdp); $f.Controls.Add($copy); $f.Controls.Add($close); $f.CancelButton = $close
+  [void]$f.ShowDialog()
+}
+
 $script:missingSince = $null
 function Update-Tray {
   $s = $null
@@ -1780,6 +1836,7 @@ function Update-Tray {
   $script:server = $s.server
   $open.Enabled = [bool]$s.server
   $state.Text = $(if ($ok) { 'Connected' } else { 'Not connected' })
+  $devs.Text = $(if ($s.vpn) { "Devices on the network ($(@($s.devices | Where-Object { $_ }).Count))..." } else { 'Devices on the network...' })
   $who.Text = (@($s.name, $(if ($s.vpn) { $s.ip })) | Where-Object { $_ }) -join '   '
   $who.Visible = [bool]$who.Text
   $tip = 'SBS Command Center - ' + $(if ($ok) { 'connected' } else { 'not connected' })
@@ -1852,7 +1909,8 @@ async function up() {
         } else { apply(state, r.netmap); tunnel = true; }
         hash = r.hash; self = r.netmap.self;
       }
-      writeStatus({ connected: hash !== 'disabled', vpn: tunnel === true, name: self?.name || '', ip: self?.ip || '', server, version: VERSION });
+      if (!r.unchanged && r.netmap) peerList = tunnel === true ? (r.netmap.peers || []) : [];
+      writeStatus({ connected: hash !== 'disabled', vpn: tunnel === true, name: self?.name || '', ip: self?.ip || '', server, version: VERSION, devices: trayDevices(peerList) });
       if (args.once) return;
       if (hash === 'disabled') await new Promise((res) => setTimeout(res, 30_000));
     } catch (e) {

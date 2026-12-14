@@ -220,6 +220,7 @@ function buildNetmap(selfId, ctx) {
     outPeers.push({
       id: p.node.id,
       name: p.node.name,
+      os: p.node.os || '',
       publicKey: p.node.public_key,
       ip: p.node.ip,
       endpoint: endpointFor(self, p.node),

@@ -69,6 +69,22 @@ function createApp(opts = {}) {
 
   const NODE_SQL = `SELECT n.*, u.email AS owner_email FROM nodes n LEFT JOIN users u ON u.id = n.user_id`;
 
+  // One network: every device with VPN on reaches every other device and site of the organization,
+  // whatever the access rules say. On unless turned off (then only the access rules apply).
+  // Until someone chooses, it follows the access rules: on while they are the standard "everyone reaches everyone".
+  const meshOn = (tid) => {
+    const r = db.get('SELECT mesh FROM tenant_mesh WHERE tenant_id = ?', tid);
+    if (r) return !!r.mesh;
+    try {
+      const acls = pol.validate(db.get('SELECT policy FROM tenants WHERE id = ?', tid).policy).acls;
+      return acls.some((a) => a.action === 'accept' && a.src.includes('*') && a.dst.includes('*:*'));
+    } catch { return false; }
+  };
+  const meshAcls = (tid) => (meshOn(tid) ? [{ action: 'accept', src: ['*'], dst: ['*:*'], comment: 'one network: all VPN devices' }] : []);
+  function setMesh(tid, on) {
+    db.run('INSERT INTO tenant_mesh (tenant_id, mesh) VALUES (?,?) ON CONFLICT(tenant_id) DO UPDATE SET mesh = excluded.mesh', tid, on ? 1 : 0);
+  }
+
   function tenantCtx(tid) {
     const ver = versions.get(tid) || 0;
     const c = ctxCache.get(tid);
@@ -78,7 +94,7 @@ function createApp(opts = {}) {
     // Only devices with VPN on (for the customer and the device) are in the network.
     const nodes = db.all(`${NODE_SQL} JOIN node_features f ON f.node_id = n.id AND f.vpn = 1 WHERE n.tenant_id = ? AND n.disabled = 0`, tid).map(parseNode);
     const policy = pol.validate(t.policy);
-    policy.acls.push(...hooks.extraAcls(tid));
+    policy.acls.push(...meshAcls(tid), ...hooks.extraAcls(tid));
     const ctx = { nodes, policy, tenantCidr: t.cidr };
     ctx.flows = pol.computeFlows(ctx);
     ctxCache.set(tid, { ver, ctx });
@@ -598,6 +614,7 @@ function createApp(opts = {}) {
       for (const k of keys) {
         const on = !!body[k];
         setTenantDefault(p.tid, k, on);
+        if (k === 'vpn' && on) setMesh(p.tid, true); // VPN on for the customer: all its VPN devices share one network
         for (const n of db.all('SELECT id, managed FROM nodes WHERE tenant_id = ? AND disabled = 0', p.tid)) {
           if (!n.managed && AGENT_ONLY.includes(k)) continue;
           const cur = deviceFeatures(n.id);
@@ -609,6 +626,19 @@ function createApp(opts = {}) {
     audit(p.tid, req.user.email, 'features.customer', keys.map((k) => `${services().find((x) => x.key === k).label} ${body[k] ? 'on' : 'off'} for all devices`).join(', '));
     bump(p.tid); wakeAgents(p.tid);
     return { ...tenantFeatures(p.tid), counts: serviceCounts(p.tid) };
+  });
+  // One network for all VPN devices (on by default), or only the access rules.
+  route('GET', '/api/t/:tid/vpn/mesh', ({ req, p }) => {
+    requireRole(req, p.tid, 'member');
+    return { mesh: meshOn(p.tid), canChange: canChangeServices(req.user, p.tid) || ROLE_RANK[roleIn(req.user, p.tid)] >= ROLE_RANK.admin };
+  });
+  route('PUT', '/api/t/:tid/vpn/mesh', ({ req, p, body }) => {
+    requireRole(req, p.tid, 'member');
+    if (!canChangeServices(req.user, p.tid) && ROLE_RANK[roleIn(req.user, p.tid)] < ROLE_RANK.admin) throw new HttpError(403, 'only admins change this');
+    setMesh(p.tid, !!body.mesh);
+    audit(p.tid, req.user.email, 'vpn.mesh', '', body.mesh ? 'all VPN devices on one network' : 'access rules only');
+    bump(p.tid);
+    return { mesh: meshOn(p.tid) };
   });
   // One device's switches.
   route('PUT', '/api/t/:tid/nodes/:nid/features', ({ req, p, body }) => {
@@ -722,7 +752,7 @@ function createApp(opts = {}) {
     let policy;
     try { policy = pol.validate(text); } catch (e) { throw bad(`policy error: ${e.message}`); }
     const base = tenantCtx(tid);
-    const withRd = { ...policy, acls: [...policy.acls, ...hooks.extraAcls(tid)] };
+    const withRd = { ...policy, acls: [...policy.acls, ...meshAcls(tid), ...hooks.extraAcls(tid)] };
     const ctx = { nodes: base.nodes, policy: withRd, tenantCidr: base.tenantCidr };
     ctx.flows = pol.computeFlows(ctx);
     return { policy, ctx };
