@@ -60,6 +60,21 @@ try {
   $nic | Format-Table Name, Status | Out-String | Write-Output
   if (-not ($nic | Where-Object Status -eq 'Up')) { throw 'the VPN tunnel is not up' }
 
+  Write-Output '==> Automatic agent update (a new agent appears on the server)'
+  $installed = 'C:\Program Files\Meshgate\meshgate-agent.js'
+  $agentLog = "$env:ProgramData\Meshgate\meshgate0.log"
+  Add-Content -LiteralPath 'agent\meshgate-agent.js' -Value "// ci: new agent build $([guid]::NewGuid())"
+  $want = (Get-FileHash 'agent\meshgate-agent.js' -Algorithm SHA256).Hash.ToLower()
+  $ok = $false
+  for ($i = 0; $i -lt 36; $i++) {
+    if ((Get-FileHash $installed -Algorithm SHA256).Hash.ToLower() -eq $want -and (Select-String -LiteralPath $agentLog -Pattern "build $($want.Substring(0, 8)) running" -Quiet)) { $ok = $true; break }
+    Start-Sleep 5
+  }
+  Get-Content $agentLog -Tail 12 | Write-Output
+  if (-not $ok) { throw 'the agent did not update and restart itself' }
+  $m = @(Machines); Write-Output "after update: $($m | ConvertTo-Json -Compress)"
+  if (-not $m[0].online) { throw 'the PC is not online after the update' }
+
   Write-Output '==> Uninstalling'
   $p = Start-Process msiexec.exe -ArgumentList '/x', 'ci-installer.msi', '/qn', '/l*v', "$logs\msi-uninstall.log" -Wait -PassThru
   Write-Output "msiexec exit code: $($p.ExitCode)"

@@ -34,6 +34,8 @@ function createApp(opts = {}) {
     installerCache: opts.installerCache ?? null,
     // Switches turned on for devices enrolled by a key that names none (old keys, API clients). Default: none.
     newDeviceFeatures: opts.newDeviceFeatures ?? [],
+    // Agents installed as a service replace themselves with this server's agent when it changes.
+    agentAutoUpdate: opts.agentAutoUpdate ?? process.env.MESHGATE_AGENT_AUTO_UPDATE !== 'false',
     postmarkApi: opts.postmarkApi ?? null, // tests point this at a stand-in // MAC vendor list (scripts/fetch-oui.js writes server/vendor/oui.txt)
   };
   const db = open(cfg.dbPath);
@@ -913,6 +915,18 @@ function createApp(opts = {}) {
     return { status: 'approved', nodeId: r.node_id, nodeToken: r.node_token, name: n.name, ip: n.ip, organization: n.org };
   });
 
+  // The agent this server hands out; agents with a different one update themselves (see the agent's maybeUpdate).
+  const AGENT_FILE = path.join(__dirname, '..', 'agent', 'meshgate-agent.js');
+  let agentBuild = null;
+  function agentInfo() {
+    if (cfg.agentAutoUpdate === false) return undefined;
+    try {
+      const mtime = fs.statSync(AGENT_FILE).mtimeMs;
+      if (!agentBuild || agentBuild.mtime !== mtime) agentBuild = { mtime, sha256: require('node:crypto').createHash('sha256').update(fs.readFileSync(AGENT_FILE)).digest('hex') };
+      return { sha256: agentBuild.sha256, url: '/agent/meshgate-agent.js' };
+    } catch { return undefined; }
+  }
+
   route('POST', '/api/agent/v1/poll', async ({ body, req, res }) => {
     let n = nodeAuth(req);
     // Record what the agent tells us about itself; only bump peers when something they care about changed.
@@ -954,7 +968,7 @@ function createApp(opts = {}) {
       db.run('UPDATE nodes SET last_seen = ? WHERE id = ?', U.now(), n.id);
       out = compute();
     }
-    return out.hash === body.hash ? { hash: out.hash, unchanged: true } : out;
+    return { ...(out.hash === body.hash ? { hash: out.hash, unchanged: true } : out), agent: agentInfo() };
   });
 
   route('POST', '/api/agent/v1/logout', ({ req }) => {

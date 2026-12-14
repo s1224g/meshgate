@@ -266,3 +266,13 @@ test('tickets: "Request support" from the tray icon, through the agent', async (
   assert.match(out, /support request sent as ticket #\d+/);
   assert.match(out, /support request broken\.json ignored/);
 });
+
+test('agent updates: every check-in says which agent the server has', async () => {
+  const crypto = require('node:crypto');
+  const want = crypto.createHash('sha256').update(fs.readFileSync(path.join(__dirname, '..', 'agent', 'meshgate-agent.js'))).digest('hex');
+  const r = await agentCall(pcA.nodeToken, '/api/agent/v1/poll', {});
+  assert.deepEqual(r.data.agent, { sha256: want, url: '/agent/meshgate-agent.js' });
+  const again = await agentCall(pcA.nodeToken, '/api/agent/v1/poll', { hash: r.data.hash });
+  assert.equal(again.data.unchanged, true);
+  assert.equal(again.data.agent.sha256, want, 'also when nothing else changed');
+});
