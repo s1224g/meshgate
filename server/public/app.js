@@ -289,7 +289,10 @@ async function addPage(main, t, admin) {
 
   // Agent with auth key
   const err1 = h('div'), res1 = h('div');
+  const osSel = h('select', {}, h('option', { value: 'linux' }, 'Linux'), h('option', { value: 'windows' }, 'Windows 10 / 11 / Server'));
   const kind = h('select', {}, h('option', { value: 'device' }, 'A single device (server, laptop, VM)'), h('option', { value: 'site' }, 'A site gateway (shares a LAN with the network)'));
+  const siteOpt = kind.querySelector('option[value=site]');
+  osSel.addEventListener('change', () => { siteOpt.disabled = osSel.value === 'windows'; if (siteOpt.disabled && kind.value === 'site') { kind.value = 'device'; kind.dispatchEvent(new Event('change')); } res1.replaceChildren(); });
   const routes = h('input', { type: 'text', placeholder: '192.168.1.0/24, 10.20.0.0/16' });
   const tags = h('input', { type: 'text', placeholder: admin ? 'tag:server' : 'only admins can tag', disabled: !admin });
   const reusable = h('input', { type: 'checkbox' }), ephemeral = h('input', { type: 'checkbox' });
@@ -299,6 +302,19 @@ async function addPage(main, t, admin) {
     const tagList = tags.value.split(',').map((s) => s.trim()).filter(Boolean);
     const k = await api('POST', `/api/t/${t.id}/keys`, { description: kind.value === 'site' ? 'site gateway' : 'device', reusable: reusable.checked, ephemeral: ephemeral.checked, tags: tagList });
     const r = routes.value.split(',').map((s) => s.trim()).filter(Boolean);
+    if (osSel.value === 'windows') {
+      const exe = '"C:\\Program Files\\Meshgate\\meshgate-agent.js"';
+      res1.replaceChildren(
+        h('div', { class: 'secret' }, 'This auth key is shown only once. ', reusable.checked ? 'It can enroll many machines.' : 'It can enroll one machine.'),
+        h('h3', {}, '1 · Install Node.js LTS and WireGuard'),
+        h('p', { class: 'small' }, 'From ', h('a', { href: 'https://nodejs.org', target: '_blank', rel: 'noopener' }, 'nodejs.org'), ' and ', h('a', { href: 'https://www.wireguard.com/install/', target: '_blank', rel: 'noopener' }, 'wireguard.com/install'), '. Then open PowerShell as Administrator (right-click → Run as administrator).'),
+        h('h3', {}, '2 · Download the agent'),
+        codeBlock(`New-Item -ItemType Directory -Force "C:\\Program Files\\Meshgate" | Out-Null\nInvoke-WebRequest ${origin}/agent/meshgate-agent.js -OutFile ${exe}`),
+        h('h3', {}, '3 · Register and connect'), codeBlock(`node ${exe} up --server ${origin} --auth-key ${k.key} --once`),
+        h('h3', {}, '4 · Keep it running after reboots'), codeBlock(`node ${exe} install-service --server ${origin}`),
+        h('p', { class: 'muted small' }, 'The tunnel appears in the WireGuard app as "meshgate0". Access rules become Windows Firewall rules in the "Meshgate" group. Add --monitor-services Spooler,W32Time to report Windows services on the Monitoring page.'));
+      return;
+    }
     const up = `sudo meshgate-agent up --server ${origin} --auth-key ${k.key}${kind.value === 'site' && r.length ? ` --advertise-routes ${r.join(',')}` : ''}`;
     res1.replaceChildren(
       h('div', { class: 'secret' }, 'This auth key is shown only once. ', reusable.checked ? 'It can enroll many machines.' : 'It can enroll one machine.'),
@@ -321,10 +337,10 @@ async function addPage(main, t, admin) {
   }, err2);
 
   main.append(h('div', { class: 'grid2' },
-    h('div', { class: 'card' }, h('h2', {}, 'Linux agent (recommended)'),
+    h('div', { class: 'card' }, h('h2', {}, 'Agent (recommended)'),
       h('p', { class: 'muted' }, 'The agent creates its key locally, keeps peers and routes up to date automatically, and enforces access rules on the device.'),
       err1,
-      h('div', { class: 'field' }, h('label', {}, 'What are you connecting?'), kind),
+      h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Operating system'), osSel), h('div', { class: 'field' }, h('label', {}, 'What are you connecting?'), kind)),
       routesField,
       h('div', { class: 'field' }, h('label', {}, 'Tags'), tags),
       h('label', { class: 'check' }, reusable, h('span', {}, 'Reusable key', h('div', { class: 'hint' }, 'For enrolling a fleet of servers.'))),

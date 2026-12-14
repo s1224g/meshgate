@@ -72,6 +72,21 @@ sudo meshgate-agent install-service --server https://vpn.example.com --advertise
 meshgate-agent status | down | logout     # --dry-run on any command prints instead of changing the system
 ```
 
+**Windows 10 / 11 / Server.** Install [Node.js LTS](https://nodejs.org) and [WireGuard for Windows](https://www.wireguard.com/install/). Then, in an **Administrator** PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force "C:\Program Files\Meshgate" | Out-Null
+Invoke-WebRequest https://vpn.example.com/agent/meshgate-agent.js -OutFile "C:\Program Files\Meshgate\meshgate-agent.js"
+node "C:\Program Files\Meshgate\meshgate-agent.js" up --server https://vpn.example.com --auth-key mgk-... --once
+node "C:\Program Files\Meshgate\meshgate-agent.js" install-service --server https://vpn.example.com
+```
+
+- **Tunnel:** runs as WireGuard for Windows' own tunnel service. It shows as `meshgate0` in the WireGuard app.
+- **Access rules:** become inbound Windows Firewall rules in the `Meshgate` group, and the tunnel interface is set to the Public profile. Existing allow rules that cover all profiles still apply, so review them on machines with sensitive services.
+- **Keeping it running:** `install-service` adds a startup task that runs as SYSTEM and restarts if it stops. `uninstall-service` removes the task, and `logout` removes everything.
+- **Changes to peers and routes:** peer key and endpoint changes apply in place. Changes to which addresses a peer covers restart the tunnel for about a second.
+- **Linux only:** Windows machines can't share LAN subnets (`--advertise-routes`), act as relays, or be the remote-desktop gateway.
+
 **Site-to-site checklist:**
 1. Run a gateway per site with `--no-snat`.
 2. Approve each site's routes.
@@ -96,7 +111,9 @@ Monitoring covers machine health, in the style of an RMM tool like Atera. Every 
 - **Alert lifecycle:** an alert updates in place as things get worse, closes by itself when the condition clears, and can be acknowledged or resolved by admins. Mute a machine during maintenance. Alerts show in the Monitoring inbox, and the open count appears in the sidebar.
 - **History:** one sample per machine per minute is kept for 7 days, with charts for the last 6 h, 24 h or 7 days. Resolved alerts are kept for 90 days.
 
-Not yet: Windows/macOS agents, checks for network equipment (ping, ports, HTTP, SNMP), and email or Slack notifications.
+Windows machines report drives (C:, D:, …), memory, CPU, uptime and services listed with `--monitor-services` (names as in `sc query`). Temperature is Linux only.
+
+Not yet: macOS agents, checks for network equipment (ping, ports, HTTP, SNMP), and email or Slack notifications.
 
 ## Remote desktop
 
@@ -183,7 +200,7 @@ This is a working MVP, not a drop-in replacement. Not yet built:
 
 - UDP hole punching and DERP-style relays over HTTPS. Relays here are ordinary WireGuard peers that need a reachable UDP port.
 - MagicDNS, exit nodes (`0.0.0.0/0`), IPv6, and SSO/OIDC login.
-- Native agents for macOS, Windows, iOS and Android. Those devices use static WireGuard configs, which must be re-downloaded when their peers change.
+- Native agents for macOS, iOS and Android. Those devices use static WireGuard configs, which must be re-downloaded when their peers change. (Windows has an agent; see above.)
 - High availability for the control plane. It runs as a single SQLite-backed process. Existing tunnels keep working if it goes down, but changes stop propagating.
 
 Before running it for real customers, add HTTPS, backups of the database file, and a security review.
