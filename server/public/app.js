@@ -32,7 +32,7 @@ function toast(msg) {
 }
 
 function openModal(title, ...content) {
-  modalBody.replaceChildren(h('div', { class: 'mhead' }, h('h2', {}, title), h('button', { class: 'ghost', onclick: closeModal, 'aria-label': 'Close' }, '✕')), ...content);
+  modalBody.replaceChildren(h('div', { class: 'mhead' }, h('h2', {}, title), h('button', { class: 'ghost', onclick: closeModal, 'aria-label': 'Close' }, '✕')), ...content.flat().filter((c) => c != null && c !== false));
   if (!modal.open) modal.showModal();
 }
 function closeModal() { modal.close(); }
@@ -109,7 +109,7 @@ async function render() {
   if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)/.exec(hash))) {
     const page = m[2] || 'machines';
-    const pages = { customers: customersPage, machines: machinesPage, monitoring: monitoringPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { customers: customersPage, machines: machinesPage, monitoring: monitoringPage, protect: protectPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/machines`);
     return shell(m[1], page, pages[page]);
   }
@@ -177,6 +177,7 @@ async function shell(tid, page, fn) {
         t.isProvider && state.me.provider?.staff && link('customers', 'Customers'),
         link('machines', 'Machines'),
         link('monitoring', 'Monitoring', t.stats.openAlerts),
+        link('protect', 'Protect'),
         link('remote', 'Remote desktop'),
         admin && link('backup', 'Backup'),
         link('add', 'Add device'),
@@ -687,6 +688,7 @@ function monitorSettingsModal(t, s) {
     offMin: n(s.offline.minutes, 1, 1440), cpu: n(s.cpu.percent, 1, 100), cpuMin: n(s.cpu.minutes, 0, 1440),
     mem: n(s.memory.percent, 1, 100), memMin: n(s.memory.minutes, 0, 1440), dw: n(s.disk.warning, 1, 100), dc: n(s.disk.critical, 1, 100),
     temp: n(s.temperature.celsius, 30, 150), svc: h('input', { type: 'checkbox', checked: s.services }),
+    av: h('input', { type: 'checkbox', checked: s.protection.enabled }), sig: n(s.protection.signatureDays, 1, 60), scan: n(s.protection.scanDays, 1, 90),
   };
   const line = (...k) => h('div', { class: 'row', style: 'margin-bottom:12px' }, ...k);
   openModal('Alert rules', err,
@@ -697,14 +699,101 @@ function monitorSettingsModal(t, s) {
     line('Disk warning at', f.dw, '%, critical at', f.dc, '%'),
     line('Temperature at or above', f.temp, '°C'),
     h('label', { class: 'check' }, f.svc, h('span', {}, 'Alert when a reported service stops', h('div', { class: 'hint' }, 'Choose services per machine with the agent option --monitor-services nginx,postgresql'))),
+    h('h3', {}, 'Antivirus (Meshgate Protect)'),
+    h('label', { class: 'check' }, f.av, h('span', {}, 'Alert on antivirus problems and threats', h('div', { class: 'hint' }, 'Windows machines: real-time protection off, no antivirus running, and every threat Microsoft Defender finds'))),
+    line('Warn when virus definitions are', f.sig, 'days old'),
+    line('Warn when no scan has run for', f.scan, 'days'),
     h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'primary', onclick: action(async () => {
       await api('PUT', `/api/t/${t.id}/monitoring/settings`, {
         offline: { scope: f.scope.value, minutes: +f.offMin.value }, cpu: { percent: +f.cpu.value, minutes: +f.cpuMin.value },
         memory: { percent: +f.mem.value, minutes: +f.memMin.value }, disk: { warning: +f.dw.value, critical: +f.dc.value },
         temperature: { celsius: +f.temp.value }, services: f.svc.checked,
+        protection: { enabled: f.av.checked, signatureDays: +f.sig.value, scanDays: +f.scan.value },
       });
       toast('Alert rules saved'); closeModal(); render();
     }, err) }, 'Save')));
+}
+
+// ---------- protect (antivirus) ----------
+const AV_STATE = {
+  protected: ['ok', 'Protected'], attention: ['warn', 'Needs attention'], 'at-risk': ['bad', 'At risk'], off: ['bad', 'No antivirus'],
+  other: ['', 'Other antivirus'], unknown: ['warn', 'Unknown'], waiting: ['', 'Waiting for agent'],
+};
+const avChip = (st) => h('span', { class: `chip ${AV_STATE[st]?.[0] || ''}` }, AV_STATE[st]?.[1] || st);
+const daysAgo = (t) => (t ? ago(t) : 'never');
+const threatChip = (x) => h('span', { class: `chip ${x.needsAction ? 'bad' : 'ok'}` }, x.outcome);
+
+async function protectPage(main, t, admin) {
+  const data = await api('GET', `/api/t/${t.id}/protection`);
+  const s = data.settings;
+  const count = (...st) => data.machines.filter((m) => st.includes(m.protection.state)).length;
+  const risk = count('at-risk', 'off');
+  const open = data.threats.filter((x) => x.needsAction).length;
+  main.append(header('Protect', 'Antivirus status from Microsoft Defender on each Windows machine. Problems and threats also appear in the Monitoring alerts.',
+    admin && h('button', { onclick: async () => monitorSettingsModal(t, (await api('GET', `/api/t/${t.id}/monitoring`)).settings) }, 'Alert rules')));
+  if (!s.enabled) main.append(h('div', { class: 'secret' }, 'Antivirus alerts are turned off for this organization. Status is still shown here.'));
+  main.append(h('div', { class: 'stats' },
+    [['Protected', `${count('protected')} / ${data.machines.length}`], ['At risk', risk, risk ? 'bad' : ''], ['Needs attention', count('attention', 'unknown'), count('attention', 'unknown') ? 'warn' : ''],
+      [`Threats, last ${data.days} days`, data.threats.length, open ? 'bad' : data.threats.length ? 'warn' : '']]
+      .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
+
+  main.append(h('h2', { style: 'margin:0 0 10px' }, 'Machines'), h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, data.machines.length ? h('table', {},
+    h('thead', {}, h('tr', {}, ['Machine', 'Status', 'Real-time', 'Definitions', 'Last scan', 'Threats', 'Checked'].map((x) => h('th', {}, x)))),
+    h('tbody', {}, data.machines.map((m) => {
+      const p = m.protection;
+      const own = p.state !== 'other' && p.state !== 'waiting' && p.state !== 'off';
+      return h('tr', { class: 'click', onclick: () => protectModal(t, m, data.threats.filter((x) => x.nodeId === m.id)) },
+        h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${m.online ? 'on' : ''}` }), m.name),
+          h('div', { class: 'sub' }, [m.ip, m.muted && 'alerts muted'].filter(Boolean).join(' · '))),
+        h('td', {}, avChip(p.state), h('div', { class: 'sub' }, p.state === 'waiting' ? 'Update the agent' : p.provider || '')),
+        h('td', {}, own && p.realtime != null ? h('span', { class: `chip ${p.realtime ? 'ok' : 'bad'}` }, p.realtime ? 'On' : 'Off') : h('span', { class: 'sub' }, '—')),
+        h('td', { class: 'sub' }, own && p.sigAgeDays != null ? (p.sigAgeDays === 0 ? 'Today' : `${p.sigAgeDays} days old`) : '—'),
+        h('td', { class: 'sub' }, own ? daysAgo(p.lastScan) : '—'),
+        h('td', {}, m.threats ? h('span', { class: 'chip warn' }, m.threats) : h('span', { class: 'sub' }, '0')),
+        h('td', { class: 'sub' }, p.checkedAt ? ago(p.checkedAt) : '—'));
+    }))) : h('div', { class: 'empty' }, 'No Windows machines yet. Protect covers Windows machines running the Meshgate agent.')));
+
+  main.append(h('h2', { style: 'margin:0 0 10px' }, 'Threats found'), h('div', { class: 'tablewrap' }, data.threats.length ? threatTable(data.threats, true)
+    : h('div', { class: 'empty' }, `No threats found in the last ${data.days} days.`)));
+  state.timer = setInterval(() => { if (!modal.open) render(); }, 60_000);
+}
+
+function threatTable(list, withMachine = true) {
+  return h('table', {},
+    h('thead', {}, h('tr', {}, ['Found', withMachine && 'Machine', 'Threat', 'Severity', 'Location', 'Outcome'].filter(Boolean).map((x) => h('th', {}, x)))),
+    h('tbody', {}, list.map((x) => h('tr', {},
+      h('td', { class: 'sub', title: fmtDate(x.detectedAt) }, ago(x.detectedAt)),
+      withMachine && h('td', { class: 'name' }, x.machine),
+      h('td', { class: 'mono' }, x.name),
+      h('td', {}, h('span', { class: `chip ${x.severity === 'severe' || x.severity === 'high' ? 'bad' : x.severity === 'moderate' ? 'warn' : ''}` }, x.severity)),
+      h('td', { class: 'mono sub', style: 'max-width:280px;overflow:hidden;text-overflow:ellipsis', title: x.location }, x.location || '—'),
+      h('td', {}, threatChip(x))))));
+}
+
+function protectModal(t, m, threats) {
+  const p = m.protection;
+  const row = (k, v) => h('div', { class: 'row', style: 'justify-content:space-between;border-bottom:1px solid var(--line);padding:6px 0' }, h('span', { class: 'sub' }, k), h('span', {}, v ?? '—'));
+  openModal(m.name,
+    h('div', { class: 'row', style: 'margin-bottom:10px' }, avChip(p.state), h('span', {}, p.provider || ''), h('span', { class: 'sub' }, p.checkedAt ? `checked ${ago(p.checkedAt)}` : '')),
+    p.problems?.length ? h('div', { class: 'field' }, p.problems.map((x) => h('div', {}, sevChip(x.severity), ' ', x.message))) : null,
+    p.state === 'waiting' ? h('p', { class: 'muted' }, 'This machine has not sent antivirus status yet. Update its Meshgate agent to the latest version.') : null,
+    p.state === 'other' ? h('p', { class: 'muted' }, `${p.provider} protects this machine, so Microsoft Defender is standing by. Meshgate Protect reports Defender only.`) : null,
+    p.state !== 'waiting' ? h('div', { class: 'field' },
+      row('Real-time protection', p.realtime == null ? null : p.realtime ? 'On' : 'Off'),
+      row('Tamper protection', p.tamper == null ? null : p.tamper ? 'On' : 'Off'),
+      row('Virus definitions', p.sigVersion ? `${p.sigVersion}${p.sigUpdated ? ` · updated ${ago(p.sigUpdated)}` : ''}` : null),
+      row('Last quick scan', p.quickScan ? fmtDate(p.quickScan) : 'never'),
+      row('Last full scan', p.fullScan ? fmtDate(p.fullScan) : 'never'),
+      row('Engine', p.engine), row('Defender mode', p.mode),
+      p.otherProducts?.length > 0 && row('Other antivirus products', p.otherProducts.join(', ')),
+      p.error && row('Last error', p.error)) : null,
+    h('h3', {}, 'Threats found'),
+    threats.length ? h('div', { class: 'tablewrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Found', 'Threat', 'Outcome'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, threats.map((x) => h('tr', {},
+        h('td', { class: 'sub', title: fmtDate(x.detectedAt) }, ago(x.detectedAt)),
+        h('td', {}, h('div', { class: 'mono' }, x.name), h('div', { class: 'sub mono', style: 'word-break:break-all' }, `${x.severity} · ${x.location || 'unknown location'}`)),
+        h('td', {}, threatChip(x))))))) : h('p', { class: 'sub' }, 'None in this period.'));
 }
 
 // ---------- backup ----------

@@ -16,10 +16,12 @@ const DEFAULTS = {
   disk: { warning: 85, critical: 95 },
   temperature: { celsius: 85 },
   services: true,
+  protection: { enabled: true, signatureDays: 3, scanDays: 7 },
 };
 const SAMPLE_EVERY_MS = 55_000;
 const KEEP_SAMPLES_MS = 7 * 86400_000;
 const KEEP_RESOLVED_MS = 90 * 86400_000;
+const protect = require('./protect');
 const BAD_SERVICE = new Set(['failed', 'inactive', 'deactivating']);
 
 const num = (v, min, max) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(Math.max(v, min), max) : null);
@@ -27,7 +29,7 @@ const pct = (used, total) => (total > 0 ? +(100 * used / total).toFixed(1) : nul
 
 function normSettings(input = {}, base = DEFAULTS) {
   const int = (v, d, min, max) => { const n = Math.round(+v); return Number.isFinite(n) ? Math.min(Math.max(n, min), max) : d; };
-  const o = input.offline || {}, c = input.cpu || {}, m = input.memory || {}, d = input.disk || {}, t = input.temperature || {};
+  const o = input.offline || {}, c = input.cpu || {}, m = input.memory || {}, d = input.disk || {}, t = input.temperature || {}, pr = input.protection || {};
   const out = {
     offline: { scope: ['tagged', 'all', 'none'].includes(o.scope) ? o.scope : base.offline.scope, minutes: int(o.minutes, base.offline.minutes, 1, 1440) },
     cpu: { percent: int(c.percent, base.cpu.percent, 1, 100), minutes: int(c.minutes, base.cpu.minutes, 0, 1440) },
@@ -35,6 +37,11 @@ function normSettings(input = {}, base = DEFAULTS) {
     disk: { warning: int(d.warning, base.disk.warning, 1, 100), critical: int(d.critical, base.disk.critical, 1, 100) },
     temperature: { celsius: int(t.celsius, base.temperature.celsius, 30, 150) },
     services: input.services === undefined ? base.services : !!input.services,
+    protection: {
+      enabled: pr.enabled === undefined ? (base.protection || DEFAULTS.protection).enabled : !!pr.enabled,
+      signatureDays: int(pr.signatureDays, (base.protection || DEFAULTS.protection).signatureDays, 1, 60),
+      scanDays: int(pr.scanDays, (base.protection || DEFAULTS.protection).scanDays, 1, 90),
+    },
   };
   if (out.disk.critical < out.disk.warning) out.disk.critical = out.disk.warning;
   return out;
@@ -54,6 +61,8 @@ function sanitize(m) {
       if (typeof d?.mount === 'string' && total > 0 && used !== null) out.disks.push({ mount: d.mount.slice(0, 200), total, used: Math.min(used, total) });
     }
   }
+  const pr = protect.sanitize(m.protection);
+  if (pr) out.protection = pr;
   if (m.services && typeof m.services === 'object') {
     for (const [k, v] of Object.entries(m.services).slice(0, 20)) {
       if (/^[\w@.-]{1,100}$/.test(k)) out.services[k] = String(v).slice(0, 30);
@@ -142,6 +151,7 @@ function install(deps) {
     const m = sanitize(raw);
     if (!m) return;
     const t = U.now();
+    const prev = db.get('SELECT latest FROM mon_nodes WHERE node_id = ?', n.id)?.latest;
     db.run(`INSERT INTO mon_nodes (node_id, tenant_id, latest, reported_at) VALUES (?,?,?,?)
       ON CONFLICT (node_id) DO UPDATE SET latest = excluded.latest, reported_at = excluded.reported_at`, n.id, n.tenant_id, JSON.stringify(m), t);
     const last = db.get('SELECT MAX(at) AS at FROM mon_samples WHERE node_id = ?', n.id).at;
@@ -150,7 +160,9 @@ function install(deps) {
       db.run('INSERT OR REPLACE INTO mon_samples (node_id, at, cpu, mem, disk, temp) VALUES (?,?,?,?,?,?)', n.id, t, m.cpu, sum.memPercent, sum.diskPercent, m.temp);
     }
     const muted = db.get('SELECT muted FROM mon_nodes WHERE node_id = ?', n.id).muted;
-    if (!muted && !n.disabled) evaluate(n, m, settingsFor(n.tenant_id));
+    const s = settingsFor(n.tenant_id);
+    if (!muted && !n.disabled) evaluate(n, m, s);
+    av.onReport(n, m.protection || null, prev ? JSON.parse(prev).protection || null : null, { muted: !!muted, settings: s.protection });
   }
 
   // Offline detection + retention. Runs every 30 s (and from tests).
@@ -170,7 +182,9 @@ function install(deps) {
     }
     db.run('DELETE FROM mon_samples WHERE at < ?', t - KEEP_SAMPLES_MS);
     db.run('DELETE FROM mon_alerts WHERE resolved_at IS NOT NULL AND resolved_at < ?', t - KEEP_RESOLVED_MS);
+    av.cleanup();
   }
+  const av = protect.install({ route, db, requireRole, U, ONLINE_MS, settingsFor, openAlert, resolveAlert });
   const timer = setInterval(() => { try { check(); } catch (e) { console.error('monitoring check failed', e); } }, 30_000);
   timer.unref();
 

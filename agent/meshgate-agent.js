@@ -191,7 +191,76 @@ function collectMetrics() {
     m.services = {};
     for (const svc of SERVICES) m.services[svc] = WIN ? windowsServiceState(svc) : linuxServiceState(svc);
   }
+  if (protection) m.protection = protection;
   return m;
+}
+
+// ---------- Meshgate Protect (Microsoft Defender status) ----------
+// Read-only. Every 15 minutes the agent asks Microsoft Defender for its status
+// and recent detections (PowerShell, in the background so polls never wait),
+// and sends the last answer with each health report. The server decides what
+// counts as a problem, so rules can change without updating agents.
+const PROTECT = !args['no-metrics'] && !args['no-protect'] && !!(args['defender-cmd'] || WIN);
+const PROTECT_EVERY_MS = 15 * 60_000;
+let protection = null;
+
+const DEFENDER_SCRIPT = `$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+function ms($d) { if ($null -ne $d) { $t = [datetime]$d; if ($t.Year -gt 1971) { return ([DateTimeOffset]$t).ToUnixTimeMilliseconds() } }; return $null }
+$out = [ordered]@{ products = @(); threats = @() }
+try { $out.products = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct | ForEach-Object { [string]$_.displayName }) } catch { }
+try {
+  $s = Get-MpComputerStatus
+  $out.status = [ordered]@{
+    mode = [string]$s.AMRunningMode; service = [bool]$s.AMServiceEnabled; antivirus = [bool]$s.AntivirusEnabled
+    realtime = [bool]$s.RealTimeProtectionEnabled; tamper = [bool]$s.IsTamperProtected
+    sigVersion = [string]$s.AntivirusSignatureVersion; sigUpdated = (ms $s.AntivirusSignatureLastUpdated)
+    engine = [string]$s.AMEngineVersion; quickScan = (ms $s.QuickScanEndTime); fullScan = (ms $s.FullScanEndTime)
+  }
+} catch { $out.error = $_.Exception.Message }
+try {
+  $names = @{}
+  foreach ($t in @(Get-MpThreat)) { $names[[string]$t.ThreatID] = $t }
+  $cut = (Get-Date).AddDays(-30)
+  $list = @(Get-MpThreatDetection | Where-Object { $_.InitialDetectionTime -gt $cut } | Sort-Object InitialDetectionTime -Descending | Select-Object -First 25)
+  $out.threats = @(foreach ($d in $list) {
+    $n = $names[[string]$d.ThreatID]
+    $name = "Threat $($d.ThreatID)"; $sev = 0
+    if ($n) { $name = [string]$n.ThreatName; $sev = [int]$n.SeverityID }
+    [ordered]@{ id = [string]$d.DetectionID; name = $name; severity = $sev; status = [int]$d.ThreatStatusID
+      resources = @($d.Resources | Select-Object -First 3 | ForEach-Object { [string]$_ }); at = (ms $d.InitialDetectionTime) }
+  })
+} catch { }
+ConvertTo-Json -InputObject $out -Compress -Depth 5`;
+
+function readDefender() {
+  const { execFile } = require('node:child_process');
+  const [bin, argv] = args['defender-cmd']
+    ? [process.execPath, [String(args['defender-cmd'])]] // tests: a stand-in that prints the same JSON
+    : ['powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(DEFENDER_SCRIPT, 'utf16le').toString('base64')]];
+  if (DRY && !args['defender-cmd']) { console.log(`  $ powershell <<EOF\n${DEFENDER_SCRIPT.replace(/^/gm, '    ')}\n    EOF`); return Promise.resolve(null); }
+  return new Promise((resolve, reject) => execFile(bin, argv, { encoding: 'utf8', timeout: 120_000, windowsHide: true, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
+    if (err) return reject(new Error((stderr || err.message).trim().split('\n').pop()));
+    try { resolve(JSON.parse(stdout.trim().replace(/^﻿/, ''))); } catch { reject(new Error('unexpected output from Defender status check')); }
+  }));
+}
+
+let protectErr = null;
+async function refreshProtection() {
+  try {
+    const r = await readDefender();
+    if (r) { protection = { ...r, checkedAt: Date.now() }; protectErr = null; }
+  } catch (e) {
+    protection = { checkedAt: Date.now(), error: e.message.slice(0, 300), products: [], threats: [] };
+    if (protectErr !== e.message) log(`antivirus status check failed: ${e.message}`);
+    protectErr = e.message;
+  }
+}
+
+async function startProtection() {
+  // Wait briefly for the first answer so the first report already has it.
+  await Promise.race([refreshProtection(), new Promise((r) => setTimeout(r, 20_000).unref?.())]);
+  if (!args.once) setInterval(() => { refreshProtection(); }, PROTECT_EVERY_MS);
 }
 
 // ---------- apply ----------
@@ -1155,6 +1224,7 @@ async function up() {
   if (RD) rdLoop(state, server).catch((e) => log(`remote-desktop gateway stopped: ${e.message}`));
   if (SCREEN) screenLoop(state, server).catch((e) => log(`screen sharing stopped: ${e.message}`));
   if (BACKUP) backupLoop(state, server).catch((e) => log(`file backup stopped: ${e.message}`));
+  if (PROTECT) await startProtection();
   let hash = null;
   let backoff = 2000;
   for (;;) {
@@ -1290,6 +1360,7 @@ Options:
   --log-file FILE            append output to FILE (the Windows startup task logs to <state-dir>\\meshgate0.log)
   --no-screen                Windows: don't offer screen sharing on this machine
   --no-backup                Windows: don't run file backups on this machine
+  --no-protect               Windows: don't report Microsoft Defender status (Meshgate Protect)
   --once                     sync once and exit
   --dry-run                  print what would be done instead of changing the system
   --state-dir DIR            where keys/state live (default /var/lib/meshgate, or %ProgramData%\\Meshgate on Windows)

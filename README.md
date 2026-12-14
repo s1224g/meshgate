@@ -129,6 +129,16 @@ Windows machines report drives (C:, D:, …), memory, CPU, uptime and services l
 
 Not yet: macOS agents, checks for network equipment (ping, ports, HTTP, SNMP), and email or Slack notifications.
 
+## Antivirus (Meshgate Protect)
+
+**Protect** shows Microsoft Defender's status on every Windows machine that runs the agent. Nothing extra is installed: Defender is built into Windows 10/11 and Windows Server 2016+.
+
+- Every 15 minutes the agent reads Defender's status and its detections from the last 30 days (read-only PowerShell: `Get-MpComputerStatus`, `Get-MpThreatDetection`). Turn it off per machine with `--no-protect`.
+- The console shows each machine as **Protected**, **Needs attention**, **At risk**, **No antivirus**, or **Other antivirus** (when another product such as Sophos is installed, Defender steps aside and Meshgate reports that product's name instead of raising an alert).
+- Alerts go to the Monitoring inbox: real-time protection off or no antivirus running (critical), definitions older than 3 days or no scan in 7 days (warnings; both limits are under **Alert rules**). Each threat Defender finds opens its own alert, critical until Defender has quarantined or removed it, and it stays open until an admin acknowledges or resolves it.
+- Threat history is kept for 90 days. Customer staff can see their own organization's status; only admins change rules or close alerts.
+- To test, download the harmless EICAR antivirus test file (from eicar.org) on a Windows machine. Defender quarantines it and an alert appears within 15 minutes (restart the Meshgate task to see it sooner).
+
 ## File backup
 
 File backup covers Windows machines (Linux to follow). It is built on [restic](https://restic.net): encrypted before data leaves the machine, deduplicated (daily backups only store what changed), and versioned.

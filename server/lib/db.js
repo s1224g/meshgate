@@ -197,6 +197,22 @@ CREATE TABLE IF NOT EXISTS mon_alerts (
 );
 CREATE INDEX IF NOT EXISTS mon_alerts_open ON mon_alerts(tenant_id, resolved_at);
 
+-- Antivirus detections reported by Microsoft Defender (Meshgate Protect); kept for 90 days.
+CREATE TABLE IF NOT EXISTS av_detections (
+  node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  detection_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  severity INTEGER NOT NULL,
+  status INTEGER NOT NULL,
+  resources TEXT NOT NULL,
+  detected_at INTEGER NOT NULL,
+  first_seen INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (node_id, detection_id)
+);
+CREATE INDEX IF NOT EXISTS av_detections_tenant ON av_detections(tenant_id, detected_at);
+
 -- ---- Platform settings (e.g. which organization is the provider / MSP) ----
 CREATE TABLE IF NOT EXISTS platform_settings (
   key TEXT PRIMARY KEY,

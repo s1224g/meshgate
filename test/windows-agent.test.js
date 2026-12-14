@@ -64,6 +64,10 @@ test('a Windows machine joins and gets its tunnel and firewall rules', async () 
   assert.ok(rules.some((l) => l.includes(from) && l.includes('-Protocol ICMPv4')));
   assert.ok(rules.some((l) => l.includes(from) && !l.includes('-Protocol')), 'the "*" rule allows every protocol');
   assert.ok(rules.every((l) => l.includes("-Direction Inbound -Action Allow -InterfaceAlias 'meshgate0'")));
+  // Meshgate Protect: a read-only Defender status check.
+  assert.match(out, /Get-MpComputerStatus/);
+  assert.match(out, /Get-MpThreatDetection/);
+  assert.doesNotMatch(out, /Set-MpPreference|Remove-MpThreat|Start-MpScan/, 'status check changes nothing');
 });
 
 test('the Windows machine shows up in the console and reports health', async () => {
