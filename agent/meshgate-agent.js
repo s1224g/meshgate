@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 'use strict';
 /*
- * Meshgate agent — runs on each Linux device or site gateway.
+ * Meshgate agent — runs on each Linux or Windows device, and on Linux site gateways.
  *
  * It generates the WireGuard private key locally (it never leaves the machine),
  * registers with the control plane, then long-polls for its network map and
  * applies it: WireGuard peers, routes, IP forwarding / NAT for subnet routers,
  * and an iptables filter that enforces the organization's access rules.
  *
- * Requires: Node.js 18+, wireguard-tools (wg), iproute2 (ip), iptables. Run as root.
+ * Linux:   Node.js 18+, wireguard-tools (wg), iproute2 (ip), iptables. Run as root.
+ * Windows: Node.js 18+ and WireGuard for Windows (wireguard.com/install). Run from an
+ *          Administrator PowerShell. The tunnel runs as WireGuard's own service, access
+ *          rules become Windows Firewall rules, and install-service adds a startup task.
  *
  *   meshgate-agent up --server https://vpn.example.com --auth-key mgk-...
  *   meshgate-agent up --server https://vpn.example.com          # prints a login link
@@ -41,21 +44,39 @@ function parseArgs(argv) {
 const args = parseArgs(process.argv.slice(2));
 const cmd = args._[0] || 'help';
 const IFACE = args.iface || 'meshgate0';
-const STATE_DIR = args['state-dir'] || '/var/lib/meshgate';
-const STATE = path.join(STATE_DIR, `${IFACE}.json`);
+// --platform win32 lets tests on Linux render the Windows commands with --dry-run.
+const WIN = String(args.platform || process.platform) === 'win32';
+const P = path; // Node's path already follows Windows rules on Windows
+const STATE_DIR = args['state-dir'] || (WIN ? P.join(process.env.ProgramData || 'C:\\ProgramData', 'Meshgate') : '/var/lib/meshgate');
+const STATE = P.join(STATE_DIR, `${IFACE}.json`);
+const WG_DIR = args['wireguard-dir'] || 'C:\\Program Files\\WireGuard';
 const DRY = !!args['dry-run'];
 const FIREWALL = args.firewall !== 'false' && !args['no-firewall'];
 const SNAT = args.snat !== 'false' && !args['no-snat'];
 // Remote-desktop gateway: guacd address (default 127.0.0.1:4822).
 const RD = args['rd-gateway'] ? (args['rd-gateway'] === true ? '127.0.0.1:4822' : String(args['rd-gateway'])) : null;
+// --log-file FILE: append all output to a file (used by the Windows startup task, which has no console).
+if (args['log-file'] && !DRY) {
+  const file = String(args['log-file']);
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); if (fs.existsSync(file) && fs.statSync(file).size > 5e6) fs.renameSync(file, `${file}.old`); } catch { /* best effort */ }
+  const write = (...m) => { try { fs.appendFileSync(file, `${m.map(String).join(' ')}\n`); } catch { /* ignore */ } };
+  console.log = write; console.error = write;
+  process.on('exit', (code) => write(new Date().toISOString(), `agent exited with code ${code}`));
+}
 const log = (...m) => console.log(new Date().toISOString(), ...m);
 
 // ---------- state ----------
 function loadState() {
   try { return JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch { return null; }
 }
-function saveState(s) {
+function ensureStateDir() {
+  if (fs.existsSync(STATE_DIR)) return;
   fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+  // Windows ignores the mode: limit the folder (private key, configs) to SYSTEM and Administrators.
+  if (WIN && !DRY) sh('icacls.exe', [STATE_DIR, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '/grant:r', '*S-1-5-32-544:(OI)(CI)F'], { ignore: true });
+}
+function saveState(s) {
+  ensureStateDir();
   fs.writeFileSync(STATE, JSON.stringify(s, null, 2), { mode: 0o600 });
 }
 function keypair() {
@@ -118,6 +139,21 @@ function cpuTimes() {
 
 function readFile(f) { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } }
 
+function linuxServiceState(svc) {
+  try { return execFileSync('systemctl', ['is-active', svc], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
+  catch (e) { return String(e.stdout || '').trim() || 'unknown'; }
+}
+
+// Maps "sc query" states onto the systemd words the server understands.
+const WIN_STATES = { RUNNING: 'active', STOPPED: 'inactive', START_PENDING: 'activating', STOP_PENDING: 'deactivating', PAUSED: 'inactive', CONTINUE_PENDING: 'activating', PAUSE_PENDING: 'deactivating' };
+function windowsServiceState(svc) {
+  let out;
+  try { out = execFileSync('sc.exe', ['query', svc], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
+  catch (e) { out = String(e.stdout || ''); }
+  const m = /STATE\s*:\s*\d+\s+(\w+)/.exec(out);
+  return (m && WIN_STATES[m[1]]) || 'unknown';
+}
+
 function collectMetrics() {
   const m = { at: Date.now(), uptime: Math.round(os.uptime()), load1: +os.loadavg()[0].toFixed(2), cores: os.cpus().length };
   const now = cpuTimes();
@@ -128,17 +164,20 @@ function collectMetrics() {
   const kb = (k) => { const r = new RegExp(`^${k}:\\s+(\\d+)`, 'm').exec(mi || ''); return r ? +r[1] * 1024 : null; };
   m.memTotal = kb('MemTotal') || os.totalmem();
   m.memUsed = m.memTotal - (kb('MemAvailable') ?? os.freemem());
-  // Disks: real filesystems only, one entry per device.
+  // Disks: real filesystems only, one entry per device (drive letters on Windows).
   m.disks = [];
   const seen = new Set();
-  const mounts = (readFile('/proc/mounts') || '/ / ext4\n').split('\n').map((l) => l.split(' ')).filter((p) => p.length > 2 && FS_TYPES.has(p[2]));
+  const mounts = WIN
+    ? 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((l) => [`${l}:`, `${l}:\\`])
+    : (readFile('/proc/mounts') || '/ / ext4\n').split('\n').map((l) => l.split(' ')).filter((p) => p.length > 2 && FS_TYPES.has(p[2]));
   for (const [dev, mount] of mounts) {
     if (seen.has(dev) || m.disks.length >= 8 || mount.startsWith('/snap/') || mount.startsWith('/boot/efi')) continue;
     seen.add(dev);
     try {
-      const st = fs.statfsSync(mount.replace(/\\040/g, ' '));
+      if (WIN && !fs.existsSync(mount)) continue;
+      const st = fs.statfsSync(WIN ? mount : mount.replace(/\\040/g, ' '));
       const total = st.blocks * st.bsize;
-      if (total > 0) m.disks.push({ mount, total, used: total - st.bavail * st.bsize });
+      if (total > 0) m.disks.push({ mount: WIN ? dev : mount, total, used: total - st.bavail * st.bsize });
     } catch { /* unreadable mount */ }
   }
   // Highest thermal-zone temperature, if the hardware reports one.
@@ -149,10 +188,7 @@ function collectMetrics() {
   } catch { /* no thermal sensors */ }
   if (SERVICES.length) {
     m.services = {};
-    for (const svc of SERVICES) {
-      try { m.services[svc] = execFileSync('systemctl', ['is-active', svc], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
-      catch (e) { m.services[svc] = String(e.stdout || '').trim() || 'unknown'; }
-    }
+    for (const svc of SERVICES) m.services[svc] = WIN ? windowsServiceState(svc) : linuxServiceState(svc);
   }
   return m;
 }
@@ -192,7 +228,10 @@ function ensureJump(table, chain, rule) {
   if (sh('iptables', ['-t', table, '-C', chain, ...rule], { ignore: true }) === null) sh('iptables', ['-t', table, '-I', chain, '1', ...rule]);
 }
 
-function apply(state, nm) {
+function apply(state, nm) { return WIN ? applyWindows(state, nm) : applyLinux(state, nm); }
+function teardown() { return WIN ? teardownWindows() : teardownLinux(); }
+
+function applyLinux(state, nm) {
   log(`applying network map: ${nm.self.name} ${nm.self.ip}, ${nm.peers.length} peer(s), ${nm.packetFilter.length} filter rule(s)`);
   const confPath = path.join(STATE_DIR, `${IFACE}.conf`);
   if (!DRY) { fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 }); fs.writeFileSync(confPath, wgConfig(state, nm), { mode: 0o600 }); }
@@ -230,7 +269,7 @@ function apply(state, nm) {
   }
 }
 
-function teardown() {
+function teardownLinux() {
   sh('ip', ['link', 'del', 'dev', IFACE], { ignore: true });
   for (const [t, c, r] of [['filter', 'INPUT', ['-i', IFACE, '-j', 'MESHGATE-IN']], ['filter', 'FORWARD', ['-i', IFACE, '-j', 'MESHGATE-FWD']], ['nat', 'POSTROUTING', ['-j', 'MESHGATE-NAT']]]) {
     sh('iptables', ['-t', t, '-D', c, ...r], { ignore: true });
@@ -239,6 +278,94 @@ function teardown() {
     sh('iptables', ['-t', t, '-F', c], { ignore: true });
     sh('iptables', ['-t', t, '-X', c], { ignore: true });
   }
+}
+
+// ---------- Windows ----------
+// The tunnel is a WireGuard for Windows tunnel service named after IFACE. It
+// adds routes for every peer's AllowedIPs itself. Access rules become inbound
+// Windows Firewall rules (group "Meshgate") on the tunnel interface; the
+// interface is set to the Public profile, so anything not allowed is blocked.
+const psQuote = (v) => `'${String(v).replace(/'/g, "''")}'`;
+
+function powershell(script) {
+  if (DRY) { console.log(`  $ powershell <<EOF\n${script.replace(/^/gm, '    ')}\n    EOF`); return ''; }
+  return sh('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]);
+}
+
+function windowsFirewallScript(nm) {
+  const L = [
+    "$ErrorActionPreference = 'Stop'",
+    "Get-NetFirewallRule -Group 'Meshgate' -ErrorAction SilentlyContinue | Remove-NetFirewallRule",
+    `Set-NetConnectionProfile -InterfaceAlias ${psQuote(IFACE)} -NetworkCategory Public -ErrorAction SilentlyContinue`,
+  ];
+  let i = 0;
+  const rule = (extra) => L.push(`New-NetFirewallRule -Group 'Meshgate' -DisplayName ${psQuote(`Meshgate ${IFACE} #${++i}`)} -Direction Inbound -Action Allow -InterfaceAlias ${psQuote(IFACE)} ${extra} | Out-Null`);
+  for (const r of nm.packetFilter) {
+    const addr = `-RemoteAddress ${psQuote(r.src)} -LocalAddress ${psQuote(r.dst)}`;
+    if (r.ports === '*') { rule(addr); continue; }
+    const ports = r.ports.split(',').map(psQuote).join(',');
+    for (const proto of ['TCP', 'UDP']) rule(`${addr} -Protocol ${proto} -LocalPort ${ports}`);
+    rule(`${addr} -Protocol ICMPv4`);
+  }
+  return L.join('\n');
+}
+
+function sleepMs(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+const tunnelService = () => `WireGuardTunnel$${IFACE}`;
+const tunnelInstalled = () => !DRY && sh('sc.exe', ['query', tunnelService()], { ignore: true }) !== null;
+
+// AllowedIPs of the running tunnel. Changing them needs a tunnel restart (WireGuard for
+// Windows sets routes when the tunnel starts); remembered on disk across agent restarts.
+const routesFile = () => P.join(STATE_DIR, `${IFACE}.routes`);
+let windowsRoutes = WIN ? readFile(routesFile()) : null;
+function applyWindows(state, nm) {
+  log(`applying network map: ${nm.self.name} ${nm.self.ip}, ${nm.peers.length} peer(s), ${nm.packetFilter.length} filter rule(s)`);
+  if (nm.self.routes.length) log('note: sharing LAN subnets (--advertise-routes) needs a Linux gateway; ignored on Windows');
+  if (nm.self.isRelay) log('note: relays must run on Linux; this machine will not relay traffic');
+  const wireguard = P.join(WG_DIR, 'wireguard.exe');
+  const wg = P.join(WG_DIR, 'wg.exe');
+  const confPath = P.join(STATE_DIR, `${IFACE}.conf`);      // full config for the tunnel service
+  const plainPath = P.join(STATE_DIR, `${IFACE}.wg.conf`);  // keys/peers only, for wg syncconf
+  const full = wgConfig(state, nm).replace('[Interface]\n', `[Interface]\nAddress = ${nm.self.ip}/32\nMTU = ${args.mtu || 1380}\n`);
+  if (DRY) console.log(`--- ${confPath} ---\n${full.replace(/PrivateKey = .*/, 'PrivateKey = <redacted>')}`);
+  else {
+    ensureStateDir();
+    fs.writeFileSync(confPath, full, { mode: 0o600 });
+    fs.writeFileSync(plainPath, wgConfig(state, nm), { mode: 0o600 });
+  }
+  const routes = JSON.stringify([nm.self.ip, ...nm.peers.flatMap((p) => p.allowedIps).sort()]);
+  let updated = false;
+  if (tunnelInstalled() && routes === windowsRoutes) {
+    // Only keys or endpoints changed: update in place without dropping the tunnel.
+    updated = sh(wg, ['syncconf', IFACE, plainPath], { ignore: true }) !== null;
+    if (!updated) log('in-place update failed; restarting the tunnel');
+  }
+  if (!updated) {
+    if (tunnelInstalled()) {
+      sh(wireguard, ['/uninstalltunnelservice', IFACE], { ignore: true });
+      for (let i = 0; i < 40 && tunnelInstalled(); i++) sleepMs(250); // service removal is asynchronous
+    }
+    sh(wireguard, ['/installtunnelservice', confPath]);
+    windowsRoutes = routes;
+    if (!DRY) fs.writeFileSync(routesFile(), routes);
+  }
+  if (FIREWALL) powershell(windowsFirewallScript(nm));
+  for (const p of nm.peers) {
+    log(`  peer ${p.name.padEnd(20)} ${String(p.endpoint || '(waits for peer to connect)').padEnd(24)} ${p.allowedIps.join(', ')}${p.relayFor.length ? `  [relay for ${p.relayFor.join(', ')}]` : ''}`);
+  }
+}
+
+function teardownWindows() {
+  sh(P.join(WG_DIR, 'wireguard.exe'), ['/uninstalltunnelservice', IFACE], { ignore: true });
+  windowsRoutes = null;
+  if (!DRY) fs.rmSync(routesFile(), { force: true });
+  powershell("Get-NetFirewallRule -Group 'Meshgate' -ErrorAction SilentlyContinue | Remove-NetFirewallRule");
+}
+
+function checkWindows() {
+  if (!WIN || DRY) return;
+  if (sh('net.exe', ['session'], { ignore: true }) === null) throw new Error('run this from an Administrator PowerShell (right-click PowerShell → Run as administrator)');
+  if (!fs.existsSync(P.join(WG_DIR, 'wireguard.exe'))) throw new Error(`WireGuard for Windows was not found in ${WG_DIR}. Install it from https://www.wireguard.com/install/ (or pass --wireguard-dir)`);
 }
 
 // ---------- remote-desktop gateway ----------
@@ -314,6 +441,9 @@ async function register(server) {
 }
 
 async function up() {
+  checkWindows();
+  if (WIN && RD) throw new Error('the remote-desktop gateway (--rd-gateway) runs on Linux only');
+  if (WIN && routesArg().length) throw new Error('sharing LAN subnets (--advertise-routes) needs a Linux site gateway; Windows machines join as regular devices');
   let state = loadState();
   const server = String(args.server || state?.server || '').replace(/\/$/, '');
   if (!server) throw new Error('--server is required the first time');
@@ -342,11 +472,39 @@ async function up() {
   }
 }
 
+const TASK = () => `Meshgate (${IFACE})`;
+
 function installService() {
-  const self = path.resolve(process.argv[1]);
+  const self = P.resolve(process.argv[1]);
   // Re-emit options for the service, minus one-shot flags and the (already used) auth key.
-  const pass = Object.entries(args).filter(([k]) => !['_', 'auth-key', 'once', 'dry-run'].includes(k))
-    .map(([k, v]) => (v === true ? `--${k}` : `--${k} ${v}`)).join(' ');
+  const passList = Object.entries(args).filter(([k]) => !['_', 'auth-key', 'once', 'dry-run', 'platform'].includes(k))
+    .map(([k, v]) => (v === true ? [`--${k}`] : [`--${k}`, String(v)]));
+  if (WIN) {
+    checkWindows();
+    // A startup task running as SYSTEM, restarted if it ever exits.
+    if (!passList.some(([k]) => k === '--log-file')) passList.push(['--log-file', P.join(STATE_DIR, `${IFACE}.log`)]);
+    const argLine = [`"${self}"`, 'up', ...passList.flat().map((a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a))].join(' ');
+    return powershell([
+      "$ErrorActionPreference = 'Stop'",
+      // Replace any earlier copy cleanly (a stale instance can leave the task stuck as "Queued").
+      `Stop-ScheduledTask -TaskName ${psQuote(TASK())} -ErrorAction SilentlyContinue`,
+      `Unregister-ScheduledTask -TaskName ${psQuote(TASK())} -Confirm:$false -ErrorAction SilentlyContinue`,
+      `$a = New-ScheduledTaskAction -Execute ${psQuote(process.execPath)} -Argument ${psQuote(argLine)}`,
+      '$t = New-ScheduledTaskTrigger -AtStartup',
+      "$p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest",
+      '$s = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable',
+      `Register-ScheduledTask -TaskName ${psQuote(TASK())} -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null`,
+      // Some Windows builds ignore the battery switches above: set them on the saved task too,
+      // otherwise a laptop on battery leaves the task "Queued" and never starts it.
+      `$task = Get-ScheduledTask -TaskName ${psQuote(TASK())}`,
+      '$task.Settings.DisallowStartIfOnBatteries = $false',
+      '$task.Settings.StopIfGoingOnBatteries = $false',
+      'Set-ScheduledTask -InputObject $task | Out-Null',
+      `Start-ScheduledTask -TaskName ${psQuote(TASK())}`,
+      `Write-Output ${psQuote(`installed and started the "${TASK()}" startup task; log: ${P.join(STATE_DIR, `${IFACE}.log`)}`)}`,
+    ].join('\n'));
+  }
+  const pass = passList.map((x) => x.join(' ')).join(' ');
   const unit = `[Unit]
 Description=Meshgate VPN agent (${IFACE})
 After=network-online.target
@@ -369,6 +527,17 @@ WantedBy=multi-user.target
   console.log(`installed and started ${file}`);
 }
 
+function uninstallService() {
+  if (WIN) {
+    powershell(`Unregister-ScheduledTask -TaskName ${psQuote(TASK())} -Confirm:$false -ErrorAction SilentlyContinue`);
+    return log(`removed the "${TASK()}" startup task (run "down" to remove the tunnel)`);
+  }
+  sh('systemctl', ['disable', '--now', `meshgate-${IFACE}.service`], { ignore: true });
+  if (!DRY) fs.rmSync(`/etc/systemd/system/meshgate-${IFACE}.service`, { force: true });
+  sh('systemctl', ['daemon-reload'], { ignore: true });
+  return log(`removed meshgate-${IFACE}.service`);
+}
+
 async function main() {
   switch (cmd) {
     case 'up': return up();
@@ -376,16 +545,19 @@ async function main() {
     case 'logout': {
       const s = loadState();
       if (s) await api(s.server, '/api/agent/v1/logout', { token: s.nodeToken }).catch((e) => log(`server: ${e.message}`));
-      teardown(); fs.rmSync(STATE, { force: true }); fs.rmSync(path.join(STATE_DIR, `${IFACE}.conf`), { force: true });
+      teardown();
+      if (WIN) uninstallService();
+      for (const f of [STATE, P.join(STATE_DIR, `${IFACE}.conf`), P.join(STATE_DIR, `${IFACE}.wg.conf`)]) fs.rmSync(f, { force: true });
       return log('logged out and removed this machine');
     }
     case 'status': {
       const s = loadState();
       if (!s) return console.log('not registered');
       console.log(`server: ${s.server}\nnode:   ${s.nodeId}\npublic key: ${s.publicKey}\n`);
-      return console.log(sh('wg', ['show', IFACE], { ignore: true }) || 'interface is down');
+      return console.log(sh(WIN ? P.join(WG_DIR, 'wg.exe') : 'wg', ['show', IFACE], { ignore: true }) || 'interface is down');
     }
-    case 'install-service': return installService();
+    case 'install-service': { const out = installService(); if (out) console.log(String(out).trim()); return undefined; }
+    case 'uninstall-service': return uninstallService();
     default:
       console.log(`meshgate-agent ${VERSION}
 
@@ -393,6 +565,9 @@ Usage:
   meshgate-agent up --server URL [--auth-key KEY] [options]
   meshgate-agent status | down | logout [--iface NAME]
   meshgate-agent install-service --server URL [options]   (after a first "up")
+  meshgate-agent uninstall-service
+
+On Windows, run from an Administrator PowerShell as: node meshgate-agent.js <command> ...
 
 Options:
   --auth-key KEY             register with a pre-auth key (otherwise prints a login link)
@@ -406,9 +581,11 @@ Options:
   --rd-gateway [HOST:PORT]   act as the remote-desktop gateway, using guacd (default 127.0.0.1:4822)
   --monitor-services LIST    comma-separated systemd services to report (e.g. nginx,postgresql)
   --no-metrics               don't send health metrics (CPU, memory, disk, uptime)
+  --log-file FILE            append output to FILE (the Windows startup task logs to <state-dir>\\meshgate0.log)
   --once                     sync once and exit
   --dry-run                  print what would be done instead of changing the system
-  --state-dir DIR            where keys/state live (default /var/lib/meshgate)`);
+  --state-dir DIR            where keys/state live (default /var/lib/meshgate, or %ProgramData%\\Meshgate on Windows)
+  --wireguard-dir DIR        Windows: where WireGuard for Windows is installed (default C:\\Program Files\\WireGuard)`);
   }
 }
 
