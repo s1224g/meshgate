@@ -1033,17 +1033,21 @@ async function backupPage(main, t, admin) {
   const planName = Object.fromEntries(d.plans.map((p) => [p.id, p.name]));
   main.append(h('h2', { style: 'margin:0 0 10px' }, 'Machines'), h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, h('table', {},
     h('thead', {}, h('tr', {}, ['Machine', 'Plans', 'Last backup', 'Last success', ''].map((x) => h('th', {}, x)))),
-    h('tbody', {}, d.machines.filter((m) => m.plans.length || m.hasBackups).map((m) => h('tr', {},
+    h('tbody', {}, d.machines.filter((m) => !m.removed || m.hasBackups).map((m) => h('tr', {},
       h('td', {}, h('div', { class: 'name' }, !m.removed && h('span', { class: `dot ${m.online ? 'on' : ''}` }), m.name), h('div', { class: 'sub' }, m.removed ? 'machine removed; backups kept' : m.os || '')),
       h('td', {}, m.plans.map((id) => h('span', { class: 'chip' }, planName[id]))),
       h('td', {}, m.last ? [runChip(m.last.status), h('span', { class: 'sub', style: 'margin-left:6px' }, ago(m.last.at)),
         m.last.bytesAdded != null && h('div', { class: 'sub' }, `${fmtBytes(m.last.bytesAdded)} new of ${fmtBytes(m.last.bytesTotal)}`),
-        m.last.status === 'failed' && h('div', { class: 'sub', style: 'color:var(--bad)' }, m.last.message)] : h('span', { class: 'sub' }, m.plans.length ? 'waiting for first backup' : '—')),
+        m.last.status === 'failed' && h('div', { class: 'sub', style: 'color:var(--bad)' }, m.last.message)] : h('span', { class: 'sub' }, m.plans.length ? 'waiting for first backup' : 'no backup plan yet')),
       h('td', { class: 'sub' }, m.lastSuccessAt ? fmtDate(m.lastSuccessAt) : '—'),
       h('td', {}, h('div', { class: 'row', style: 'flex-wrap:nowrap' },
-        m.plans.length > 0 && h('button', { class: 'sm', disabled: !m.available, title: m.available ? '' : m.backupOn === false ? 'Backup is off for this device (All devices)' : 'Machine offline or agent too old', onclick: action(async () => { const r = await api('POST', `/api/t/${t.id}/backup/machines/${m.id}/run`, {}); toast(`Backup started: ${r.plans.join(', ')}`); setTimeout(render, 2500); }) }, 'Back up now'),
+        !m.removed && (() => {
+          const why = m.backupOn === false ? 'Backup is off for this device: switch on its Backup icon (Devices)' : !d.storage ? 'Backup storage is not set up yet (Settings)' : !m.available ? `${m.name} is offline` : '';
+          if (!m.plans.length) return h('button', { class: 'sm', title: 'Choose folders and a schedule, then back up', onclick: () => planModal(t, null, nodes, { name: `${m.name} backup`, nodeIds: [m.id], paths: ['C:\\Users'], runNow: why ? null : m.id }) }, why ? 'Set up backup…' : 'Back up now…');
+          return h('span', { title: why }, h('button', { class: 'sm', disabled: !!why, onclick: action(async () => { const r = await api('POST', `/api/t/${t.id}/backup/machines/${m.id}/run`, {}); toast(`Backup started: ${r.plans.join(', ')}`); setTimeout(render, 2500); }) }, 'Back up now'));
+        })(),
         m.hasBackups && h('button', { class: 'sm', disabled: !d.resticOnServer, onclick: () => browseModal(t, m, d.machines) }, 'Browse & restore'))))))),
-    !d.machines.some((m) => m.plans.length || m.hasBackups) && h('div', { class: 'empty' }, 'No machines in a plan yet.')));
+    !d.machines.length && h('div', { class: 'empty' }, 'No machines with the agent yet.')));
 
   // Activity
   main.append(h('h2', { style: 'margin:0 0 10px' }, 'Recent activity'), h('div', { class: 'tablewrap' }, d.runs.length ? h('table', {},
