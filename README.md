@@ -7,9 +7,10 @@ A self-hosted, multi-tenant WireGuard mesh VPN, in the spirit of Tailscale. One 
 - **Access rules.** A JSON policy covers groups, tags, users, host aliases, subnets and ports. Unmatched traffic is denied. Agents enforce the rules on every machine with iptables.
 - **NAT handling.** Peers connect directly when either side is reachable, and use LAN addresses when they sit behind the same NAT. When both sides are behind NAT, traffic goes through a relay you choose.
 - **Enrollment.** Machines join with one-off, reusable or ephemeral auth keys, or with an interactive login link (`meshgate-agent up` prints a URL you approve in the console). Phones get a downloadable WireGuard config.
-- **Admin console.** Machines, sites and topology, route approval, policy editor with a reachability matrix, auth keys, users and roles (owner, admin, member), an audit log, and switching between organizations.
+- **Remote desktop in the browser.** Open Windows, macOS and Linux machines over RDP, VNC or SSH from any browser, with nothing installed on the computer you connect from. See [Remote desktop](#remote-desktop).
+- **Admin console.** Machines, remote desktop, sites and topology, route approval, policy editor with a reachability matrix, auth keys, users and roles (owner, admin, member), an audit log, and switching between organizations.
 
-There are no npm dependencies. It needs Node.js 22.5+ (for the built-in `node:sqlite`) on the server, and Node 18+ with `wireguard-tools`, `iproute2` and `iptables` on Linux agents.
+There are no npm dependencies. (The remote-desktop window uses the Apache Guacamole browser client, which you download with one command; see below.) It needs Node.js 22.5+ (for the built-in `node:sqlite`) on the server, and Node 18+ with `wireguard-tools`, `iproute2` and `iptables` on Linux agents.
 
 ## Try it in your browser (nothing to install)
 
@@ -80,6 +81,49 @@ Leave SNAT on (the default) when only mesh devices need to reach the LAN. Then t
 
 **Relays:** mark one well-connected machine with a public IP (or a forwarded UDP port) as a relay on its machine page. It forwards traffic between peers that are both behind NAT.
 
+## Remote desktop
+
+Remote desktop works like RemotePC, but over your own mesh. Users click **Connect** in the console, and the computer's screen opens in a new browser tab.
+
+```
+Browser ──HTTPS/WebSocket──► Meshgate ◄──WebSocket (dials out)── gateway machine ──► guacd ──RDP/VNC/SSH over the mesh──► computer
+```
+
+- **Gateway machine.** Each organization picks one of its own Linux machines to run [Apache Guacamole's](https://guacamole.apache.org/) `guacd` on localhost, plus the agent with `--rd-gateway`. The agent connects *out* to Meshgate, so the gateway needs no open ports. It sits inside that organization's mesh only, so organizations never share a gateway.
+- **Access rules are automatic.** When remote desktop is turned on for a computer, Meshgate adds a hidden rule that lets only the gateway reach only that computer's remote-desktop port. Your policy doesn't need opening up, and the target's firewall still drops everything else.
+- **Who can connect.**
+  - Admins can open every computer.
+  - Owners can open their own machines.
+  - Other people can open a computer when its **Who else can connect** list names them (emails, `group:` names from the access policy, or `autogroup:member`).
+  - Members can turn on remote desktop for their own machines, which only they (and admins) can then open.
+- **Computers without the agent.** A Windows PC on an office LAN works too. If a site gateway has an approved route for that LAN, add the computer by its LAN address.
+- **Credentials.** Saved passwords and SSH keys are encrypted with AES-256-GCM. The key comes from `MESHGATE_SECRET_KEY`, or a random key in `data/secret.key`; back it up with the database. Passwords are decrypted only in memory while a session starts, and never reach the browser. Each Connect click issues a one-time token that expires after 60 seconds.
+- **Logs.** Sessions (who, which computer, from where, how long) appear on the Remote desktop page. Configuration changes go in the audit log.
+
+**Setup**
+
+1. On the Meshgate server, download the browser client. It is the only third-party code, and every file is checked against a pinned SHA-256:
+   ```bash
+   node scripts/fetch-guacamole-client.js
+   ```
+2. On a Linux machine that is already in the network, start guacd on localhost and run the agent as the gateway. The gateway needs Node.js 22+.
+   ```bash
+   sudo docker run -d --name guacd --restart unless-stopped -p 127.0.0.1:4822:4822 guacamole/guacd:1.5.5
+   sudo meshgate-agent up --server https://vpn.example.com --rd-gateway
+   sudo meshgate-agent install-service --server https://vpn.example.com --rd-gateway
+   ```
+3. In the console, open **Remote desktop**, choose that machine as the gateway, and add computers.
+
+Enable the service on each computer:
+
+| OS | How |
+|---|---|
+| Windows (Pro/Enterprise) | Settings → System → Remote Desktop |
+| macOS | System Settings → General → Sharing → Screen Sharing (choose VNC in Meshgate) |
+| Linux | `xrdp` (RDP) or any VNC server, or `sshd` |
+
+If you use a reverse proxy, it must pass WebSocket upgrades for `/api/rd/tunnel` and `/api/agent/v1/rd/tunnel`. Caddy does this by default.
+
 ## Access policy
 
 ```json
@@ -102,8 +146,11 @@ Machines enrolled with a tagged key belong to the organization. Untagged machine
 ```
 server/app.js          HTTP API, auth, tenancy, agent long-poll endpoint
 server/lib/policy.js   ACL engine → per-machine network map (peers, AllowedIPs, endpoints, relaying, packet filter)
+server/remote.js       Remote desktop: computers, access, one-time tokens, gateway jobs, Guacamole handshake
+server/lib/ws.js       Minimal WebSocket server (browser and gateway tunnels)
+server/lib/guac.js     Guacamole protocol encoding / stream parsing
 server/lib/db.js       SQLite schema
-server/public/         Admin console (vanilla JS SPA)
+server/public/         Admin console (vanilla JS SPA); rd.html is the remote-desktop window
 agent/meshgate-agent.js  Linux agent: local keygen, register, long-poll, wg syncconf, routes, iptables
 ```
 

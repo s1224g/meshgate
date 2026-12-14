@@ -13,11 +13,13 @@
  *   meshgate-agent up --server https://vpn.example.com --auth-key mgk-...
  *   meshgate-agent up --server https://vpn.example.com          # prints a login link
  *   meshgate-agent up ... --advertise-routes 192.168.1.0/24      # site gateway
+ *   meshgate-agent up ... --rd-gateway                           # remote-desktop gateway (needs guacd)
  *   meshgate-agent status | down | logout | install-service
  */
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const net = require('node:net');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
@@ -44,6 +46,8 @@ const STATE = path.join(STATE_DIR, `${IFACE}.json`);
 const DRY = !!args['dry-run'];
 const FIREWALL = args.firewall !== 'false' && !args['no-firewall'];
 const SNAT = args.snat !== 'false' && !args['no-snat'];
+// Remote-desktop gateway: guacd address (default 127.0.0.1:4822).
+const RD = args['rd-gateway'] ? (args['rd-gateway'] === true ? '127.0.0.1:4822' : String(args['rd-gateway'])) : null;
 const log = (...m) => console.log(new Date().toISOString(), ...m);
 
 // ---------- state ----------
@@ -186,6 +190,56 @@ function teardown() {
   }
 }
 
+// ---------- remote-desktop gateway ----------
+// Waits for session requests from the control plane. For each one it opens a
+// WebSocket back to the control plane and a TCP connection to the local guacd,
+// and copies bytes both ways. Nothing listens on the network.
+async function rdLoop(state, server) {
+  if (typeof WebSocket !== 'function') { log('remote-desktop gateway needs Node.js 22 or newer (built-in WebSocket); not started'); return; }
+  const [host, port] = RD.includes(':') ? [RD.slice(0, RD.lastIndexOf(':')), +RD.slice(RD.lastIndexOf(':') + 1)] : [RD, 4822];
+  log(`remote-desktop gateway enabled, using guacd at ${host}:${port}`);
+  let role = null, backoff = 2000;
+  for (;;) {
+    try {
+      const r = await api(server, '/api/agent/v1/rd/poll', { token: state.nodeToken, body: {}, timeout: 40_000 });
+      backoff = 2000;
+      if (r.gateway !== role) {
+        role = r.gateway;
+        log(role ? 'this machine is the organization\'s remote-desktop gateway' : 'waiting: an admin has not chosen this machine as the remote-desktop gateway');
+      }
+      for (const job of r.jobs || []) rdTunnel(server, job, host, port);
+    } catch (e) {
+      if (e.status === 401) return;
+      log(`remote-desktop poll failed: ${e.message}; retrying in ${backoff / 1000}s`);
+      await new Promise((res) => setTimeout(res, backoff));
+      backoff = Math.min(backoff * 2, 60_000);
+    }
+  }
+}
+
+function rdTunnel(server, job, host, port) {
+  const url = `${server.replace(/^http/, 'ws')}/api/agent/v1/rd/tunnel?token=${encodeURIComponent(job.tunnelToken)}`;
+  const sock = new WebSocket(url);
+  sock.binaryType = 'arraybuffer';
+  const tcp = net.connect(port, host);
+  const early = [];
+  let closed = false;
+  const close = (why) => {
+    if (closed) return;
+    closed = true;
+    if (why) log(`remote-desktop session ${job.sessionId}: ${why}`);
+    tcp.destroy();
+    try { sock.close(); } catch { /* already closed */ }
+  };
+  tcp.on('data', (d) => (sock.readyState === 1 ? sock.send(d) : early.push(d)));
+  tcp.on('error', (e) => close(`guacd: ${e.message}`));
+  tcp.on('close', () => close());
+  sock.onopen = () => { for (const d of early.splice(0)) sock.send(d); };
+  sock.onmessage = (ev) => tcp.write(typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data));
+  sock.onerror = () => close('tunnel error');
+  sock.onclose = () => close();
+}
+
 // ---------- commands ----------
 async function register(server) {
   const kp = keypair();
@@ -213,6 +267,7 @@ async function up() {
   const server = String(args.server || state?.server || '').replace(/\/$/, '');
   if (!server) throw new Error('--server is required the first time');
   if (!state || state.server !== server) state = await register(server);
+  if (RD) rdLoop(state, server).catch((e) => log(`remote-desktop gateway stopped: ${e.message}`));
   let hash = null;
   let backoff = 2000;
   for (;;) {
@@ -297,6 +352,7 @@ Options:
   --no-snat                  don't masquerade mesh traffic into advertised subnets (site-to-site)
   --no-firewall              don't install the iptables access filter
   --mtu N                    interface MTU (default 1380)
+  --rd-gateway [HOST:PORT]   act as the remote-desktop gateway, using guacd (default 127.0.0.1:4822)
   --once                     sync once and exit
   --dry-run                  print what would be done instead of changing the system
   --state-dir DIR            where keys/state live (default /var/lib/meshgate)`);

@@ -108,6 +108,49 @@ CREATE TABLE IF NOT EXISTS audit (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS audit_tenant ON audit(tenant_id, id);
+
+-- ---- Remote desktop ----
+-- Per-organization settings: which machine runs the gateway (guacd + agent).
+CREATE TABLE IF NOT EXISTS rd_settings (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  gateway_node_id TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+  updated_at INTEGER NOT NULL
+);
+
+-- A computer people can open in the browser: a mesh machine (node_id), or an
+-- address on a LAN behind an approved site route (node_id NULL, address set).
+CREATE TABLE IF NOT EXISTS rd_targets (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  node_id TEXT REFERENCES nodes(id) ON DELETE CASCADE,
+  address TEXT,
+  name TEXT NOT NULL,
+  protocol TEXT NOT NULL CHECK (protocol IN ('rdp','vnc','ssh')),
+  port INTEGER NOT NULL,
+  username TEXT NOT NULL DEFAULT '',
+  domain TEXT NOT NULL DEFAULT '',
+  secret_enc TEXT,
+  options TEXT NOT NULL DEFAULT '{}',
+  allow TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rd_targets_tenant ON rd_targets(tenant_id);
+
+CREATE TABLE IF NOT EXISTS rd_sessions (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  target_id TEXT,
+  target_name TEXT NOT NULL,
+  user_id TEXT,
+  user_email TEXT NOT NULL,
+  gateway_node_id TEXT,
+  client_ip TEXT,
+  requested_at INTEGER NOT NULL,
+  connected_at INTEGER,
+  ended_at INTEGER,
+  end_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS rd_sessions_tenant ON rd_sessions(tenant_id, requested_at);
 `;
 
 function open(file) {

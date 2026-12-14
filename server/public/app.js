@@ -109,7 +109,7 @@ async function render() {
   if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)/.exec(hash))) {
     const page = m[2] || 'machines';
-    const pages = { machines: machinesPage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { machines: machinesPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/machines`);
     return shell(m[1], page, pages[page]);
   }
@@ -170,6 +170,7 @@ async function shell(tid, page, fn) {
       h('div', { class: 'orgpick' }, picker),
       tid && h('nav', { class: 'nav' },
         link('machines', 'Machines'),
+        link('remote', 'Remote desktop'),
         link('add', 'Add device'),
         link('sites', 'Sites & routes', t.stats.pendingRoutes),
         link('access', 'Access rules'),
@@ -504,6 +505,142 @@ async function keysPage(main, t, admin) {
       h('td', { class: 'sub' }, fmtDate(k.expiresAt)),
       h('td', {}, h('span', { class: `chip ${k.status === 'active' ? 'ok' : ''}` }, k.status)),
       h('td', {}, k.status === 'active' && h('button', { class: 'sm danger', onclick: action(async () => { await api('DELETE', `/api/t/${t.id}/keys/${k.id}`); toast('Revoked'); render(); }) }, 'Revoke')))))) : h('div', { class: 'empty' }, 'No keys yet.')));
+}
+
+// ---------- remote desktop ----------
+const RD_PORTS = { rdp: 3389, vnc: 5900, ssh: 22 };
+
+function openRemote(t, target) {
+  const url = `/rd.html#t=${encodeURIComponent(t.id)}&id=${encodeURIComponent(target.id)}`;
+  if (!window.open(url, `rd-${target.id}`)) location.href = url; // pop-up blocked → same tab
+}
+
+async function remotePage(main, t, admin) {
+  const [rd, nodes] = await Promise.all([api('GET', `/api/t/${t.id}/rd`), api('GET', `/api/t/${t.id}/nodes`)]);
+  const gw = rd.gateway;
+  main.append(header('Remote desktop', 'Open your computers in the browser over RDP, VNC or SSH. The computer you connect from needs nothing installed.',
+    h('button', { class: 'primary', onclick: () => rdTargetModal(t, null, nodes, admin) }, '+ Add computer')));
+
+  // Gateway status / setup
+  if (admin) {
+    const err = h('div');
+    const pick = h('select', {}, h('option', { value: '' }, '— none —'),
+      nodes.filter((n) => n.managed).map((n) => h('option', { value: n.id, selected: gw && gw.nodeId === n.id }, `${n.name} (${n.ip})${n.online ? '' : ' — offline'}`)));
+    const status = !gw ? h('span', { class: 'chip warn' }, 'not set up')
+      : gw.disabled ? h('span', { class: 'chip bad' }, `${gw.name} is disabled`)
+        : gw.online ? h('span', { class: 'chip ok' }, `${gw.name} online`) : h('span', { class: 'chip warn' }, `${gw.name} offline`);
+    main.append(h('div', { class: 'card' },
+      h('div', { class: 'row', style: 'justify-content:space-between' }, h('h2', { style: 'margin:0' }, 'Gateway'), status),
+      h('p', { class: 'muted small', style: 'margin-top:8px' },
+        'One Linux machine in this organization runs the remote-desktop service (guacd) and connects out to Meshgate. ',
+        'It only reaches the computers you enable below, on their remote-desktop port: Meshgate adds those access rules for you.'),
+      err,
+      h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:240px' }, pick),
+        h('button', { onclick: action(async () => { await api('PUT', `/api/t/${t.id}/rd/gateway`, { nodeId: pick.value || null }); toast('Gateway saved'); render(); }, err) }, 'Save')),
+      h('details', { style: 'margin-top:12px' }, h('summary', { class: 'small' }, 'How to set up a gateway machine'),
+        h('p', { class: 'small', style: 'margin-top:10px' }, '1. On a Linux machine already in this network (or add one first), start guacd on localhost:'),
+        codeBlock('sudo docker run -d --name guacd --restart unless-stopped -p 127.0.0.1:4822:4822 guacamole/guacd:1.5.5'),
+        h('p', { class: 'small' }, '2. Run the agent with the gateway option (Node.js 22+), and install it as a service:'),
+        codeBlock(`sudo meshgate-agent up --server ${location.origin} --rd-gateway\nsudo meshgate-agent install-service --server ${location.origin} --rd-gateway`),
+        h('p', { class: 'small' }, '3. Choose that machine above and click Save.'))));
+  } else if (!gw || !gw.online) {
+    main.append(h('div', { class: 'secret' }, gw ? `The remote desktop gateway (${gw.name}) is offline. Ask an admin to check it.` : 'Remote desktop is not set up yet. An admin needs to choose a gateway machine.'));
+  }
+
+  // Computers
+  const groups = rd.targets.length ? h('div', { class: 'rdgrid' }, rd.targets.map((x) => h('div', { class: 'rdcard' },
+    h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:nowrap' },
+      h('div', { class: 'name' }, x.online !== null && h('span', { class: `dot ${x.online ? 'on' : ''}`, title: x.online ? 'online' : 'offline' }), x.name),
+      h('span', { class: 'chip' }, x.protocol.toUpperCase())),
+    h('div', { class: 'sub mono' }, `${x.address}:${x.port}`),
+    h('div', { class: 'sub' }, [x.nodeName ? (x.nodeName === x.name ? 'mesh machine' : `on ${x.nodeName}`) : 'LAN computer', x.mine && 'yours', x.os].filter(Boolean).join(' · ')),
+    h('div', { class: 'row', style: 'margin-top:auto;padding-top:10px' },
+      h('button', { class: 'primary', style: 'flex:1;justify-content:center', disabled: !gw || !gw.online, onclick: () => openRemote(t, x) }, 'Connect'),
+      (admin || x.mine) && h('button', { onclick: () => rdTargetModal(t, x, nodes, admin) }, 'Edit')))))
+    : h('div', { class: 'tablewrap' }, h('div', { class: 'empty' },
+      h('p', {}, admin ? 'No computers yet. Add a machine from this network, or a computer on an office LAN behind a site gateway.' : 'No computers are shared with you yet. You can add your own machines.'),
+      h('button', { class: 'primary', onclick: () => rdTargetModal(t, null, nodes, admin) }, 'Add computer')));
+  main.append(groups);
+
+  if (admin) {
+    const sessions = await api('GET', `/api/t/${t.id}/rd/sessions`);
+    const dur = (a, b) => { const s = Math.round(((b || Date.now()) - a) / 1000); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`; };
+    main.append(h('h2', { style: 'margin:26px 0 10px' }, 'Recent sessions'), h('div', { class: 'tablewrap' }, sessions.length ? h('table', {},
+      h('thead', {}, h('tr', {}, ['Computer', 'User', 'From', 'Started', 'Duration', 'Status'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, sessions.map((s) => h('tr', {},
+        h('td', {}, s.target), h('td', {}, s.user), h('td', { class: 'mono sub' }, s.clientIp || ''),
+        h('td', { class: 'sub' }, fmtDate(s.connectedAt)), h('td', {}, dur(s.connectedAt, s.endedAt)),
+        h('td', {}, s.endedAt ? h('span', { class: 'chip' }, s.endReason || 'ended') : h('span', { class: 'chip ok' }, 'live'))))))
+      : h('div', { class: 'empty' }, 'No sessions yet.')));
+  }
+}
+
+function rdTargetModal(t, x, nodes, admin) {
+  const err = h('div');
+  const o = x?.options || {};
+  const mineOnly = (n) => admin || (n.userId === state.me.user.id && !n.tags.length);
+  const source = h('select', { disabled: !!x },
+    h('option', { value: 'node', selected: !x || !!x.nodeId }, 'A machine in this network'),
+    admin && h('option', { value: 'lan', selected: x && !x.nodeId }, 'A computer on a LAN behind a site gateway'));
+  const node = h('select', { disabled: !!x }, nodes.filter(mineOnly).map((n) => h('option', { value: n.id, selected: x?.nodeId === n.id }, `${n.name} (${n.ip})`)));
+  const address = h('input', { type: 'text', value: x && !x.nodeId ? x.address : '', placeholder: '192.168.10.25', disabled: !!x });
+  const name = h('input', { type: 'text', value: x?.name || '', placeholder: 'defaults to the machine name' });
+  const protocol = h('select', {}, ['rdp', 'vnc', 'ssh'].map((p) => h('option', { value: p, selected: (x?.protocol || 'rdp') === p }, { rdp: 'RDP (Windows, xrdp)', vnc: 'VNC (macOS Screen Sharing, Linux)', ssh: 'SSH (terminal)' }[p])));
+  const port = h('input', { type: 'number', value: x?.port || '', placeholder: String(RD_PORTS[x?.protocol || 'rdp']) });
+  const username = h('input', { type: 'text', value: x?.username || '', autocomplete: 'off' });
+  const domain = h('input', { type: 'text', value: x?.domain || '' });
+  const secret = h('textarea', { rows: 1, autocomplete: 'off', placeholder: x?.hasSecret ? 'saved — leave blank to keep' : 'optional — otherwise the computer asks when you connect' });
+  const clear = h('input', { type: 'checkbox' });
+  const security = h('select', {}, ['any', 'nla', 'tls', 'rdp', 'vmconnect'].map((v) => h('option', { value: v, selected: (o.security || 'any') === v }, v)));
+  const ignoreCert = h('input', { type: 'checkbox', checked: o.ignoreCert !== false });
+  const audio = h('input', { type: 'checkbox', checked: o.enableAudio !== false });
+  const readOnly = h('input', { type: 'checkbox', checked: !!o.readOnly });
+  const allow = h('input', { type: 'text', value: (x?.allow || []).join(', '), placeholder: 'group:support, sam@acme.com, autogroup:member' });
+  const rdpOnly = [h('div', { class: 'field' }, h('label', {}, 'Domain'), domain), h('div', { class: 'field' }, h('label', {}, 'RDP security'), security), h('label', { class: 'check' }, ignoreCert, h('span', {}, 'Accept self-signed certificates'))];
+  const nodeField = h('div', { class: 'field' }, h('label', {}, 'Machine'), node, !admin && h('div', { class: 'hint' }, 'You can enable remote desktop on your own machines. Admins can also share organization machines.'));
+  const lanField = h('div', { class: 'field' }, h('label', {}, 'LAN address'), address, h('div', { class: 'hint' }, 'Must be inside a site route you have approved. The gateway reaches it through that site.'));
+  const sync = () => {
+    nodeField.style.display = source.value === 'node' ? '' : 'none';
+    lanField.style.display = source.value === 'lan' ? '' : 'none';
+    rdpOnly.forEach((el) => { el.style.display = protocol.value === 'rdp' ? '' : 'none'; });
+    port.placeholder = String(RD_PORTS[protocol.value]);
+  };
+  source.addEventListener('change', sync); protocol.addEventListener('change', sync);
+  const save = action(async () => {
+    const body = {
+      name: name.value.trim() || undefined, protocol: protocol.value, port: port.value ? +port.value : undefined,
+      username: username.value, domain: domain.value, secret: secret.value || undefined, clearSecret: clear.checked,
+      options: { security: security.value, ignoreCert: ignoreCert.checked, enableAudio: audio.checked, readOnly: readOnly.checked },
+    };
+    if (admin) body.allow = allow.value.split(',').map((s) => s.trim()).filter(Boolean);
+    if (x) await api('PATCH', `/api/t/${t.id}/rd/targets/${x.id}`, body);
+    else {
+      if (source.value === 'node') body.nodeId = node.value; else body.address = address.value.trim();
+      await api('POST', `/api/t/${t.id}/rd/targets`, body);
+    }
+    toast('Saved'); closeModal(); render();
+  }, err);
+  openModal(x ? `Edit ${x.name}` : 'Add computer', err,
+    h('div', { class: 'field' }, h('label', {}, 'Computer'), source), nodeField, lanField,
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Protocol'), protocol), h('div', { class: 'field' }, h('label', {}, 'Port'), port)),
+    h('div', { class: 'field' }, h('label', {}, 'Display name'), name),
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Username'), username), rdpOnly[0]),
+    h('div', { class: 'field' }, h('label', {}, 'Password or SSH private key'), secret,
+      h('div', { class: 'hint' }, 'Stored encrypted on the server and never sent to browsers.'),
+      x?.hasSecret && h('label', { class: 'check', style: 'margin-top:6px' }, clear, h('span', {}, 'Remove the saved password'))),
+    h('details', {}, h('summary', { class: 'small' }, 'More options'), h('div', { style: 'margin-top:12px' },
+      rdpOnly[1], rdpOnly[2],
+      h('label', { class: 'check' }, audio, h('span', {}, 'Play the computer’s sound')),
+      h('label', { class: 'check' }, readOnly, h('span', {}, 'View only (no keyboard or mouse)')))),
+    admin && h('div', { class: 'field section' }, h('label', {}, 'Who else can connect'), allow,
+      h('div', { class: 'hint' }, 'Emails, groups from the access policy (group:name), or autogroup:member for everyone. Admins, and the person who owns the machine, can always connect.')),
+    h('div', { class: 'row', style: 'margin-top:12px' },
+      h('button', { class: 'primary', onclick: save }, 'Save'),
+      x && h('button', { class: 'danger', onclick: action(async () => {
+        if (!confirm(`Stop offering ${x.name} for remote desktop?`)) return;
+        await api('DELETE', `/api/t/${t.id}/rd/targets/${x.id}`); toast('Removed'); closeModal(); render();
+      }, err) }, 'Remove')));
+  sync();
 }
 
 // ---------- users ----------
