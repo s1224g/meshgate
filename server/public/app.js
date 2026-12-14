@@ -185,6 +185,9 @@ async function shell(tid, page, fn) {
   $app.replaceChildren(h('div', { class: 'shell' },
     h('aside', { class: 'side' },
       h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Command Center'),
+      // Customers: its own tab above the organization picker, wherever you are.
+      state.me.provider?.staff && h('nav', { class: 'nav top' }, h('a', { href: `#/t/${state.me.provider.id}/customers`, class: `grp ${page === 'customers' ? 'on' : ''}` }, 'Customers')),
+      h('div', { class: 'orglabel' }, state.me.provider?.staff ? 'Organization' : ''),
       h('div', { class: 'orgpick' }, picker, t?.managedBy && h('div', { class: 'managed' }, `Customer of ${t.managedBy}`)),
       tid && navMenu(t, tid, page, admin),
       h('div', { class: 'foot' }, h('b', {}, state.me.user.email), state.me.user.superadmin ? 'Platform admin' : t ? t.role : '',
@@ -199,9 +202,7 @@ async function shell(tid, page, fn) {
 // Side menu: groups, with the active group's pages listed under it.
 const FEATURE_NAMES = { vpn: 'VPN', remote: 'Remote', backup: 'Backup' };
 function navMenu(t, tid, page, admin) {
-  const staff = t.isProvider && state.me.provider?.staff;
   const groups = [
-    staff && { label: 'Customers', pages: [['customers', 'Customers']] },
     { label: 'Devices', pages: [['machines', 'All devices'], ['monitoring', 'Health', t.stats.openAlerts], ['protect', 'Antivirus'], admin && ['network', 'Network scan'], ['add', 'Add device']] },
     { label: 'VPN', feature: 'vpn', pages: [['vpn', 'Overview'], ['sites', 'Sites & routes', t.stats.pendingRoutes], ['access', 'Access rules'], ['keys', 'Auth keys']] },
     { label: 'Remote', feature: 'remote', pages: [['remote', 'Remote']] },
