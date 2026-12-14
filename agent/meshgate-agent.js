@@ -494,6 +494,12 @@ function installService() {
       "$p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest",
       '$s = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable',
       `Register-ScheduledTask -TaskName ${psQuote(TASK())} -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null`,
+      // Some Windows builds ignore the battery switches above: set them on the saved task too,
+      // otherwise a laptop on battery leaves the task "Queued" and never starts it.
+      `$task = Get-ScheduledTask -TaskName ${psQuote(TASK())}`,
+      '$task.Settings.DisallowStartIfOnBatteries = $false',
+      '$task.Settings.StopIfGoingOnBatteries = $false',
+      'Set-ScheduledTask -InputObject $task | Out-Null',
       `Start-ScheduledTask -TaskName ${psQuote(TASK())}`,
       `Write-Output ${psQuote(`installed and started the "${TASK()}" startup task; log: ${P.join(STATE_DIR, `${IFACE}.log`)}`)}`,
     ].join('\n'));
