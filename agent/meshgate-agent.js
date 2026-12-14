@@ -64,6 +64,8 @@ if (args['log-file'] && !DRY) {
   console.log = write; console.error = write;
   process.on('exit', (code) => write(new Date().toISOString(), `agent exited with code ${code}`));
 }
+// --platform win32 (tests) reports a Windows OS, so the server treats it as one.
+const OS_NAME = WIN && process.platform !== 'win32' ? 'Windows_NT (simulated)' : `${os.type()} ${os.release()}`;
 const log = (...m) => console.log(new Date().toISOString(), ...m);
 
 // ---------- state ----------
@@ -1868,10 +1870,299 @@ $tray.Visible = $false
 $tray.Dispose()
 `;
 
+// ---------- device security (Windows anti-theft) ----------
+// Location reports, lock (sign-in block), wipe, and an on-screen message with an
+// alarm. Lock is a desired state from the control plane, re-applied after
+// restarts. A locked machine can also be unlocked offline: put a file named
+// meshgate-unlock.txt holding the unlock code on a USB drive and plug it in.
+const SECURITY = !args['no-security'] && WIN;
+const LOCK_FILE = () => P.join(STATE_DIR, `${IFACE}.lock.json`);
+const UNLOCK_FILE = 'meshgate-unlock.txt';
+
+function lockLocal() { try { return JSON.parse(fs.readFileSync(LOCK_FILE(), 'utf8')); } catch { return {}; } }
+function saveLockLocal(s) { ensureStateDir(); fs.writeFileSync(LOCK_FILE(), JSON.stringify(s), { mode: 0o600 }); }
+
+// Adds or removes "deny sign-in" (console and Remote Desktop) for every account
+// that has a profile on this machine: local, Microsoft, domain and Entra ID
+// accounts. System accounts are untouched, so the agent keeps running.
+const LSA_CS = String.raw`using System;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+public static class MeshgateLsa {
+  [StructLayout(LayoutKind.Sequential)] struct LSA_UNICODE_STRING { public ushort Length; public ushort MaximumLength; public IntPtr Buffer; }
+  [StructLayout(LayoutKind.Sequential)] struct LSA_OBJECT_ATTRIBUTES { public int Length; public IntPtr RootDirectory; public IntPtr ObjectName; public uint Attributes; public IntPtr SecurityDescriptor; public IntPtr SecurityQualityOfService; }
+  [DllImport("advapi32.dll")] static extern uint LsaOpenPolicy(IntPtr system, ref LSA_OBJECT_ATTRIBUTES attrs, uint access, out IntPtr handle);
+  [DllImport("advapi32.dll")] static extern uint LsaAddAccountRights(IntPtr h, byte[] sid, LSA_UNICODE_STRING[] rights, uint count);
+  [DllImport("advapi32.dll")] static extern uint LsaRemoveAccountRights(IntPtr h, byte[] sid, bool all, LSA_UNICODE_STRING[] rights, uint count);
+  [DllImport("advapi32.dll")] static extern uint LsaClose(IntPtr h);
+  [DllImport("advapi32.dll")] static extern int LsaNtStatusToWinError(uint status);
+  public static void Deny(string sid, bool add) {
+    var attrs = new LSA_OBJECT_ATTRIBUTES(); attrs.Length = Marshal.SizeOf(typeof(LSA_OBJECT_ATTRIBUTES));
+    IntPtr h; uint st = LsaOpenPolicy(IntPtr.Zero, ref attrs, 0x000F0FFF, out h);
+    if (st != 0) throw new Exception("LsaOpenPolicy failed (" + LsaNtStatusToWinError(st) + ")");
+    string[] names = { "SeDenyInteractiveLogonRight", "SeDenyRemoteInteractiveLogonRight" };
+    var rights = new LSA_UNICODE_STRING[names.Length];
+    try {
+      for (int i = 0; i < names.Length; i++) { rights[i].Buffer = Marshal.StringToHGlobalUni(names[i]); rights[i].Length = (ushort)(names[i].Length * 2); rights[i].MaximumLength = (ushort)(names[i].Length * 2 + 2); }
+      var s = new SecurityIdentifier(sid); var b = new byte[s.BinaryLength]; s.GetBinaryForm(b, 0);
+      st = add ? LsaAddAccountRights(h, b, rights, (uint)rights.Length) : LsaRemoveAccountRights(h, b, false, rights, (uint)rights.Length);
+      if (st != 0 && !(st == 0xC0000034 && !add)) throw new Exception((add ? "LsaAddAccountRights" : "LsaRemoveAccountRights") + " failed (" + LsaNtStatusToWinError(st) + ") for " + sid);
+    } finally {
+      foreach (var r in rights) if (r.Buffer != IntPtr.Zero) Marshal.FreeHGlobal(r.Buffer);
+      LsaClose(h);
+    }
+  }
+}`;
+
+function lockScript(lock) {
+  return `$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+${LSA_CS}
+'@
+$dir = Join-Path $env:ProgramData 'Meshgate\\lock'
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$reg = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System'
+$saved = Join-Path $dir 'before.json'
+if (-not (Test-Path $saved)) {
+  $p = Get-ItemProperty -Path $reg
+  ConvertTo-Json -InputObject ([ordered]@{ caption = [string]$p.legalnoticecaption; text = [string]$p.legalnoticetext; sids = @() }) | Set-Content -Path $saved -Encoding UTF8
+}
+$state = Get-Content -Path $saved -Raw | ConvertFrom-Json
+$sids = @(Get-ChildItem 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList' | ForEach-Object { $_.PSChildName } | Where-Object { $_ -match '^S-1-(5-21|12-1)-' })
+if (-not $sids.Count) { throw 'no user accounts found to block' }
+$all = @(@($state.sids) + $sids | Where-Object { $_ } | Select-Object -Unique)
+ConvertTo-Json -InputObject ([ordered]@{ caption = $state.caption; text = $state.text; sids = $all }) | Set-Content -Path $saved -Encoding UTF8
+foreach ($sid in $sids) { [MeshgateLsa]::Deny($sid, $true) }
+Set-ItemProperty -Path $reg -Name legalnoticecaption -Value ${psQuote(lock.caption || 'This computer is locked')}
+Set-ItemProperty -Path $reg -Name legalnoticetext -Value ${psQuote(lock.text || '')}
+$ErrorActionPreference = 'Continue'
+$ids = @(quser.exe 2>$null | Select-Object -Skip 1 | ForEach-Object { if ($_ -match '\\s(\\d+)\\s+(Active|Disc)') { $Matches[1] } })
+foreach ($id in $ids) { logoff.exe $id 2>$null }
+'locked'`;
+}
+
+const UNLOCK_SCRIPT = `$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+${LSA_CS}
+'@
+$dir = Join-Path $env:ProgramData 'Meshgate\\lock'
+$saved = Join-Path $dir 'before.json'
+$reg = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System'
+if (Test-Path $saved) {
+  $state = Get-Content -Path $saved -Raw | ConvertFrom-Json
+  foreach ($sid in @($state.sids)) { if ($sid) { [MeshgateLsa]::Deny([string]$sid, $false) } }
+  Set-ItemProperty -Path $reg -Name legalnoticecaption -Value ([string]$state.caption)
+  Set-ItemProperty -Path $reg -Name legalnoticetext -Value ([string]$state.text)
+  Remove-Item -Path $saved -Force
+}
+'unlocked'`;
+
+// "Reset this PC" with everything removed, through Windows' built-in MDM remote wipe (needs SYSTEM).
+const WIPE_SCRIPT = `$ErrorActionPreference = 'Stop'
+$ns = 'root\\cimv2\\mdm\\dmmap'
+$inst = Get-CimInstance -Namespace $ns -ClassName 'MDM_RemoteWipe' -Filter "ParentID='./Vendor/MSFT' and InstanceID='RemoteWipe'"
+if (-not $inst) { throw 'Windows remote wipe is not available on this computer' }
+$params = New-Object Microsoft.Management.Infrastructure.CimMethodParametersCollection
+$params.Add([Microsoft.Management.Infrastructure.CimMethodParameter]::Create('param', '', 'String', 'In'))
+$session = New-CimSession
+$session.InvokeMethod($ns, $inst, 'doWipeMethod', $params) | Out-Null
+'started'`;
+
+// Windows location services (when turned on for the device). Prints JSON.
+const LOCATION_SCRIPT = `$ErrorActionPreference = 'Stop'
+try {
+  Add-Type -AssemblyName System.Device
+  $w = New-Object System.Device.Location.GeoCoordinateWatcher([System.Device.Location.GeoPositionAccuracy]::High)
+  $null = $w.TryStart($false, [TimeSpan]::FromSeconds(10))
+  $end = (Get-Date).AddSeconds(25)
+  while (($w.Status -ne 'Ready' -or $w.Position.Location.IsUnknown) -and (Get-Date) -lt $end -and $w.Permission -ne 'Denied') { Start-Sleep -Milliseconds 500 }
+  $l = $w.Position.Location
+  $out = [ordered]@{ status = "$($w.Status), permission $($w.Permission)" }
+  if (-not $l.IsUnknown) { $out.lat = $l.Latitude; $out.lon = $l.Longitude; $out.accuracy = $l.HorizontalAccuracy }
+  $w.Stop()
+} catch { $out = [ordered]@{ status = 'error: ' + $_.Exception.Message } }
+ConvertTo-Json -InputObject $out -Compress`;
+
+// Runs in the signed-in user's session: full-screen message, optional alarm at full volume.
+const MESSAGE_PS1 = String.raw`param([string]$Title64, [string]$Text64, [int]$Alarm)
+$title = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Title64))
+$text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Text64))
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$player = $null
+if ($Alarm) {
+  Add-Type -Namespace MeshgateMsg -Name Keys -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);'
+  for ($i = 0; $i -lt 50; $i++) { [MeshgateMsg.Keys]::keybd_event(0xAF, 0, 0, [UIntPtr]::Zero); [MeshgateMsg.Keys]::keybd_event(0xAF, 0, 2, [UIntPtr]::Zero) }
+  $rate = 16000; $n = $rate
+  $ms = New-Object IO.MemoryStream; $bw = New-Object IO.BinaryWriter($ms)
+  $bw.Write([Text.Encoding]::ASCII.GetBytes('RIFF')); $bw.Write([int](36 + $n * 2)); $bw.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt '))
+  $bw.Write([int]16); $bw.Write([int16]1); $bw.Write([int16]1); $bw.Write([int]$rate); $bw.Write([int]($rate * 2)); $bw.Write([int16]2); $bw.Write([int16]16)
+  $bw.Write([Text.Encoding]::ASCII.GetBytes('data')); $bw.Write([int]($n * 2))
+  for ($i = 0; $i -lt $n; $i++) { $f = 880; if ($i -ge $n / 2) { $f = 1320 }; $bw.Write([int16](24000 * [Math]::Sin(2 * [Math]::PI * $f * $i / $rate))) }
+  $ms.Position = 0
+  $player = New-Object System.Media.SoundPlayer($ms)
+  $player.PlayLooping()
+}
+$form = New-Object System.Windows.Forms.Form
+$form.Text = $title; $form.TopMost = $true; $form.WindowState = 'Maximized'; $form.FormBorderStyle = 'None'
+$form.BackColor = [System.Drawing.Color]::FromArgb(153, 27, 27); $form.ForeColor = [System.Drawing.Color]::White
+$head = New-Object System.Windows.Forms.Label
+$head.Text = $title; $head.Font = New-Object System.Drawing.Font('Segoe UI', 32, [System.Drawing.FontStyle]::Bold); $head.Dock = 'Top'; $head.Height = 140; $head.TextAlign = 'BottomCenter'
+$body = New-Object System.Windows.Forms.Label
+$body.Text = $text; $body.Font = New-Object System.Drawing.Font('Segoe UI', 20); $body.Dock = 'Fill'; $body.TextAlign = 'MiddleCenter'; $body.Padding = New-Object System.Windows.Forms.Padding(80, 20, 80, 20)
+$ok = New-Object System.Windows.Forms.Button
+$ok.Text = 'OK'; $ok.Font = New-Object System.Drawing.Font('Segoe UI', 16); $ok.Dock = 'Bottom'; $ok.Height = 70; $ok.BackColor = [System.Drawing.Color]::White; $ok.ForeColor = [System.Drawing.Color]::Black
+$ok.Add_Click({ $form.Close() })
+$form.Controls.Add($body); $form.Controls.Add($head); $form.Controls.Add($ok)
+$stop = New-Object System.Windows.Forms.Timer; $stop.Interval = 120000; $stop.Add_Tick({ if ($player) { $player.Stop() }; $stop.Stop() }); $stop.Start()
+[void]$form.ShowDialog()
+if ($player) { $player.Stop() }`;
+
+// The screen-sharing launcher, generalised to any command line.
+const SESSION_LAUNCH_PS1 = SCREEN_LAUNCH_PS1.replace(/^param\([^\n]*\)\n\$ErrorActionPreference = 'Stop'\n\$ps = [^\n]*\n\$commandLine = [^\n]*\n/, "param([string]$CommandLine)\n$ErrorActionPreference = 'Stop'\n$commandLine = $CommandLine\n");
+
+function showMessage(cmd) {
+  const b64 = (s) => Buffer.from(String(s || ''), 'utf8').toString('base64');
+  const dir = DRY ? STATE_DIR : P.dirname(P.resolve(process.argv[1]));
+  const psExe = P.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const file = P.join(dir, 'meshgate-message.ps1');
+  if (DRY) { console.log(`  $ show message in the signed-in session (alarm: ${!!cmd.alarm}): ${cmd.title} / ${cmd.text}`); return 'shown'; }
+  writeIfChanged(file, MESSAGE_PS1);
+  const launcher = writeIfChanged(P.join(dir, 'meshgate-session-launch.ps1'), SESSION_LAUNCH_PS1);
+  const line = `"${psExe}" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${file}" -Title64 ${b64(cmd.title)} -Text64 ${b64(cmd.text)} -Alarm ${cmd.alarm ? 1 : 0}`;
+  const out = String(sh(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher, '-CommandLine', line]) || '').trim();
+  if (!/PID:\d+/.test(out)) throw new Error((/ERR:(.*)/.exec(out) || [null, out || 'no output'])[1]);
+  return 'shown on screen';
+}
+
+async function readLocation() {
+  if (args['location-cmd']) { // tests: a stand-in that prints the same JSON
+    return JSON.parse(execFileSync(process.execPath, [String(args['location-cmd'])], { encoding: 'utf8' }) || '{}');
+  }
+  if (DRY) { powershell(LOCATION_SCRIPT); return { status: 'dry run' }; }
+  try { return JSON.parse(String(powershell(LOCATION_SCRIPT) || '{}').trim() || '{}'); } catch (e) { return { status: `error: ${e.message.slice(0, 100)}` }; }
+}
+
+// Looks for meshgate-unlock.txt on any drive (USB sticks) while locked.
+function findUnlockCode(local) {
+  const dirs = args['unlock-dir'] ? [String(args['unlock-dir'])] : 'DEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((l) => `${l}:\\`);
+  for (const d of dirs) {
+    const text = readFile(P.join(d, UNLOCK_FILE));
+    if (text == null) continue;
+    const code = text.split(/\r?\n/)[0].trim().toUpperCase();
+    const hash = crypto.createHash('sha256').update(`${local.id}:${code}`).digest('hex');
+    if (hash === local.unlockHash) return true;
+    log('found an unlock file, but its code does not match');
+  }
+  return false;
+}
+
+function createSecurity(state, server) {
+  const call = (p, body) => api(server, `/api/agent/v1/security/${p}`, { token: state.nodeToken, body });
+  let config = null, hash = null, lastLocate = 0, busy = Promise.resolve();
+  const serial = (fn) => (busy = busy.then(fn, fn)); // one Windows change at a time
+
+  const reportLock = (lockId, st, error) => call('lock', { lockId, state: st, error }).catch((e) => log(`could not report lock state: ${e.message}`));
+
+  async function applyConfig() {
+    const local = lockLocal();
+    const want = config?.lock;
+    if (want && local.id !== want.id && !(local.usbUnlocked || []).includes(want.id)) {
+      log('locking this computer (sign-in blocked) as requested by an administrator');
+      try {
+        powershell(lockScript(want));
+        saveLockLocal({ id: want.id, unlockHash: want.unlockHash, at: Date.now(), usbUnlocked: local.usbUnlocked || [] });
+        await reportLock(want.id, 'locked');
+      } catch (e) { log(`lock failed: ${e.message}`); await reportLock(want.id, 'failed', e.message); }
+    } else if (!want && local.id && config) {
+      await unlock('unlocked');
+    }
+  }
+
+  async function unlock(how) {
+    const local = lockLocal();
+    if (!local.id) return;
+    log(how === 'unlocked-usb' ? 'unlock code accepted: unlocking this computer' : 'unlocking this computer as requested by an administrator');
+    try { powershell(UNLOCK_SCRIPT); } catch (e) { log(`unlock failed: ${e.message}`); return; }
+    const usb = how === 'unlocked-usb' ? [...(local.usbUnlocked || []), local.id].slice(-10) : local.usbUnlocked || [];
+    // Remember to tell the control plane (the machine may be offline right now).
+    saveLockLocal({ usbUnlocked: usb, pendingReport: { lockId: local.id, state: how } });
+    try {
+      await call('lock', { lockId: local.id, state: how });
+      saveLockLocal({ usbUnlocked: usb });
+    } catch (e) { log(`could not report the unlock yet: ${e.message}`); }
+  }
+
+  async function locate(force) {
+    const every = (config?.locate?.everyMinutes || 240) * 60_000;
+    if (!force && Date.now() - lastLocate < every) return;
+    lastLocate = Date.now();
+    const l = await readLocation();
+    await call('location', l).catch((e) => log(`could not send location: ${e.message}`));
+  }
+
+  async function run(cmd) {
+    const ack = (status, result) => call('ack', { id: cmd.id, status, result }).catch(() => {});
+    try {
+      if (cmd.kind === 'locate') { await locate(true); return ack('done', 'location sent'); }
+      if (cmd.kind === 'message') return ack('done', showMessage(cmd));
+      if (cmd.kind === 'wipe') {
+        log('WIPE requested by an administrator: resetting Windows and removing everything');
+        await ack('started');
+        powershell(WIPE_SCRIPT);
+        return ack('done', 'Windows reset started');
+      }
+      return ack('failed', `unknown command ${cmd.kind}`);
+    } catch (e) { log(`${cmd.kind} failed: ${e.message}`); return ack('failed', e.message); }
+  }
+
+  async function sync(wait) {
+    // An offline USB unlock that the server hasn't heard about yet.
+    const pending = lockLocal().pendingReport;
+    if (pending?.lockId) { await call('lock', pending); const l = lockLocal(); delete l.pendingReport; saveLockLocal(l); }
+    const r = await call('poll', { hash, wait });
+    if (r.config) { config = r.config; hash = r.hash; await serial(applyConfig); }
+    for (const c of r.commands || []) await serial(() => run(c));
+    await serial(() => locate(false));
+  }
+
+  function checkUsb() {
+    const local = lockLocal();
+    if (local.id && local.unlockHash && findUnlockCode(local)) return serial(() => unlock('unlocked-usb'));
+    return null;
+  }
+
+  return { sync, checkUsb };
+}
+
+async function securityOnce(state, server) {
+  const sec = createSecurity(state, server);
+  await sec.checkUsb();
+  await sec.sync(false);
+}
+
+async function securityLoop(state, server) {
+  log('device security available');
+  const sec = createSecurity(state, server);
+  setInterval(() => { sec.checkUsb(); }, 15_000);
+  await sec.checkUsb();
+  let backoff = 2000, first = true;
+  for (;;) {
+    try {
+      await sec.sync(!first);
+      first = false;
+      backoff = 2000;
+    } catch (e) {
+      if (e.status === 401) return;
+      await new Promise((res) => setTimeout(res, backoff));
+      backoff = Math.min(backoff * 2, 60_000);
+    }
+  }
+}
+
 // ---------- commands ----------
 async function register(server) {
   const kp = keypair();
-  const info = { hostname: args.hostname || os.hostname(), os: `${os.type()} ${os.release()}`, publicKey: kp.publicKey, listenPort: listenPort(), advertiseRoutes: routesArg(), version: VERSION };
+  const info = { hostname: args.hostname || os.hostname(), os: OS_NAME, publicKey: kp.publicKey, listenPort: listenPort(), advertiseRoutes: routesArg(), version: VERSION };
   let r;
   if (args['auth-key']) {
     r = await api(server, '/api/agent/v1/register', { body: { ...info, authKey: args['auth-key'] } });
@@ -1964,6 +2255,10 @@ async function up() {
   if (NETSCAN) netLoop(state, server).catch((e) => log(`network discovery stopped: ${e.message}`));
   if (SUPPORT_DIR && !args.once) supportLoop(state, server).catch((e) => log(`support requests stopped: ${e.message}`));
   refreshTray(server).catch((e) => log(`tray refresh failed: ${e.message}`));
+  if (SECURITY) {
+    if (args.once) await securityOnce(state, server).catch((e) => log(`device security: ${e.message}`));
+    else securityLoop(state, server).catch((e) => log(`device security stopped: ${e.message}`));
+  }
   let hash = null;
   let backoff = 2000;
   let self = null;
@@ -1972,7 +2267,7 @@ async function up() {
     try {
       const r = await api(server, '/api/agent/v1/poll', {
         token: state.nodeToken,
-        body: { hash, wait: !!hash, endpoints: localEndpoints(listenPort()), listenPort: listenPort(), advertiseRoutes: routesArg(), version: VERSION, os: `${os.type()} ${os.release()}`, metrics: args['no-metrics'] ? undefined : collectMetrics() },
+        body: { hash, wait: !!hash, endpoints: localEndpoints(listenPort()), listenPort: listenPort(), advertiseRoutes: routesArg(), version: VERSION, os: OS_NAME, metrics: args['no-metrics'] ? undefined : collectMetrics() },
       });
       backoff = 2000;
       if (r.agent) maybeUpdate(server, r.agent);
@@ -2140,6 +2435,7 @@ Options:
   --no-backup                Windows: don't run file backups on this machine
   --no-protect               Windows: don't report Microsoft Defender status (Protect)
   --no-network-scan          never act as a site's network scanner
+  --no-security              Windows: no location reports, remote lock, wipe or messages on this machine
   --once                     sync once and exit
   --dry-run                  print what would be done instead of changing the system
   --state-dir DIR            where keys/state live (default /var/lib/meshgate, or %ProgramData%\\Meshgate on Windows)

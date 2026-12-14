@@ -122,7 +122,7 @@ async function render() {
   if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)/.exec(hash))) {
     const page = m[2] || 'machines';
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, monitoring: monitoringPage, protect: protectPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -265,6 +265,7 @@ function navMenu(t, tid, page, admin) {
       item({ p: 'machines', label: 'Devices', ic: 'devices' }),
       item({ p: 'monitoring', label: 'Alerts', ic: 'alerts', count: t.stats.openAlerts }),
       item({ p: 'protect', label: 'Antivirus', ic: 'antivirus' }),
+      t.deviceSecurity && item({ p: 'security', label: 'Device Security', ic: 'lock' }),
       admin && item({ p: 'network', label: 'Network Discovery', ic: 'network' }),
       group('vpn', 'VPN', 'vpn', [['vpn', 'Overview'], ['sites', 'Sites & routes', t.stats.pendingRoutes], ['access', 'Access rules']]),
       item({ p: 'remote', label: 'Remote Access', ic: 'remote' }),
@@ -1002,6 +1003,158 @@ function protectModal(t, m, threats) {
         h('td', { class: 'sub', title: fmtDate(x.detectedAt) }, ago(x.detectedAt)),
         h('td', {}, h('div', { class: 'mono' }, x.name), h('div', { class: 'sub mono', style: 'word-break:break-all' }, `${x.severity} · ${x.location || 'unknown location'}`)),
         h('td', {}, threatChip(x))))))) : h('p', { class: 'sub' }, 'None in this period.'));
+}
+
+// ---------- device security ----------
+// A small map from OpenStreetMap tiles: no map library, just positioned images.
+function tileMap(points, { height = 280, zoom: forceZoom } = {}) {
+  const box = h('div', { class: 'tmap', style: `height:${height}px` });
+  const pts = points.filter((p) => p.lat != null && p.lon != null);
+  if (!pts.length) { box.append(h('div', { class: 'empty-map' }, 'No location reported yet')); return box; }
+  const proj = (lat, lon, z) => {
+    const n = 256 * 2 ** z, r = (Math.max(Math.min(lat, 85), -85) * Math.PI) / 180;
+    return [((lon + 180) / 360) * n, ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n];
+  };
+  let z = forceZoom;
+  if (z == null) {
+    if (pts.length === 1) z = pts[0].source === 'device' ? (pts[0].accuracy > 2000 ? 12 : 16) : 11;
+    else {
+      for (z = 16; z > 2; z--) {
+        const xy = pts.map((p) => proj(p.lat, p.lon, z));
+        const w = Math.max(...xy.map((q) => q[0])) - Math.min(...xy.map((q) => q[0]));
+        const hgt = Math.max(...xy.map((q) => q[1])) - Math.min(...xy.map((q) => q[1]));
+        if (w < 520 && hgt < height - 60) break;
+      }
+    }
+  }
+  const xy = pts.map((p) => proj(p.lat, p.lon, z));
+  const cx = (Math.min(...xy.map((q) => q[0])) + Math.max(...xy.map((q) => q[0]))) / 2;
+  const cy = (Math.min(...xy.map((q) => q[1])) + Math.max(...xy.map((q) => q[1]))) / 2;
+  const at = (x, y) => `left:calc(50% + ${(x - cx).toFixed(1)}px);top:${(height / 2 + y - cy).toFixed(1)}px`;
+  const tx0 = Math.floor(cx / 256), ty0 = Math.floor(cy / 256), max = 2 ** z;
+  for (let dx = -4; dx <= 4; dx++) {
+    for (let dy = -2; dy <= 2; dy++) {
+      const tx = tx0 + dx, ty = ty0 + dy;
+      if (ty < 0 || ty >= max) continue;
+      box.append(h('img', { class: 'tile', alt: '', loading: 'lazy', referrerpolicy: 'strict-origin-when-cross-origin',
+        src: `https://tile.openstreetmap.org/${z}/${((tx % max) + max) % max}/${ty}.png`, style: at(tx * 256, ty * 256) }));
+    }
+  }
+  pts.forEach((p, i) => {
+    const [x, y] = xy[i];
+    if (p.accuracy && pts.length === 1) {
+      const r = p.accuracy / ((156543.03 * Math.cos((p.lat * Math.PI) / 180)) / 2 ** z);
+      if (r > 8 && r < 2000) box.append(h('div', { class: 'acc', style: `${at(x - r, y - r)};width:${2 * r}px;height:${2 * r}px` }));
+    }
+    box.append(h('div', { class: `pin ${p.ok ? 'ok' : ''}`, style: at(x, y), title: p.title || '', onclick: p.onclick }));
+    if (p.label) box.append(h('div', { class: 'pin-label', style: at(x, y) }, p.label));
+  });
+  box.append(h('div', { class: 'attr' }, '© ', h('a', { href: 'https://www.openstreetmap.org/copyright', target: '_blank', rel: 'noopener' }, 'OpenStreetMap'), ' contributors'));
+  return box;
+}
+
+const locText = (l) => {
+  if (!l) return 'No location yet';
+  if (l.lat == null) return l.ip ? `No location (IP ${l.ip})` : 'No location';
+  return l.source === 'device' ? `${l.lat.toFixed(5)}, ${l.lon.toFixed(5)}${l.accuracy ? ` (±${l.accuracy < 1000 ? `${Math.round(l.accuracy)} m` : `${(l.accuracy / 1000).toFixed(1)} km`})` : ''}`
+    : `Near ${l.place || `${l.lat.toFixed(2)}, ${l.lon.toFixed(2)}`}`;
+};
+const srcChip = (l) => l && l.lat != null && h('span', { class: `chip ${l.source === 'device' ? 'ok' : ''}`, title: l.source === 'device' ? 'Windows location services' : 'Approximate, from the public IP address' }, l.source === 'device' ? 'GPS / Wi-Fi' : 'IP address');
+function secChips(d) {
+  return [
+    d.lost && h('span', { class: 'chip bad' }, 'Lost'),
+    d.lock && (d.lock.state === 'failed' ? h('span', { class: 'chip bad', title: d.lock.error || '' }, 'Lock failed')
+      : d.lock.on && h('span', { class: `chip ${d.lock.state === 'locked' ? 'bad' : 'warn'}` }, d.lock.state === 'locked' ? 'Locked' : 'Lock pending')),
+    d.wipe && ['pending', 'sent', 'started'].includes(d.wipe.status) && h('span', { class: 'chip bad' }, d.wipe.status === 'pending' ? 'Wipe pending' : 'Wiping'),
+    d.wipe && d.wipe.status === 'done' && h('span', { class: 'chip bad' }, 'Wiped'),
+  ].filter(Boolean);
+}
+
+async function securityPage(main, t) {
+  const data = await api('GET', `/api/t/${t.id}/security`);
+  const ds = data.devices;
+  main.append(header('Device security', 'Find, lock or wipe Windows computers. Locations are reported every 4 hours (every 5 minutes for lost devices) and kept for 30 days. Only your provider\'s admins see this page.'));
+  main.append(h('div', { class: 'stats' },
+    [['Windows devices', ds.length], ['Located', ds.filter((d) => d.location).length], ['Lost', ds.filter((d) => d.lost).length, ds.some((d) => d.lost) ? 'bad' : ''],
+      ['Locked', ds.filter((d) => d.lock?.on).length, ds.some((d) => d.lock?.on) ? 'warn' : '']]
+      .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
+  main.append(tileMap(ds.filter((d) => d.location).map((d) => ({ ...d.location, label: d.name, ok: !d.lost, title: `${d.name}: ${locText(d.location)}`, onclick: () => deviceModal(t, d.id) })), { height: 320 }));
+  main.append(h('div', { class: 'tablewrap' }, ds.length ? h('table', {},
+    h('thead', {}, h('tr', {}, ['Device', 'Status', 'Last location', 'Located', 'Last seen'].map((x) => h('th', {}, x)))),
+    h('tbody', {}, ds.map((d) => h('tr', { class: 'click', onclick: () => deviceModal(t, d.id) },
+      h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${d.online ? 'on' : ''}` }), d.name)),
+      h('td', {}, secChips(d).length ? secChips(d) : h('span', { class: 'sub' }, '—')),
+      h('td', {}, locText(d.location), ' ', srcChip(d.location)),
+      h('td', { class: 'sub' }, d.location ? ago(d.location.at) : '—'),
+      h('td', { class: 'sub' }, d.online ? 'Online' : d.lastSeen ? ago(d.lastSeen) : 'never')))))
+    : h('div', { class: 'empty' }, 'No Windows computers run the Meshgate agent in this organization yet.')));
+  state.timer = setInterval(() => { if (!modal.open) render(); }, 60_000);
+}
+
+async function deviceModal(t, id) {
+  const base = `/api/t/${t.id}/security/${id}`;
+  const err = h('div');
+  const body = h('div');
+  const act = (fn) => action(async () => { const d = await fn(); draw(d); }, err);
+  function draw(d) {
+    const pending = d.commands.filter((c) => c.status === 'pending');
+    const lockBox = d.lock?.on
+      ? h('div', { class: 'secret' },
+        h('b', {}, d.lock.state === 'locked' ? 'Locked. ' : 'Lock sent; it applies when the computer next connects. '),
+        'Nobody can sign in, at the keyboard or by Remote Desktop. To unlock without the internet, save this code in a file named ', h('span', { class: 'mono' }, 'meshgate-unlock.txt'), ' on a USB drive and plug it in:',
+        h('div', { style: 'margin:8px 0' }, h('span', { class: 'codebox' }, d.lock.code)),
+        h('div', { class: 'sub' }, `Locked by ${d.lock.requestedBy} ${ago(d.lock.requestedAt)}. Message on the sign-in screen: “${d.lock.text}”`))
+      : d.lock?.state === 'failed' ? h('div', { class: 'err' }, `The lock failed on the computer: ${d.lock.error || 'unknown error'}`) : null;
+    const msgText = h('textarea', { rows: 2, placeholder: 'This laptop belongs to Acme Dental. Please call 804-555-0100.' });
+    const alarm = h('input', { type: 'checkbox' });
+    const lockMsg = h('input', { type: 'text', placeholder: `Default: This computer belongs to ${t.name} and has been locked…` });
+    const wipeName = h('input', { type: 'text', placeholder: d.name, autocomplete: 'off' });
+    const wipePw = h('input', { type: 'password', placeholder: 'Your password', autocomplete: 'current-password' });
+    const wiping = d.wipe && ['pending', 'sent', 'started', 'done'].includes(d.wipe.status);
+    body.replaceChildren(...[
+      h('div', { class: 'row', style: 'margin-bottom:10px' }, h('span', { class: `dot ${d.online ? 'on' : ''}` }), d.online ? 'Online' : `Last seen ${d.lastSeen ? ago(d.lastSeen) : 'never'}`, ...secChips(d)),
+      tileMap(d.location ? [{ ...d.location, ok: !d.lost }] : [], { height: 240 }),
+      h('p', {}, locText(d.location), ' ', srcChip(d.location), d.location ? h('span', { class: 'sub' }, ` · ${ago(d.location.at)}`) : '',
+        d.location?.lat != null ? h('span', {}, ' · ', h('a', { href: `https://www.openstreetmap.org/?mlat=${d.location.lat}&mlon=${d.location.lon}#map=16/${d.location.lat}/${d.location.lon}`, target: '_blank', rel: 'noopener' }, 'Open map')) : ''),
+      d.lastReport && d.lastReport.source !== 'device' && d.lastReport.deviceStatus && h('p', { class: 'sub' }, `Windows location services: ${d.lastReport.deviceStatus}. Turn on location in Windows Settings → Privacy & security → Location for exact positions.`),
+      h('div', { class: 'row', style: 'margin:6px 0 14px' },
+        h('button', { onclick: act(() => api('POST', `${base}/locate`)) }, 'Locate now'),
+        h('button', { onclick: act(() => api('POST', `${base}/lost`, { lost: !d.lost })) }, d.lost ? 'Mark as found' : 'Mark as lost'),
+        d.lock?.on ? h('button', { onclick: act(() => api('POST', `${base}/unlock`)) }, 'Unlock') : null),
+      pending.some((c) => c.kind === 'locate') && h('p', { class: 'sub' }, 'Location request sent; the computer answers when it is online.'),
+      lockBox,
+      !d.lock?.on && h('div', { class: 'field' }, h('h3', {}, 'Lock'),
+        h('div', { class: 'hint', style: 'margin-bottom:6px' }, 'Signs everyone out and blocks sign-in until you unlock it here or with a USB unlock code. Your message appears on the sign-in screen.'),
+        h('div', { class: 'row', style: 'flex-wrap:nowrap' }, lockMsg, h('button', { class: 'primary', onclick: act(() => api('POST', `${base}/lock`, { message: lockMsg.value })) }, 'Lock'))),
+      h('div', { class: 'field' }, h('h3', {}, 'Message on screen'), msgText,
+        h('div', { class: 'row', style: 'margin-top:6px' }, h('label', { class: 'check', style: 'margin:0' }, alarm, h('span', {}, 'Sound an alarm at full volume (2 minutes)')),
+          h('button', { onclick: act(async () => { const r = await api('POST', `${base}/message`, { text: msgText.value, alarm: alarm.checked }); toast('Message sent'); return r; }) }, 'Send')),
+        h('div', { class: 'hint' }, 'Shown full screen to whoever is signed in. If nobody is signed in, use Lock instead.')),
+      h('h3', {}, 'Recent actions'),
+      d.commands.length ? h('div', { class: 'tablewrap' }, h('table', {}, h('tbody', {}, d.commands.slice(0, 8).map((c) => h('tr', {},
+        h('td', {}, c.kind), h('td', { class: 'sub' }, `${c.requestedBy} · ${ago(c.createdAt)}`),
+        h('td', {}, h('span', { class: `chip ${c.status === 'done' ? 'ok' : c.status === 'failed' ? 'bad' : c.status === 'cancelled' ? '' : 'warn'}`, title: c.result || '' }, c.status), c.result ? h('span', { class: 'sub' }, ` ${c.result}`) : ''),
+        h('td', {}, c.status === 'pending' && h('button', { class: 'sm', onclick: act(() => api('POST', `${base}/commands/${c.id}/cancel`)) }, 'Cancel'))))))) : h('p', { class: 'sub' }, 'None yet.'),
+      h('h3', {}, 'Location history (30 days)'),
+      d.history.filter((l) => l.lat != null).length > 1
+        ? h('div', { class: 'tablewrap', style: 'max-height:180px;overflow:auto' }, h('table', {}, h('tbody', {}, d.history.filter((l) => l.lat != null).slice(0, 100).map((l) => h('tr', {},
+          h('td', { class: 'sub', title: fmtDate(l.at) }, fmtDate(l.at)), h('td', {}, locText(l)), h('td', {}, srcChip(l)), h('td', { class: 'sub mono' }, l.ip || ''))))))
+        : h('p', { class: 'sub' }, 'Not enough history yet.'),
+      h('div', { class: 'dangerzone' },
+        h('h3', { style: 'margin-top:0;color:var(--bad)' }, 'Wipe this computer'),
+        wiping
+          ? h('p', {}, d.wipe.status === 'pending' ? `Wipe requested by ${d.wipe.requestedBy}. It starts as soon as the computer connects. ` : d.wipe.status === 'done' ? 'Windows reset started on the computer. ' : 'The computer received the wipe. ',
+            d.wipe.status === 'pending' && h('button', { class: 'sm', onclick: act(() => api('POST', `${base}/commands/${d.wipe.id}/cancel`)) }, 'Cancel wipe'))
+          : [h('p', { class: 'sub', style: 'margin-top:0' }, 'Resets Windows and removes all files, apps and settings. This cannot be undone, and the computer leaves Meshgate. Back up first if you can.'),
+            h('div', { class: 'row', style: 'flex-wrap:nowrap' }, wipeName, wipePw,
+              h('button', { class: 'danger', onclick: act(() => api('POST', `${base}/wipe`, { confirmName: wipeName.value, password: wipePw.value })) }, 'Wipe')),
+            h('div', { class: 'hint' }, `Type the computer's name (${d.name}) and your password to confirm.`)]),
+    ].filter((c) => c != null && c !== false));
+  }
+  const d0 = await api('GET', base);
+  openModal(`Device: ${d0.name}`, err, body);
+  draw(d0);
+  modal.addEventListener('close', () => render(), { once: true });
 }
 
 // ---------- backup ----------

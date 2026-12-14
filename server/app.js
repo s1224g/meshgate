@@ -37,6 +37,7 @@ function createApp(opts = {}) {
     // Agents installed as a service replace themselves with this server's agent when it changes.
     agentAutoUpdate: opts.agentAutoUpdate ?? process.env.MESHGATE_AGENT_AUTO_UPDATE !== 'false',
     postmarkApi: opts.postmarkApi ?? null, // tests point this at a stand-in // MAC vendor list (scripts/fetch-oui.js writes server/vendor/oui.txt)
+    geoLookup: opts.geoLookup,  // IP -> approximate location (tests pass a stand-in; default ipinfo.io)
   };
   const db = open(cfg.dbPath);
   const bus = new EventEmitter();
@@ -307,6 +308,13 @@ function createApp(opts = {}) {
     return null;
   }
 
+  // Device security (locate, lock, wipe): the provider's admins only; without a provider, the organization's admins.
+  function canSecure(user, tid) {
+    if (user.is_superadmin) return true;
+    if (providerId()) return !!providerRole(user);
+    return ['owner', 'admin'].includes(directRole(user, tid));
+  }
+
   function requireRole(req, tid, min) {
     const user = requireUser(req);
     const role = roleIn(user, tid);
@@ -503,6 +511,7 @@ function createApp(opts = {}) {
     return {
       ...t, role, isProvider: p.tid === prov, managedBy: prov && p.tid !== prov ? db.get('SELECT name FROM tenants WHERE id = ?', prov)?.name : null,
       inherited: !directRole(req.user, p.tid) && !req.user.is_superadmin,
+      deviceSecurity: canSecure(req.user, p.tid),
       stats: {
         nodes: nodes.length,
         online: nodes.filter((n) => n.last_seen && U.now() - n.last_seen < ONLINE_MS).length,
@@ -1017,7 +1026,7 @@ function createApp(opts = {}) {
     res.setHeader('x-frame-options', 'DENY');
     res.setHeader('referrer-policy', 'no-referrer');
     const host = String(req.headers.host || '').replace(/[^A-Za-z0-9.:[\]-]/g, '');
-    res.setHeader('content-security-policy', `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws://${host} wss://${host}; frame-ancestors 'none'`);
+    res.setHeader('content-security-policy', `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org; media-src 'self' blob:; connect-src 'self' ws://${host} wss://${host}; frame-ancestors 'none'`);
     const url = new URL(req.url, 'http://x');
     try {
       // restic's storage protocol (binary bodies, HTTP basic auth): handled by the backup module.
@@ -1080,6 +1089,11 @@ function createApp(opts = {}) {
   const monitor = require('./monitoring').install({ route, db, requireRole, HttpError, bad, audit, U, ONLINE_MS });
   hooks.onPoll = monitor.onPoll;
 
+  // ---- device security (location, lost mode, lock, wipe, message)
+  const security = require('./security').install({
+    route, db, cfg, requireUser, requireRole, canSecure, HttpError, bad, audit, nodeAuth, bus, clientIp, U, ONLINE_MS,
+  });
+
   // housekeeping: expired sessions / login links, and ephemeral nodes that went away
   const sweep = () => {
     const t = U.now();
@@ -1094,7 +1108,7 @@ function createApp(opts = {}) {
   };
   const sweeper = setInterval(sweep, 60_000);
   sweeper.unref();
-  server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); backup.shutdown(); network.shutdown(); billing.shutdown(); });
+  server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); security.shutdown(); backup.shutdown(); network.shutdown(); billing.shutdown(); });
 
   return { server, db, cfg, sweep, monitor, backup, network };
 }

@@ -404,3 +404,15 @@ a.att:hover { border-color: var(--accent); }
 .te-dt input[type=date] { height: 40px; padding: 0 10px; width: 100%; }
 .te-list td { white-space: nowrap; vertical-align: top; }
 .te-note { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---- device security map (OpenStreetMap tiles) ---- */
+.tmap { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: #e5e7eb; margin-bottom: 14px; }
+.tmap img.tile { position: absolute; width: 256px; height: 256px; user-select: none; pointer-events: none; }
+.tmap .pin { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: var(--bad); border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); cursor: pointer; }
+.tmap .pin.ok { background: var(--accent); }
+.tmap .pin-label { position: absolute; transform: translate(10px, -50%); background: rgba(255,255,255,.92); border-radius: 4px; padding: 1px 6px; font-size: 11.5px; font-weight: 600; white-space: nowrap; pointer-events: none; }
+.tmap .acc { position: absolute; border-radius: 50%; background: rgba(220,38,38,.12); border: 1px solid rgba(220,38,38,.5); pointer-events: none; }
+.tmap .attr { position: absolute; right: 0; bottom: 0; background: rgba(255,255,255,.85); font-size: 10.5px; padding: 1px 5px; }
+.tmap .empty-map { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 13px; }
+.codebox { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 22px; letter-spacing: .08em; font-weight: 700; padding: 8px 12px; background: var(--soft); border: 1px solid var(--line); border-radius: 8px; display: inline-block; }
+.dangerzone { border: 1px solid #fecaca; background: #fff7f7; border-radius: var(--radius); padding: 12px 14px; margin-top: 10px; }

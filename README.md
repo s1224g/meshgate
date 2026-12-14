@@ -141,6 +141,17 @@ Not yet: macOS agents, checks for network equipment (ping, ports, HTTP, SNMP), a
 - Threat history is kept for 90 days. Customer staff can see their own organization's status; only admins change rules or close alerts.
 - To test, download the harmless EICAR antivirus test file (from eicar.org) on a Windows machine. Defender quarantines it and an alert appears within 15 minutes (restart the Meshgate task to see it sooner).
 
+## Device security (find, lock, wipe)
+
+**Device security** finds, locks and wipes lost or stolen Windows computers, in the style of DriveStrike. Only the provider's admins (SBS) can see this page and use it. Customer staff, including customer admins, cannot. On a server with no provider organization, each organization's own admins can. Every action is written to the audit log.
+
+- **Location.** Every 4 hours the agent reports where the computer is, and every 5 minutes once it is marked **lost**. When Windows location services are on, it uses them (GPS / Wi-Fi, accurate to a few metres). Otherwise the server works out an approximate location from the computer's public IP address using [ipinfo.io](https://ipinfo.io). Set `MESHGATE_IPINFO_TOKEN` for higher lookup limits, or `MESHGATE_GEOIP=off` to turn lookups off. Locations are kept for 30 days. The map uses OpenStreetMap tiles. **Tell your customers' employees that company computers report their location.**
+- **Lock.** Signs everyone out and blocks sign-in, at the keyboard and over Remote Desktop, for every account that has used the computer: local, Microsoft, domain and Entra ID accounts. Your message appears on the sign-in screen. The lock survives restarts. Unlock it from the console, or without internet: save the unlock code the console shows in a file named `meshgate-unlock.txt` on a USB drive and plug the drive in. The agent itself keeps running, so the computer stays reachable.
+- **Message and alarm.** Shows a full-screen message to whoever is signed in, optionally with a 2-minute alarm at full volume.
+- **Wipe.** Resets Windows and removes everything, using Windows' built-in remote wipe (the same one Intune uses). To confirm, type the computer's name and your password. You can cancel the wipe until the computer picks it up; after that it can't be undone.
+- Turn all of this off on one machine with the agent option `--no-security`.
+- Limits: someone who reinstalls Windows from a USB stick gets past the lock, but not past BitLocker if it's on. Lock, message and wipe reach the computer only when it's online. A lock applies the next time the computer connects.
+
 ## File backup
 
 File backup covers Windows machines (Linux to follow). It is built on [restic](https://restic.net): encrypted before data leaves the machine, deduplicated (daily backups only store what changed), and versioned.

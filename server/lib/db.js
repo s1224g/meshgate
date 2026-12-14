@@ -213,6 +213,55 @@ CREATE TABLE IF NOT EXISTS av_detections (
 );
 CREATE INDEX IF NOT EXISTS av_detections_tenant ON av_detections(tenant_id, detected_at);
 
+-- ---- Device security (anti-theft) ----
+CREATE TABLE IF NOT EXISTS sec_devices (
+  node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  lost INTEGER NOT NULL DEFAULT 0,
+  lost_at INTEGER,
+  lost_by TEXT,
+  lock_on INTEGER NOT NULL DEFAULT 0,
+  lock_id TEXT,
+  lock_code TEXT,
+  lock_caption TEXT,
+  lock_text TEXT,
+  lock_state TEXT,
+  lock_error TEXT,
+  lock_requested_by TEXT,
+  lock_requested_at INTEGER,
+  lock_updated_at INTEGER
+);
+
+-- Location reports, kept for 30 days.
+CREATE TABLE IF NOT EXISTS sec_locations (
+  node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  at INTEGER NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('device','ip','none')),
+  lat REAL,
+  lon REAL,
+  accuracy_m REAL,
+  ip TEXT,
+  place TEXT,
+  device_status TEXT
+);
+CREATE INDEX IF NOT EXISTS sec_locations_node ON sec_locations(node_id, at);
+
+CREATE TABLE IF NOT EXISTS sec_commands (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('message','locate','wipe')),
+  payload TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending','sent','started','done','failed','cancelled')),
+  requested_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  sent_at INTEGER,
+  done_at INTEGER,
+  result TEXT
+);
+CREATE INDEX IF NOT EXISTS sec_commands_node ON sec_commands(node_id, status);
+
 -- ---- Platform settings (e.g. which organization is the provider / MSP) ----
 CREATE TABLE IF NOT EXISTS platform_settings (
   key TEXT PRIMARY KEY,
