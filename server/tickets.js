@@ -69,6 +69,20 @@ function install(deps) {
   }
   const touch = (id) => db.run('UPDATE tickets SET updated_at = ? WHERE id = ?', U.now(), id);
   const changed = (tid) => bus.emit('tickets', tid);
+  // For email notifications: { type: 'created' | 'comment' | 'resolved', ticketId, commentId?, byTech }
+  const event = (e) => setImmediate(() => bus.emit('ticket:event', e));
+
+  // A reply on a ticket (web, email, tray). Customer replies reopen tickets waiting on them.
+  function addComment(t, { authorId = null, name, email, body, internal = false, via = 'web', byTech }) {
+    const id = U.id('tcm');
+    db.run('INSERT INTO ticket_comments (id, ticket_id, author_id, author_name, author_email, body, internal, via, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+      id, t.id, authorId, name || email || '', email || '', body, internal ? 1 : 0, via, U.now());
+    if (!byTech && ['waiting', 'resolved'].includes(t.status)) db.run("UPDATE tickets SET status = 'open', resolved_at = NULL WHERE id = ?", t.id);
+    touch(t.id);
+    changed(t.tenant_id);
+    event({ type: 'comment', ticketId: t.id, commentId: id, byTech, internal });
+    return id;
+  }
 
   function create({ tid, subject, body, priority = 'normal', nodeId = null, requester, source, assigneeId = null, alertId = null, author }) {
     const node = nodeId ? db.get('SELECT id, name FROM nodes WHERE id = ? AND tenant_id = ?', nodeId, tid) : null;
@@ -85,6 +99,7 @@ function install(deps) {
           U.id('tcm'), id, author?.id || null, author?.name || requester.name || '', author?.email || requester.email || '', body, source, U.now());
       }
       changed(tid);
+      event({ type: 'created', ticketId: id });
       return db.get('SELECT t.*, n.name AS tenant_name FROM tickets t JOIN tenants n ON n.id = t.tenant_id WHERE t.id = ?', id);
     });
   }
@@ -181,14 +196,22 @@ function install(deps) {
       if (!tech) throw new HttpError(403, 'only technicians rename tickets');
       set.subject = str(body.subject, 200) || t.subject;
     }
+    if (body.tenantId !== undefined && body.tenantId !== t.tenant_id) {
+      // e.g. an email from an unknown sender, filed under the provider, belongs to a customer
+      if (!tech || !isTech(user, body.tenantId)) throw new HttpError(403, 'you cannot move tickets there');
+      set.tenant_id = body.tenantId;
+      set.node_id = null; set.node_name = '';
+    }
     const keys = Object.keys(set);
     if (!keys.length) return publicTicket(t, tech);
     db.run(`UPDATE tickets SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`, ...keys.map((k) => set[k]), U.now(), t.id);
-    const what = keys.filter((k) => k !== 'resolved_at').map((k) => `${k.replace('_id', '')}: ${k === 'assignee_id' ? userName(set[k]) || 'nobody' : set[k]}`).join(', ');
+    const label = (k) => (k === 'assignee_id' ? userName(set[k]) || 'nobody' : k === 'tenant_id' ? db.get('SELECT name FROM tenants WHERE id = ?', set[k])?.name : set[k]);
+    const what = keys.filter((k) => !['resolved_at', 'node_id', 'node_name'].includes(k)).map((k) => `${k === 'tenant_id' ? 'customer' : k.replace('_id', '')}: ${label(k)}`).join(', ');
     db.run('INSERT INTO ticket_comments (id, ticket_id, author_id, author_name, author_email, body, internal, via, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
       U.id('tcm'), t.id, user.id, user.name || user.email, user.email, `Changed ${what}`, keys.includes('assignee_id') || keys.includes('priority') ? 1 : 0, 'event', U.now());
-    audit(t.tenant_id, user.email, 'ticket.update', `#${t.number}`, set);
+    audit(set.tenant_id || t.tenant_id, user.email, 'ticket.update', `#${t.number}`, set);
     changed(t.tenant_id);
+    if (set.status === 'resolved' && t.status !== 'resolved' && tech) event({ type: 'resolved', ticketId: t.id, byTech: true });
     return publicTicket(getTicket(user, t.id), tech);
   });
 
@@ -200,12 +223,7 @@ function install(deps) {
     if (!text) throw bad('write something first');
     const internal = !!body.internal;
     if (internal && !tech) throw new HttpError(403, 'only technicians write internal notes');
-    db.run('INSERT INTO ticket_comments (id, ticket_id, author_id, author_name, author_email, body, internal, via, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
-      U.id('tcm'), t.id, user.id, user.name || user.email, user.email, text, internal ? 1 : 0, 'web', U.now());
-    // A customer's reply reopens a ticket that was waiting on them or already resolved.
-    if (!tech && ['waiting', 'resolved'].includes(t.status)) db.run("UPDATE tickets SET status = 'open', resolved_at = NULL WHERE id = ?", t.id);
-    touch(t.id);
-    changed(t.tenant_id);
+    addComment(t, { authorId: user.id, name: user.name || user.email, email: user.email, body: text, internal, via: 'web', byTech: tech });
     return { ok: true };
   });
 
@@ -253,7 +271,7 @@ function install(deps) {
     return db.get(`SELECT COUNT(*) AS c FROM tickets WHERE status IN ${ACTIVE} AND (assignee_id = ? OR assignee_id IS NULL) AND tenant_id IN (${scope.map(() => '?').join(',')})`, user.id, ...scope).c;
   }
 
-  return { badge, isTech };
+  return { badge, isTech, create, addComment, technicians };
 }
 
 module.exports = { install, STATUSES, PRIORITIES };

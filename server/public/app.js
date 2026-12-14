@@ -1079,6 +1079,39 @@ async function browseModal(t, m, machines) {
   await show('/').catch((e) => list.append(h('div', { class: 'err' }, e.message)));
 }
 
+// Ticket email through Postmark (provider admins).
+async function ticketEmailCard(main) {
+  const d = await api('GET', '/api/platform/email').catch(() => null);
+  if (!d) return;
+  const err = h('div');
+  const from = h('input', { type: 'text', value: d.from, placeholder: 'SBS Support <support@sbsva.com>' });
+  const tok = h('input', { type: 'password', autocomplete: 'off', placeholder: d.tokenSet ? 'saved; leave blank to keep' : 'Server API token from Postmark' });
+  const inbound = h('input', { type: 'text', value: d.inboundAddress, placeholder: 'abc123…@inbound.postmarkapp.com' });
+  main.append(h('div', { class: 'card', style: 'margin-top:22px' }, h('h2', {}, 'Ticket email (Postmark)'),
+    h('p', { class: 'muted small' }, 'Customers get a receipt for each request, every reply from a technician, and a note when it is resolved; their replies land on the ticket. Emails to your support address open new tickets.'),
+    d.configured ? h('div', { class: 'okbox' }, 'Email is on.') : h('div', { class: 'secret' }, 'Email is off until a Postmark token and a From address are saved.'),
+    d.lastError && h('div', { class: 'err' }, `Last error: ${d.lastError}`),
+    err,
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'From address'), from, h('div', { class: 'hint' }, 'Must be a sender signature or domain verified in Postmark.')),
+      h('div', { class: 'field' }, h('label', {}, 'Postmark server token'), tok)),
+    h('div', { class: 'field' }, h('label', {}, 'Postmark inbound address'), inbound, h('div', { class: 'hint' }, 'From Postmark → your server → Default Inbound Stream. Replies are addressed here so they find their ticket. Forward your support mailbox to it too.')),
+    h('div', { class: 'field' }, h('label', {}, 'Inbound webhook URL (paste into Postmark → Inbound Stream → Settings)'), codeBlock(d.inboundUrl.startsWith('/') ? location.origin + d.inboundUrl : d.inboundUrl)),
+    h('div', { class: 'row' },
+      h('button', { class: 'primary', onclick: action(async () => { await api('PUT', '/api/platform/email', { from: from.value, inboundAddress: inbound.value, token: tok.value || undefined }); toast('Saved'); render(); }, err) }, 'Save'),
+      h('button', { onclick: action(async () => { const r = await api('POST', '/api/platform/email/test', {}); toast(`Test email sent to ${r.to}`); }, err) }, 'Send me a test email'))));
+}
+
+async function emailDomainsCard(main, t) {
+  const d = await api('GET', `/api/t/${t.id}/email-domains`).catch(() => null);
+  if (!d) return;
+  const err = h('div');
+  const input = h('input', { type: 'text', value: d.domains.join(', '), placeholder: 'acmedental.com' });
+  main.append(h('div', { class: 'card', style: 'margin-top:22px' }, h('h2', {}, 'Ticket email domains'),
+    h('p', { class: 'muted small' }, `Email from these domains to your support address opens tickets for ${t.name}, even from people without a login.`), err,
+    h('div', { class: 'field' }, input),
+    h('button', { class: 'primary', onclick: action(async () => { const r = await api('PUT', `/api/t/${t.id}/email-domains`, { domains: input.value }); input.value = r.domains.join(', '); toast('Saved'); }, err) }, 'Save')));
+}
+
 async function backupStorageCard(main) {
   const s = await api('GET', '/api/platform/backup-storage');
   const err = h('div');
@@ -1202,7 +1235,8 @@ async function ticketModal(id) {
       h('label', { class: 'small' }, 'Status ', sel(k.status, Object.entries(T_STATUS), 'status')),
       h('label', { class: 'small' }, 'Priority ', sel(k.priority, Object.entries(T_PRIO), 'priority')),
       h('label', { class: 'small' }, 'Assigned to ', sel(k.assigneeId, [['', 'Unassigned'], ...d.technicians.map((u) => [u.id, u.name || u.email])], 'assigneeId')),
-      k.assigneeId !== state.me.user.id && h('button', { class: 'sm', onclick: update({ assigneeId: state.me.user.id, status: k.status === 'open' ? 'in_progress' : k.status }) }, 'Take it'))
+      k.assigneeId !== state.me.user.id && h('button', { class: 'sm', onclick: update({ assigneeId: state.me.user.id, status: k.status === 'open' ? 'in_progress' : k.status }) }, 'Take it'),
+      state.me.provider && h('label', { class: 'small' }, 'Customer ', sel(k.tenantId, state.me.tenants.map((x) => [x.id, x.name]), 'tenantId')))
       : h('div', { class: 'row', style: 'margin-bottom:12px' },
         ['resolved', 'closed'].includes(k.status) ? h('button', { class: 'sm', onclick: update({ status: 'open' }) }, 'Reopen') : h('button', { class: 'sm', onclick: update({ status: 'resolved' }) }, 'Mark as solved')),
     h('div', { class: 'thread' }, d.comments.map((c) => (c.via === 'event'
@@ -1684,6 +1718,9 @@ async function settingsPage(main, t, admin) {
       h('div', { class: 'field' }, h('label', {}, 'New password'), pw, h('div', { class: 'hint' }, 'At least 10 characters.')),
       h('button', { class: 'primary', onclick: action(async () => { await api('POST', '/api/me/password', { current: cur.value, password: pw.value }); cur.value = pw.value = ''; await loadMe(); toast('Password changed'); render(); }, e2) }, 'Change password'))));
   if (state.me.user.superadmin) await backupStorageCard(main);
+  const staff = state.me.user.superadmin || state.me.provider?.staff;
+  if (staff && t.isProvider) await ticketEmailCard(main);
+  if (staff && !t.isProvider) await emailDomainsCard(main, t);
   if (state.me.user.superadmin) {
     const e4 = h('div');
     const prov = state.me.provider;

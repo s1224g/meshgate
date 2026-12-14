@@ -33,7 +33,8 @@ function createApp(opts = {}) {
     msiTools: opts.msiTools ?? null, // { wixl, msiinfo, msibuild } paths; default: from PATH (apt install msitools)
     installerCache: opts.installerCache ?? null,
     // Switches turned on for devices enrolled by a key that names none (old keys, API clients). Default: none.
-    newDeviceFeatures: opts.newDeviceFeatures ?? [], // MAC vendor list (scripts/fetch-oui.js writes server/vendor/oui.txt)
+    newDeviceFeatures: opts.newDeviceFeatures ?? [],
+    postmarkApi: opts.postmarkApi ?? null, // tests point this at a stand-in // MAC vendor list (scripts/fetch-oui.js writes server/vendor/oui.txt)
   };
   const db = open(cfg.dbPath);
   const bus = new EventEmitter();
@@ -915,7 +916,7 @@ function createApp(opts = {}) {
       if (!r) throw new HttpError(404, 'no such endpoint');
       const m = r.re.exec(url.pathname);
       const p = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
-      const isAgent = url.pathname.startsWith('/api/agent/');
+      const isAgent = url.pathname.startsWith('/api/agent/') || url.pathname.startsWith('/api/email/inbound/'); // webhooks: authenticated by a secret in the URL, not cookies
       // CSRF: browser mutations must carry a custom header (impossible cross-site without CORS).
       if (!isAgent && req.method !== 'GET' && req.headers['x-meshgate'] !== '1') throw new HttpError(403, 'missing x-meshgate header');
       req.user = isAgent ? null : sessionUser(req);
@@ -948,6 +949,9 @@ function createApp(opts = {}) {
 
   // ---- helpdesk tickets
   const tickets = require('./tickets').install({ route, db, requireRole, requireUser, roleIn, providerId, providerRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, U, bus });
+
+  // ---- ticket email (Postmark)
+  require('./email').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, bus, tickets });
 
   // ---- per-customer Windows installer (.msi)
   require('./installer').install({ route, db, cfg, requireRole, HttpError, audit, U, setKeyFeatures, keyFeatures, cleanFeatures });

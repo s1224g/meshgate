@@ -175,6 +175,21 @@ Tickets also come from:
 - **Monitoring alerts:** the **Ticket** button on an alert opens a ticket once, assigned to you, with high priority for critical alerts.
 - **The tray icon on a managed PC:** **Request support…** asks for a name, an email and the problem, and the PC's agent files it as a ticket linked to that machine. (Signed-in users can drop requests into `C:\ProgramData\SBS Command Center\support`, but they cannot read other people's.)
 
+### Ticket email (Postmark)
+
+Under **Settings → Ticket email (Postmark)** (provider admins):
+
+1. In Postmark, create a server. Verify your domain (sbsva.com) or the sender address under **Sender signatures**.
+2. Paste the server's **API token** and a From address, e.g. `SBS Support <support@sbsva.com>`.
+3. Copy the server's **inbound address** (Default Inbound Stream, `…@inbound.postmarkapp.com`) into the console. In Postmark's inbound settings, paste the **inbound webhook URL** that the console shows.
+4. Forward your support mailbox (e.g. support@sbsva.com) to that inbound address.
+
+Customers then get a receipt for each request, every public reply from a technician, and a note when a ticket is resolved. When a customer replies, the assigned technician is emailed. Internal notes are never emailed.
+
+Replies are threaded back to the right ticket. Every reply address is signed. A `[#1001]` in the subject is accepted only from the ticket's requester, a login of that customer, or a technician.
+
+New emails open tickets for the sender's customer. The customer is found by the sender's login, then by the customer's **ticket email domains** (set in that customer's Settings). Anything else lands under the provider, where a technician moves it to the right customer. Automatic replies and duplicate deliveries are ignored.
+
 ## Windows installer (.msi) per customer
 
 Every organization has its own Windows installer. Get it from **Customers → Download installer** or **Add device → Download .msi**. Double-click it on a PC, or deploy it silently with `msiexec /i SBS-Command-Center-<customer>.msi /qn` through Group Policy, Intune or another RMM.

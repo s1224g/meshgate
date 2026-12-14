@@ -337,6 +337,12 @@ CREATE TABLE IF NOT EXISTS ticket_comments (
 );
 CREATE INDEX IF NOT EXISTS ticket_comments_ticket ON ticket_comments(ticket_id, created_at);
 
+-- Email from these domains opens tickets for that customer.
+CREATE TABLE IF NOT EXISTS customer_email_domains (
+  domain TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE
+);
+
 -- the enrollment key built into each organization's Windows installer (.msi)
 CREATE TABLE IF NOT EXISTS installer_keys (
   tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
