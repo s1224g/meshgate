@@ -1902,11 +1902,18 @@ async function maybeUpdate(server, info) {
     fs.renameSync(tmp, SELF_FILE);
     log(`agent updated (${SELF_HASH.slice(0, 8)} -> ${info.sha256.slice(0, 8)}); restarting`);
     if (WIN) {
-      // Start the startup task again once this process has gone (it ignores a second copy while one runs).
+      // Start the startup task again once this process has gone. It must come from a task of its own: anything
+      // this process starts belongs to the startup task, which Windows then still counts as running.
       const ps = P.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-      require('node:child_process').spawn(ps, ['-NoProfile', '-NonInteractive', '-Command', `Start-Sleep 4; Start-ScheduledTask -TaskName ${psQuote(TASK())}`], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      const inner = `Start-Sleep 5; Start-ScheduledTask -TaskName ${psQuote(TASK())}; Unregister-ScheduledTask -TaskName ${psQuote(RESTART_TASK)} -Confirm:$false`;
+      powershell([
+        `$a = New-ScheduledTaskAction -Execute ${psQuote(ps)} -Argument ${psQuote(`-NoProfile -NonInteractive -WindowStyle Hidden -Command "${inner}"`)}`,
+        "$p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest",
+        `Register-ScheduledTask -TaskName ${psQuote(RESTART_TASK)} -Action $a -Principal $p -Force | Out-Null`,
+        `Start-ScheduledTask -TaskName ${psQuote(RESTART_TASK)}`,
+      ].join('\n'));
     }
-    setTimeout(() => process.exit(WIN ? 1 : 0), 500); // systemd (Restart=always) or the task's restart-on-failure brings it back
+    setTimeout(() => process.exit(0), 500); // Windows: the restart task above; Linux: systemd (Restart=always)
   } catch (e) {
     updateFailedAt = Date.now();
     log(`agent update skipped: ${e.message}`);
@@ -1979,6 +1986,7 @@ async function up() {
 }
 
 const TASK = () => `SBS Command Center (${IFACE})`;
+const RESTART_TASK = 'SBS Command Center restart'; // one-time, after an update
 const OLD_TASK = () => `Meshgate (${IFACE})`; // the name before the rename: removed on install
 
 function installService(trayVbs) {
@@ -2048,7 +2056,7 @@ WantedBy=multi-user.target
 function uninstallService() {
   if (WIN) {
     const out = powershell([
-      ...[TASK(), OLD_TASK(), TRAY_TASK].flatMap((name) => [
+      ...[TASK(), OLD_TASK(), TRAY_TASK, RESTART_TASK].flatMap((name) => [
         `Stop-ScheduledTask -TaskName ${psQuote(name)} -ErrorAction SilentlyContinue`,
         `Unregister-ScheduledTask -TaskName ${psQuote(name)} -Confirm:$false -ErrorAction SilentlyContinue`]),
       `$left = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { @(${[TASK(), OLD_TASK(), TRAY_TASK].map(psQuote).join(', ')}) -contains $_.TaskName })`,
