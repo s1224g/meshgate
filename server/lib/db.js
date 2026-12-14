@@ -203,6 +203,52 @@ CREATE TABLE IF NOT EXISTS platform_settings (
   value TEXT NOT NULL
 );
 
+-- ---- File backup (restic repositories, one per machine, in object storage) ----
+CREATE TABLE IF NOT EXISTS backup_plans (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  paths TEXT NOT NULL,           -- JSON list of folders/files to back up
+  excludes TEXT NOT NULL,        -- JSON list of exclude patterns
+  schedule TEXT NOT NULL,        -- JSON {type:'daily', at:'02:00'} | {type:'hours', every:6}
+  retention TEXT NOT NULL,       -- JSON {daily, weekly, monthly}
+  node_ids TEXT NOT NULL,        -- JSON list of machine ids
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS backup_plans_tenant ON backup_plans(tenant_id);
+
+-- Kept when a machine is removed: its backups (and the key to read them) must survive it.
+CREATE TABLE IF NOT EXISTS backup_repos (
+  id TEXT PRIMARY KEY,           -- = the machine's id when created
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  node_name TEXT NOT NULL,
+  password_enc TEXT NOT NULL,    -- restic repository password (encrypted with the server key)
+  agent_secret_enc TEXT NOT NULL,-- HTTP credential the machine's agent uses (append-only access)
+  last_retention_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS backup_runs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  repo_id TEXT NOT NULL,
+  node_id TEXT,
+  node_name TEXT NOT NULL,
+  plan_id TEXT,
+  plan_name TEXT,
+  kind TEXT NOT NULL CHECK (kind IN ('backup','restore')),
+  status TEXT NOT NULL CHECK (status IN ('queued','running','success','warning','failed')),
+  requested_by TEXT,
+  detail TEXT NOT NULL DEFAULT '{}',
+  message TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
+  finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS backup_runs_tenant ON backup_runs(tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS backup_runs_repo ON backup_runs(repo_id, created_at);
+
 -- ---- Screen sharing (agent captures the signed-in user's screen) ----
 CREATE TABLE IF NOT EXISTS screen_settings (
   tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,

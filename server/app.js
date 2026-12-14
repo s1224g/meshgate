@@ -27,6 +27,8 @@ function createApp(opts = {}) {
     secureCookies: opts.secureCookies ?? process.env.MESHGATE_SECURE_COOKIES === 'true',
     // On a public server, the first account (the platform admin) needs this code, so nobody else can claim it first.
     setupToken: opts.setupToken ?? process.env.MESHGATE_SETUP_TOKEN ?? '',
+    backupDir: opts.backupDir ?? process.env.MESHGATE_BACKUP_DIR ?? null,  // local fallback when no S3 storage is set
+    resticBin: opts.resticBin ?? null,
   };
   const db = open(cfg.dbPath);
   const bus = new EventEmitter();
@@ -34,7 +36,7 @@ function createApp(opts = {}) {
   const versions = new Map(); // tenantId -> generation counter
   const ctxCache = new Map(); // tenantId -> { ver, ctx }
   const loginAttempts = new Map();
-  const hooks = { extraAcls: () => [], onPoll: () => {} }; // filled in by the remote-desktop and monitoring modules
+  const hooks = { extraAcls: () => [], onPoll: () => {}, backupRest: null }; // filled in by the remote-desktop and monitoring modules
 
   const bump = (tid) => {
     versions.set(tid, (versions.get(tid) || 0) + 1);
@@ -783,6 +785,12 @@ function createApp(opts = {}) {
   const AGENT = path.join(__dirname, '..', 'agent', 'meshgate-agent.js');
   const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8' };
   function serveStatic(req, res, pathname) {
+    if (pathname === '/agent/restic.exe') { // restic for Windows agents (see scripts/fetch-restic.js)
+      const exe = path.join(__dirname, '..', 'agent', 'vendor', 'restic.exe');
+      if (!fs.existsSync(exe)) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('restic is not installed on this server'); }
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fs.statSync(exe).size });
+      return fs.createReadStream(exe).pipe(res);
+    }
     if (pathname === '/agent/meshgate-agent.js') {
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-disposition': 'attachment; filename="meshgate-agent.js"' });
       return fs.createReadStream(AGENT).pipe(res);
@@ -805,6 +813,8 @@ function createApp(opts = {}) {
     res.setHeader('content-security-policy', `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws://${host} wss://${host}; frame-ancestors 'none'`);
     const url = new URL(req.url, 'http://x');
     try {
+      // restic's storage protocol (binary bodies, HTTP basic auth): handled by the backup module.
+      if (url.pathname.startsWith('/api/backup/r/') && hooks.backupRest) return await hooks.backupRest(req, res, url);
       if (!url.pathname.startsWith('/api/')) {
         if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method not allowed');
         return serveStatic(req, res, url.pathname);
@@ -840,6 +850,10 @@ function createApp(opts = {}) {
     if (!screen.onUpgrade(req, socket)) rd.onUpgrade(req, socket, head);
   });
 
+  // ---- file backup (restic repositories in object storage)
+  const backup = require('./backup').install({ route, db, cfg, requireRole, HttpError, bad, audit, nodeAuth, bus, U, server });
+  hooks.backupRest = backup.rest;
+
   // ---- monitoring (machine health from agent reports, alerts)
   const monitor = require('./monitoring').install({ route, db, requireRole, HttpError, bad, audit, U, ONLINE_MS });
   hooks.onPoll = monitor.onPoll;
@@ -858,9 +872,9 @@ function createApp(opts = {}) {
   };
   const sweeper = setInterval(sweep, 60_000);
   sweeper.unref();
-  server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); });
+  server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); backup.shutdown(); });
 
-  return { server, db, cfg, sweep, monitor };
+  return { server, db, cfg, sweep, monitor, backup };
 }
 
 module.exports = { createApp };

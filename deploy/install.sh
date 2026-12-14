@@ -40,7 +40,7 @@ export DEBIAN_FRONTEND=noninteractive
 
 say "Installing system packages"
 apt-get update -q
-apt-get install -y -q ca-certificates curl git sqlite3 ufw caddy
+apt-get install -y -q ca-certificates curl git sqlite3 ufw caddy restic
 
 say "Checking Node.js (22.5 or newer)"
 node_ok() { command -v node >/dev/null 2>&1 && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=5)?0:1)'; }
@@ -66,6 +66,8 @@ else
 fi
 echo "    version $(git -C "$APP" rev-parse --short HEAD)"
 # The browser client for RDP/VNC/SSH sessions (checksummed download from Apache's repository).
+# restic for Windows agents (file backup), verified against the release checksums.
+"$NODE" "$APP/scripts/fetch-restic.js" --if-missing || warn "could not download restic for Windows; Windows file backups won't run until it is (re-run this installer)"
 "$NODE" "$APP/scripts/fetch-guacamole-client.js" || warn "could not download the remote-desktop browser client; RDP/VNC/SSH in the browser won't work until it is (screen sharing is not affected)"
 
 say "Writing settings ($ENVF)"

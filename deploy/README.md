@@ -68,6 +68,20 @@ Public sign-up is off. Everyone else joins by invitation.
 | **Settings** | `/etc/meshgate.env`. After editing, run `systemctl restart meshgate`. |
 | **Logs** | `journalctl -u meshgate -f` |
 
+## Backup storage (for file backup)
+
+Customer backups should go to object storage, not the server's disk. With **Backblaze B2**, for example:
+
+1. Create a **private** bucket, e.g. `sbs-meshgate-backups`.
+2. Create an **application key** limited to that bucket, with read and write access.
+3. In Meshgate, open **Settings → Backup storage (platform)** and enter:
+   - **Endpoint:** the bucket's S3 endpoint, e.g. `https://s3.us-east-005.backblazeb2.com`
+   - **Region:** the region part, e.g. `us-east-005`
+   - **Bucket**, plus the key ID and key
+4. Click **Save & test**. Meshgate writes, reads and deletes a test file before saving.
+
+Wasabi and Hetzner Object Storage work the same way with their own endpoints.
+
 ## Updating
 
 ```bash
