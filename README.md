@@ -30,6 +30,10 @@ The demo keeps its data in memory, so it resets every time it restarts. You can 
 
 If port 8080 is busy, run `node scripts/demo.js --port 8081`. Don't open `index.html` directly from the folder: the console only works when the server serves it.
 
+## Hosting it for real
+
+To run Meshgate on its own server with a real address and HTTPS, see **[deploy/README.md](deploy/README.md)**. One command on a fresh Ubuntu server sets up the service, HTTPS, the firewall and backups.
+
 ## Quick start
 
 ```bash

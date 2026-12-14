@@ -9,6 +9,6 @@
     "start": "node server/server.js",
     "demo": "node scripts/demo.js",
     "fetch-rd-client": "node scripts/fetch-guacamole-client.js",
-    "test": "node --test test/e2e.test.js test/remote.test.js test/monitoring.test.js test/windows-agent.test.js test/screen.test.js test/provider.test.js"
+    "test": "node --test test/e2e.test.js test/remote.test.js test/monitoring.test.js test/windows-agent.test.js test/screen.test.js test/provider.test.js test/setup-code.test.js"
   }
 }

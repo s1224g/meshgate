@@ -135,6 +135,8 @@ function authPage(mode) {
   h('div', { class: 'field' }, h('label', {}, 'Email'), h('input', { type: 'email', name: 'email', required: true, autocomplete: 'email' })),
   h('div', { class: 'field' }, h('label', {}, 'Password'), h('input', { type: 'password', name: 'password', required: true, minlength: signup ? 10 : null, autocomplete: signup ? 'new-password' : 'current-password' }),
     signup && h('div', { class: 'hint' }, 'At least 10 characters.')),
+  signup && state.config.setupCodeRequired && h('div', { class: 'field' }, h('label', {}, 'Setup code'), h('input', { type: 'text', name: 'setupCode', required: true, autocomplete: 'off', spellcheck: 'false' }),
+    h('div', { class: 'hint' }, 'Printed by the installer when this server was set up. Only needed for the first account.')),
   signup && h('div', { class: 'field' }, h('label', {}, 'Organization name'), h('input', { type: 'text', name: 'orgName', required: true, placeholder: 'Acme Inc.' }),
     h('div', { class: 'hint' }, 'Each organization is a separate private network with its own machines, users and rules.')),
   h('button', { class: 'primary', type: 'submit', style: 'width:100%;justify-content:center' }, signup ? 'Create account' : 'Sign in'));

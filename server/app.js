@@ -25,6 +25,8 @@ function createApp(opts = {}) {
     allowSignup: opts.allowSignup ?? process.env.MESHGATE_ALLOW_SIGNUP !== 'false',
     trustProxy: opts.trustProxy ?? process.env.MESHGATE_TRUST_PROXY === 'true',
     secureCookies: opts.secureCookies ?? process.env.MESHGATE_SECURE_COOKIES === 'true',
+    // On a public server, the first account (the platform admin) needs this code, so nobody else can claim it first.
+    setupToken: opts.setupToken ?? process.env.MESHGATE_SETUP_TOKEN ?? '',
   };
   const db = open(cfg.dbPath);
   const bus = new EventEmitter();
@@ -252,11 +254,20 @@ function createApp(opts = {}) {
   route('GET', '/api/config', () => ({
     allowSignup: signupOpen(),
     needsSetup: !db.get('SELECT 1 FROM users LIMIT 1'),
+    setupCodeRequired: !db.get('SELECT 1 FROM users LIMIT 1') && !!cfg.setupToken,
   }));
 
-  route('POST', '/api/auth/signup', ({ body, res }) => {
+  route('POST', '/api/auth/signup', ({ body, req, res }) => {
     const first = !db.get('SELECT 1 FROM users LIMIT 1');
     if (!first && !signupOpen()) throw new HttpError(403, 'sign-up is closed; ask your provider or an admin to invite you');
+    if (first && cfg.setupToken) {
+      const given = Buffer.from(String(body.setupCode || '').trim());
+      const want = Buffer.from(cfg.setupToken);
+      if (given.length !== want.length || !require('node:crypto').timingSafeEqual(given, want)) {
+        rateLimit(`setup|${clientIp(req)}`);
+        throw new HttpError(403, 'the setup code is wrong (the installer printed it; it is also in /etc/meshgate.env)');
+      }
+    }
     const email = String(body.email || '').trim().toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('valid email is required');
     if (db.get('SELECT 1 FROM users WHERE email = ?', email)) throw new HttpError(409, 'an account with that email already exists');
