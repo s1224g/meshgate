@@ -109,7 +109,7 @@ async function render() {
   if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)/.exec(hash))) {
     const page = m[2] || 'machines';
-    const pages = { machines: machinesPage, monitoring: monitoringPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { customers: customersPage, machines: machinesPage, monitoring: monitoringPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/machines`);
     return shell(m[1], page, pages[page]);
   }
@@ -160,15 +160,19 @@ async function shell(tid, page, fn) {
   const picker = h('select', {
     'aria-label': 'Organization',
     onchange: (e) => (e.target.value === '__new' ? go('#/new-org') : go(`#/t/${e.target.value}/machines`)),
-  }, state.me.tenants.map((x) => h('option', { value: x.id, selected: x.id === tid }, x.name)),
+  }, ...(state.me.provider
+    ? [state.me.tenants.filter((x) => !x.customer).map((x) => h('option', { value: x.id, selected: x.id === tid }, x.name)),
+      state.me.tenants.some((x) => x.customer) && h('optgroup', { label: 'Customers' }, state.me.tenants.filter((x) => x.customer).map((x) => h('option', { value: x.id, selected: x.id === tid }, x.name)))]
+    : [state.me.tenants.map((x) => h('option', { value: x.id, selected: x.id === tid }, x.name))]),
   !tid && h('option', { value: '', selected: true }, 'Choose…'),
-  state.me.allowCreateOrg && h('option', { value: '__new' }, '+ New organization'));
+  state.me.allowCreateOrg && h('option', { value: '__new' }, state.me.provider ? '+ New customer' : '+ New organization'));
   const main = h('main');
   $app.replaceChildren(h('div', { class: 'shell' },
     h('aside', { class: 'side' },
       h('div', { class: 'brand' }, h('img', { src: '/favicon.svg', alt: '' }), 'Meshgate'),
-      h('div', { class: 'orgpick' }, picker),
+      h('div', { class: 'orgpick' }, picker, t?.managedBy && h('div', { class: 'managed' }, `Customer of ${t.managedBy}`)),
       tid && h('nav', { class: 'nav' },
+        t.isProvider && state.me.provider?.staff && link('customers', 'Customers'),
         link('machines', 'Machines'),
         link('monitoring', 'Monitoring', t.stats.openAlerts),
         link('remote', 'Remote desktop'),
@@ -864,6 +868,34 @@ function rdTargetModal(t, x, nodes, admin) {
   sync();
 }
 
+// ---------- customers (provider dashboard) ----------
+async function customersPage(main, t) {
+  const d = await api('GET', '/api/provider/customers');
+  const crit = d.customers.reduce((a, c) => a + c.critical, 0);
+  main.append(header('Customers', `Organizations managed by ${t.name}. Your admins and owners can open and manage each one.`,
+    h('button', { class: 'primary', onclick: () => go('#/new-org') }, '+ New customer')));
+  main.append(h('div', { class: 'stats' },
+    [['Customers', d.customers.length], ['Machines', d.customers.reduce((a, c) => a + c.machines, 0)],
+      ['Online', d.customers.reduce((a, c) => a + c.online, 0)], ['Critical alerts', crit, crit ? 'bad' : '']]
+      .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
+  main.append(h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, d.customers.length ? h('table', {},
+    h('thead', {}, h('tr', {}, ['Customer', 'Machines', 'Alerts', 'Users', 'Added'].map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.customers.map((c) => h('tr', { class: 'click', onclick: () => go(`#/t/${c.id}/machines`) },
+      h('td', {}, h('div', { class: 'name' }, c.name), h('div', { class: 'sub mono' }, c.slug)),
+      h('td', {}, `${c.online} online of ${c.machines}`),
+      h('td', {}, c.critical ? sevChip('critical') : null, c.critical ? ` ${c.critical}` : '', c.warning ? h('span', { style: 'margin-left:6px' }, sevChip('warning'), ` ${c.warning}`) : null, !c.critical && !c.warning ? h('span', { class: 'chip ok' }, 'healthy') : null),
+      h('td', {}, c.users),
+      h('td', { class: 'sub' }, fmtDate(c.createdAt))))))
+    : h('div', { class: 'empty' }, h('p', {}, 'No customers yet.'), h('button', { class: 'primary', onclick: () => go('#/new-org') }, 'Add your first customer'))));
+  main.append(h('h2', { style: 'margin:0 0 10px' }, 'Open alerts across customers'), h('div', { class: 'tablewrap' }, d.alerts.length ? h('table', {},
+    h('thead', {}, h('tr', {}, ['Severity', 'Customer', 'Machine', 'Problem', 'Since'].map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.alerts.map((a) => h('tr', { class: 'click', onclick: () => go(`#/t/${a.tenantId}/monitoring`) },
+      h('td', {}, sevChip(a.severity)), h('td', { class: 'name' }, a.customer), h('td', {}, a.machine), h('td', {}, a.message, a.ackedBy ? h('div', { class: 'sub' }, `Acknowledged by ${a.ackedBy}`) : null),
+      h('td', { class: 'sub' }, ago(a.openedAt))))))
+    : h('div', { class: 'empty' }, 'No open alerts at any customer.')));
+  state.timer = setInterval(() => { if (!modal.open) render(); }, 30_000);
+}
+
 // ---------- users ----------
 async function usersPage(main, t, admin) {
   const members = await api('GET', `/api/t/${t.id}/members`);
@@ -933,7 +965,17 @@ async function settingsPage(main, t, admin) {
       h('div', { class: 'field' }, h('label', {}, 'Current password'), cur),
       h('div', { class: 'field' }, h('label', {}, 'New password'), pw, h('div', { class: 'hint' }, 'At least 10 characters.')),
       h('button', { class: 'primary', onclick: action(async () => { await api('POST', '/api/me/password', { current: cur.value, password: pw.value }); cur.value = pw.value = ''; await loadMe(); toast('Password changed'); render(); }, e2) }, 'Change password'))));
-  if (t.role === 'owner') {
+  if (state.me.user.superadmin) {
+    const e4 = h('div');
+    const prov = state.me.provider;
+    main.append(h('div', { class: 'card' }, h('h2', {}, 'Provider (managed service provider)'), e4,
+      t.isProvider
+        ? [h('p', {}, h('span', { class: 'chip ok' }, 'This is the provider'), ' Its admins and owners manage every other organization as a customer. Its members only see this organization. Public sign-up is off: new organizations are added here as customers.'),
+          h('button', { onclick: action(async () => { if (!confirm('Stop being the provider? Provider staff lose access to customers, and customers become independent organizations.')) return; await api('PUT', '/api/platform/provider', { tenantId: null }); await loadMe(); toast('Provider turned off'); render(); }, e4) }, 'Turn off')]
+        : [h('p', { class: 'muted' }, prov ? `${prov.name} is the provider. This organization is one of its customers.` : 'Make this organization the provider: its admins and owners will manage every other organization as a customer, and public sign-up turns off.'),
+          !prov && h('button', { class: 'primary', onclick: action(async () => { await api('PUT', '/api/platform/provider', { tenantId: t.id }); await loadMe(); toast(`${t.name} is now the provider`); go(`#/t/${t.id}/customers`); }, e4) }, `Make ${t.name} the provider`)]));
+  }
+  if (t.role === 'owner' && !t.isProvider) {
     main.append(h('div', { class: 'card', style: 'border-color:#fecaca' }, h('h2', { style: 'color:var(--bad)' }, 'Delete organization'), e3,
       h('p', { class: 'muted' }, 'Removes every machine, key, rule and membership. Connected machines lose access within seconds. This cannot be undone.'),
       h('div', { class: 'row' }, h('div', { style: 'flex:1;max-width:300px' }, confirmSlug),
@@ -948,7 +990,10 @@ async function newOrgPage(main) {
   const err = h('div');
   const name = h('input', { type: 'text', required: true, placeholder: 'Customer name' });
   const cidr = h('input', { type: 'text', value: '100.64.0.0/10' });
-  main.append(header('New organization', 'A separate private network — use one per company or customer.'));
+  const asCustomer = !!state.me.provider;
+  main.append(header(asCustomer ? 'New customer' : 'New organization', asCustomer
+    ? `A new customer of ${state.me.provider.name}: its own private network, machines, users and rules. ${state.me.provider.name} admins manage it automatically.`
+    : 'A separate private network — use one per company or customer.'));
   main.append(h('div', { class: 'card', style: 'max-width:520px' }, err,
     h('form', { onsubmit: action(async () => {
       const t = await api('POST', '/api/tenants', { name: name.value, cidr: cidr.value });
@@ -956,7 +1001,7 @@ async function newOrgPage(main) {
     }, err) },
     h('div', { class: 'field' }, h('label', {}, 'Name'), name),
     h('div', { class: 'field' }, h('label', {}, 'Address range'), cidr, h('div', { class: 'hint' }, 'Choose a range that doesn’t clash with the LANs this organization will connect. Can’t be changed later.')),
-    h('button', { class: 'primary', type: 'submit' }, 'Create organization'))));
+    h('button', { class: 'primary', type: 'submit' }, asCustomer ? 'Create customer' : 'Create organization'))));
 }
 
 render();

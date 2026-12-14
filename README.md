@@ -97,6 +97,16 @@ Leave SNAT on (the default) when only mesh devices need to reach the LAN. Then t
 
 **Relays:** mark one well-connected machine with a public IP (or a forwarded UDP port) as a relay on its machine page. It forwards traffic between peers that are both behind NAT.
 
+## Provider and customers (MSP)
+
+Meshgate can run as a managed service provider's platform. One organization is the **provider** (for example, your IT company), and every other organization is a **customer**.
+
+- **Turning it on.** The platform admin (the first account) opens the provider's **Settings** and clicks **Make … the provider**.
+- **Provider staff.** The provider's **admins and owners** automatically get the same role in every customer: machines, keys, rules, users, monitoring, remote desktop and screen sharing. The provider's **members** see only the provider. Removing or demoting someone at the provider ends their customer access immediately.
+- **Customer staff.** Customer staff are optional. Invite them from the customer's **Users** page; they only ever see their own company.
+- **Creating organizations.** Only provider admins can create organizations, and each one is a customer. Public sign-up turns off.
+- **Customers dashboard.** The provider's **Customers** page lists every customer's machines, online count and alerts, plus all open alerts across customers.
+
 ## Monitoring
 
 Monitoring covers machine health, in the style of an RMM tool like Atera. Every agent reports a small health snapshot with its normal check-in, so nothing extra connects or listens.

@@ -170,9 +170,23 @@ function createApp(opts = {}) {
     return req.user;
   }
 
+  // ---- provider (MSP) model: one organization manages every other organization as a customer.
+  const providerId = () => db.get("SELECT value FROM platform_settings WHERE key = 'provider_tenant_id'")?.value || null;
+  const directRole = (user, tid) => db.get('SELECT role FROM memberships WHERE tenant_id = ? AND user_id = ?', tid, user.id)?.role || null;
+  // Provider admins and owners manage customers with the same role; provider members do not.
+  function providerRole(user) {
+    const prov = providerId();
+    const r = prov ? directRole(user, prov) : null;
+    return r === 'owner' || r === 'admin' ? r : null;
+  }
+
   function roleIn(user, tid) {
     if (user.is_superadmin) return 'owner';
-    return db.get('SELECT role FROM memberships WHERE tenant_id = ? AND user_id = ?', tid, user.id)?.role || null;
+    const direct = directRole(user, tid);
+    if (direct) return direct;
+    const prov = providerId();
+    if (prov && tid !== prov && db.get('SELECT 1 FROM tenants WHERE id = ?', tid)) return providerRole(user);
+    return null;
   }
 
   function requireRole(req, tid, min) {
@@ -233,14 +247,16 @@ function createApp(opts = {}) {
   };
 
   // ---- public / auth
+  // Public sign-up: always for the very first account; afterwards only if allowed and no provider runs this server.
+  const signupOpen = () => !db.get('SELECT 1 FROM users LIMIT 1') || (cfg.allowSignup && !providerId());
   route('GET', '/api/config', () => ({
-    allowSignup: cfg.allowSignup || !db.get('SELECT 1 FROM users LIMIT 1'),
+    allowSignup: signupOpen(),
     needsSetup: !db.get('SELECT 1 FROM users LIMIT 1'),
   }));
 
   route('POST', '/api/auth/signup', ({ body, res }) => {
     const first = !db.get('SELECT 1 FROM users LIMIT 1');
-    if (!first && !cfg.allowSignup) throw new HttpError(403, 'sign-up is disabled; ask an admin to invite you');
+    if (!first && !signupOpen()) throw new HttpError(403, 'sign-up is closed; ask your provider or an admin to invite you');
     const email = String(body.email || '').trim().toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('valid email is required');
     if (db.get('SELECT 1 FROM users WHERE email = ?', email)) throw new HttpError(409, 'an account with that email already exists');
@@ -273,12 +289,18 @@ function createApp(opts = {}) {
 
   route('GET', '/api/me', ({ req }) => {
     const u = requireUser(req);
-    const tenants = u.is_superadmin
-      ? db.all(`SELECT t.id, t.name, t.slug, COALESCE(m.role, 'owner') AS role FROM tenants t
-                LEFT JOIN memberships m ON m.tenant_id = t.id AND m.user_id = ? ORDER BY t.name`, u.id)
-      : db.all(`SELECT t.id, t.name, t.slug, m.role FROM memberships m JOIN tenants t ON t.id = m.tenant_id
-                WHERE m.user_id = ? ORDER BY t.name`, u.id);
-    return { user: { id: u.id, email: u.email, name: u.name, superadmin: !!u.is_superadmin, mustChangePassword: !!u.must_change_password }, tenants, allowCreateOrg: cfg.allowSignup || !!u.is_superadmin };
+    const prov = providerId();
+    const staff = !!u.is_superadmin || !!providerRole(u);
+    const all = db.all('SELECT id, name, slug FROM tenants ORDER BY name');
+    const tenants = all.map((t) => ({ ...t, role: roleIn(u, t.id), provider: t.id === prov, customer: !!prov && t.id !== prov }))
+      .filter((t) => t.role)
+      .sort((a, b) => (b.provider - a.provider) || a.name.localeCompare(b.name));
+    return {
+      user: { id: u.id, email: u.email, name: u.name, superadmin: !!u.is_superadmin, mustChangePassword: !!u.must_change_password },
+      tenants,
+      provider: prov ? { id: prov, name: all.find((t) => t.id === prov)?.name, staff } : null,
+      allowCreateOrg: prov ? staff : (cfg.allowSignup || !!u.is_superadmin),
+    };
   });
 
   route('POST', '/api/me/password', ({ req, body }) => {
@@ -292,19 +314,65 @@ function createApp(opts = {}) {
   // ---- tenants
   route('POST', '/api/tenants', ({ req, body }) => {
     const u = requireUser(req);
+    const prov = providerId();
+    if (prov) {
+      // New organizations are customers of the provider; its staff reach them through the provider.
+      if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'only the provider\'s admins can add customers');
+      const t = db.tx(() => createTenant(body.name, body.cidr, null));
+      audit(t.id, u.email, 'org.create', t.name, 'customer');
+      audit(prov, u.email, 'customer.create', t.name);
+      return t;
+    }
     if (!cfg.allowSignup && !u.is_superadmin) throw new HttpError(403, 'only platform admins can create organizations');
     const t = db.tx(() => createTenant(body.name, body.cidr, u.id));
     audit(t.id, u.email, 'org.create', t.name);
     return t;
   });
 
+  // Platform admin: choose the provider organization (or none).
+  route('PUT', '/api/platform/provider', ({ req, body }) => {
+    const u = requireUser(req);
+    if (!u.is_superadmin) throw new HttpError(403, 'only the platform admin can change this');
+    const id = body.tenantId || null;
+    if (id && !db.get('SELECT 1 FROM tenants WHERE id = ?', id)) throw new HttpError(404, 'organization not found');
+    if (id) db.run("INSERT INTO platform_settings (key, value) VALUES ('provider_tenant_id', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", id);
+    else db.run("DELETE FROM platform_settings WHERE key = 'provider_tenant_id'");
+    audit(id, u.email, 'platform.provider', id || '(none)');
+    return { ok: true, providerId: providerId() };
+  });
+
+  // Provider dashboard: every customer's health at a glance, plus their open alerts.
+  route('GET', '/api/provider/customers', ({ req }) => {
+    const u = requireUser(req);
+    const prov = providerId();
+    if (!prov) throw new HttpError(404, 'no provider organization is set');
+    if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'provider admins only');
+    const now = U.now();
+    const customers = db.all('SELECT id, name, slug, created_at FROM tenants WHERE id != ? ORDER BY name', prov).map((t) => {
+      const nodes = db.all('SELECT last_seen FROM nodes WHERE tenant_id = ?', t.id);
+      const alerts = db.all('SELECT severity FROM mon_alerts WHERE tenant_id = ? AND resolved_at IS NULL', t.id);
+      return {
+        id: t.id, name: t.name, slug: t.slug, createdAt: t.created_at,
+        machines: nodes.length, online: nodes.filter((n) => n.last_seen && now - n.last_seen < ONLINE_MS).length,
+        critical: alerts.filter((a) => a.severity === 'critical').length, warning: alerts.filter((a) => a.severity === 'warning').length,
+        users: db.get('SELECT COUNT(*) AS c FROM memberships WHERE tenant_id = ?', t.id).c,
+      };
+    });
+    const alerts = db.all(`SELECT a.id, a.tenant_id AS tenantId, t.name AS customer, a.node_name AS machine, a.severity, a.message, a.opened_at AS openedAt, a.acked_by AS ackedBy
+      FROM mon_alerts a JOIN tenants t ON t.id = a.tenant_id WHERE a.resolved_at IS NULL AND a.tenant_id != ?
+      ORDER BY (a.severity = 'critical') DESC, a.opened_at DESC LIMIT 200`, prov);
+    return { customers, alerts };
+  });
+
   route('GET', '/api/t/:tid', ({ req, p }) => {
     const role = requireRole(req, p.tid, 'member');
+    const prov = providerId();
     const t = db.get('SELECT id, name, slug, cidr, created_at FROM tenants WHERE id = ?', p.tid);
     const nodes = db.all('SELECT last_seen, advertised_routes, approved_routes FROM nodes WHERE tenant_id = ?', p.tid);
     const pendingRoutes = nodes.reduce((a, n) => a + JSON.parse(n.advertised_routes).filter((r) => !JSON.parse(n.approved_routes).includes(r)).length, 0);
     return {
-      ...t, role,
+      ...t, role, isProvider: p.tid === prov, managedBy: prov && p.tid !== prov ? db.get('SELECT name FROM tenants WHERE id = ?', prov)?.name : null,
+      inherited: !directRole(req.user, p.tid) && !req.user.is_superadmin,
       stats: {
         nodes: nodes.length,
         online: nodes.filter((n) => n.last_seen && U.now() - n.last_seen < ONLINE_MS).length,
@@ -326,6 +394,7 @@ function createApp(opts = {}) {
 
   route('DELETE', '/api/t/:tid', ({ req, p, body }) => {
     requireRole(req, p.tid, 'owner');
+    if (p.tid === providerId()) throw bad('this is the provider organization; choose another provider (or none) before deleting it');
     const t = db.get('SELECT slug FROM tenants WHERE id = ?', p.tid);
     if (body.confirm !== t.slug) throw bad(`type the organization slug "${t.slug}" to confirm`);
     db.run('DELETE FROM tenants WHERE id = ?', p.tid);

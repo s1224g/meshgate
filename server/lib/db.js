@@ -197,6 +197,12 @@ CREATE TABLE IF NOT EXISTS mon_alerts (
 );
 CREATE INDEX IF NOT EXISTS mon_alerts_open ON mon_alerts(tenant_id, resolved_at);
 
+-- ---- Platform settings (e.g. which organization is the provider / MSP) ----
+CREATE TABLE IF NOT EXISTS platform_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 -- ---- Screen sharing (agent captures the signed-in user's screen) ----
 CREATE TABLE IF NOT EXISTS screen_settings (
   tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,

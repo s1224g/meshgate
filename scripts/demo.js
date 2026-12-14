@@ -85,6 +85,8 @@ rt.listenOrExplain(server, port, undefined, async () => {
   await call('POST', `/api/t/${acme}/rd/targets`, { nodeId: ids['dana-linux-ws'], protocol: 'rdp', username: 'dana' });
   await call('POST', `/api/t/${acme}/rd/targets`, { nodeId: ids['dana-macbook'], protocol: 'vnc' });
   await call('POST', `/api/t/${acme}/rd/targets`, { address: '10.10.0.50', name: 'nyc-reception-pc', protocol: 'rdp', allow: ['group:eng'] });
+  // Acme Corp is the provider (MSP); Globex is one of its customers.
+  await call('PUT', '/api/platform/provider', { tenantId: acme });
   const gk = (await call('POST', `/api/t/${globex}/keys`, { reusable: true })).key;
   for (const host of ['globex-hq-gw', 'globex-pos-01']) {
     await fetch(`${base}/api/agent/v1/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ authKey: gk, publicKey: wgKeypair().publicKey, hostname: host }) });
