@@ -106,6 +106,57 @@ function localEndpoints(port) {
 const routesArg = () => (args['advertise-routes'] ? String(args['advertise-routes']).split(',').map((s) => s.trim()).filter(Boolean) : []);
 const listenPort = () => +args.port || 51820;
 
+// ---------- health metrics ----------
+// Read-only checks sent with every poll (about every 25 s). No extra connections.
+const SERVICES = args['monitor-services'] ? String(args['monitor-services']).split(',').map((s) => s.trim()).filter((s) => /^[\w@.-]+$/.test(s)).slice(0, 20) : [];
+const FS_TYPES = new Set(['ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'zfs', 'f2fs', 'vfat', 'exfat', 'ntfs', 'ntfs3', 'apfs', 'hfs']);
+let lastCpu = null;
+
+function cpuTimes() {
+  return os.cpus().reduce((a, c) => { const t = c.times; a.idle += t.idle; a.total += t.user + t.nice + t.sys + t.idle + t.irq; return a; }, { idle: 0, total: 0 });
+}
+
+function readFile(f) { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } }
+
+function collectMetrics() {
+  const m = { at: Date.now(), uptime: Math.round(os.uptime()), load1: +os.loadavg()[0].toFixed(2), cores: os.cpus().length };
+  const now = cpuTimes();
+  if (lastCpu && now.total > lastCpu.total) m.cpu = +(100 * (1 - (now.idle - lastCpu.idle) / (now.total - lastCpu.total))).toFixed(1);
+  lastCpu = now;
+  // Memory: prefer MemAvailable (Linux), which excludes reclaimable cache.
+  const mi = readFile('/proc/meminfo');
+  const kb = (k) => { const r = new RegExp(`^${k}:\\s+(\\d+)`, 'm').exec(mi || ''); return r ? +r[1] * 1024 : null; };
+  m.memTotal = kb('MemTotal') || os.totalmem();
+  m.memUsed = m.memTotal - (kb('MemAvailable') ?? os.freemem());
+  // Disks: real filesystems only, one entry per device.
+  m.disks = [];
+  const seen = new Set();
+  const mounts = (readFile('/proc/mounts') || '/ / ext4\n').split('\n').map((l) => l.split(' ')).filter((p) => p.length > 2 && FS_TYPES.has(p[2]));
+  for (const [dev, mount] of mounts) {
+    if (seen.has(dev) || m.disks.length >= 8 || mount.startsWith('/snap/') || mount.startsWith('/boot/efi')) continue;
+    seen.add(dev);
+    try {
+      const st = fs.statfsSync(mount.replace(/\\040/g, ' '));
+      const total = st.blocks * st.bsize;
+      if (total > 0) m.disks.push({ mount, total, used: total - st.bavail * st.bsize });
+    } catch { /* unreadable mount */ }
+  }
+  // Highest thermal-zone temperature, if the hardware reports one.
+  try {
+    const zones = fs.readdirSync('/sys/class/thermal').filter((z) => z.startsWith('thermal_zone'));
+    const temps = zones.map((z) => +readFile(`/sys/class/thermal/${z}/temp`) / 1000).filter((t) => t > 0 && t < 150);
+    if (temps.length) m.temp = Math.max(...temps);
+  } catch { /* no thermal sensors */ }
+  if (SERVICES.length) {
+    m.services = {};
+    for (const svc of SERVICES) {
+      try { m.services[svc] = execFileSync('systemctl', ['is-active', svc], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
+      catch (e) { m.services[svc] = String(e.stdout || '').trim() || 'unknown'; }
+    }
+  }
+  return m;
+}
+
 // ---------- apply ----------
 function wgConfig(state, nm) {
   const l = ['[Interface]', `PrivateKey = ${state.privateKey}`, `ListenPort = ${nm.self.listenPort || listenPort()}`, ''];
@@ -274,7 +325,7 @@ async function up() {
     try {
       const r = await api(server, '/api/agent/v1/poll', {
         token: state.nodeToken,
-        body: { hash, wait: !!hash, endpoints: localEndpoints(listenPort()), listenPort: listenPort(), advertiseRoutes: routesArg(), version: VERSION, os: `${os.type()} ${os.release()}` },
+        body: { hash, wait: !!hash, endpoints: localEndpoints(listenPort()), listenPort: listenPort(), advertiseRoutes: routesArg(), version: VERSION, os: `${os.type()} ${os.release()}`, metrics: args['no-metrics'] ? undefined : collectMetrics() },
       });
       backoff = 2000;
       if (r.disabled) { if (hash !== 'disabled') { log('this machine was disabled by an admin; tunnel removed'); teardown(); } hash = 'disabled'; }
@@ -353,6 +404,8 @@ Options:
   --no-firewall              don't install the iptables access filter
   --mtu N                    interface MTU (default 1380)
   --rd-gateway [HOST:PORT]   act as the remote-desktop gateway, using guacd (default 127.0.0.1:4822)
+  --monitor-services LIST    comma-separated systemd services to report (e.g. nginx,postgresql)
+  --no-metrics               don't send health metrics (CPU, memory, disk, uptime)
   --once                     sync once and exit
   --dry-run                  print what would be done instead of changing the system
   --state-dir DIR            where keys/state live (default /var/lib/meshgate)`);

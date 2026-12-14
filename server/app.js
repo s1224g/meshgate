@@ -32,7 +32,7 @@ function createApp(opts = {}) {
   const versions = new Map(); // tenantId -> generation counter
   const ctxCache = new Map(); // tenantId -> { ver, ctx }
   const loginAttempts = new Map();
-  const hooks = { extraAcls: () => [] }; // filled in by the remote-desktop module
+  const hooks = { extraAcls: () => [], onPoll: () => {} }; // filled in by the remote-desktop and monitoring modules
 
   const bump = (tid) => {
     versions.set(tid, (versions.get(tid) || 0) + 1);
@@ -310,6 +310,7 @@ function createApp(opts = {}) {
         online: nodes.filter((n) => n.last_seen && U.now() - n.last_seen < ONLINE_MS).length,
         pendingRoutes,
         members: db.get('SELECT COUNT(*) AS c FROM memberships WHERE tenant_id = ?', p.tid).c,
+        openAlerts: db.get('SELECT COUNT(*) AS c FROM mon_alerts WHERE tenant_id = ? AND resolved_at IS NULL', p.tid).c,
       },
     };
   });
@@ -664,6 +665,7 @@ function createApp(opts = {}) {
       approved_routes = ?, agent_version = ?, os = COALESCE(?, os) WHERE id = ?`, U.now(), observed, JSON.stringify(local), port,
     JSON.stringify(adv), JSON.stringify(approved), String(body.version || ''), body.os ? String(body.os) : null, n.id);
     if (changed) bump(n.tenant_id);
+    hooks.onPoll(n, body.metrics);
 
     const compute = () => {
       const cur = db.get('SELECT disabled FROM nodes WHERE id = ?', n.id);
@@ -752,6 +754,10 @@ function createApp(opts = {}) {
   hooks.extraAcls = rd.extraAcls;
   server.on('upgrade', rd.onUpgrade);
 
+  // ---- monitoring (machine health from agent reports, alerts)
+  const monitor = require('./monitoring').install({ route, db, requireRole, HttpError, bad, audit, U, ONLINE_MS });
+  hooks.onPoll = monitor.onPoll;
+
   // housekeeping: expired sessions / login links, and ephemeral nodes that went away
   const sweep = () => {
     const t = U.now();
@@ -766,9 +772,9 @@ function createApp(opts = {}) {
   };
   const sweeper = setInterval(sweep, 60_000);
   sweeper.unref();
-  server.on('close', () => { clearInterval(sweeper); rd.shutdown(); });
+  server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); });
 
-  return { server, db, cfg, sweep };
+  return { server, db, cfg, sweep, monitor };
 }
 
 module.exports = { createApp };

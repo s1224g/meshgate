@@ -146,3 +146,26 @@ dialog .mhead h2 { margin: 0; font-size: 17px; }
 .rdgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
 .rdcard { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; min-height: 140px; }
 details summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+
+/* monitoring */
+.stat.bad .n { color: var(--bad); }
+.meter { display: flex; align-items: center; gap: 8px; min-width: 120px; }
+.meter .track { flex: 1; height: 6px; background: var(--soft); border-radius: 999px; overflow: hidden; }
+.meter .fill { height: 100%; background: var(--accent); border-radius: 999px; }
+.meter.warn .fill { background: var(--warn); }
+.meter.bad .fill { background: var(--bad); }
+.meter span { font-variant-numeric: tabular-nums; font-size: 12.5px; width: 36px; text-align: right; }
+.meter.warn span { color: #92400e; font-weight: 600; }
+.meter.bad span { color: #991b1b; font-weight: 600; }
+.chart { margin-bottom: 14px; }
+.chart-title { font-weight: 600; font-size: 12.5px; margin-bottom: 4px; }
+.chart-empty { padding: 18px 0; }
+.chart-plot { position: relative; }
+.chart-svg { width: 100%; height: auto; display: block; }
+.chart-svg .grid { stroke: var(--line); stroke-width: 1; }
+.chart-svg .axis { font-size: 10.5px; fill: var(--muted); }
+.chart-svg .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart-svg .limit { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 4 4; }
+.chart-svg .cross { stroke: var(--muted); stroke-width: 1; }
+.chart-svg .hoverdot { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
+.tip { position: absolute; top: 0; background: var(--ink); color: #fff; font-size: 12px; padding: 4px 8px; border-radius: 6px; pointer-events: none; white-space: nowrap; }
