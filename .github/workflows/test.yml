@@ -8,4 +8,37 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: msitools (builds the per-customer Windows installers)
+        run: sudo apt-get update -q && sudo apt-get install -y -q msitools wixl
       - run: npm test
+      - name: Build a test installer for the Windows job
+        run: node scripts/ci-msi.js build ci-installer.msi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-installer
+          path: ci-installer.msi
+
+  # Installs that .msi on a real Windows machine against a server running there:
+  # Node.js and WireGuard get installed, the PC registers, the startup and tray
+  # tasks exist; then uninstalling removes them again.
+  windows-installer:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-installer
+      - name: Install, check and uninstall the .msi
+        shell: pwsh
+        run: ./scripts/ci-windows-installer.ps1
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-logs
+          path: ci-logs/

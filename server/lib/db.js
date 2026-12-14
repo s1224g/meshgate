@@ -287,6 +287,15 @@ CREATE TABLE IF NOT EXISTS screen_sessions (
 );
 CREATE INDEX IF NOT EXISTS screen_sessions_tenant ON screen_sessions(tenant_id, requested_at);
 
+-- the enrollment key built into each organization's Windows installer (.msi)
+CREATE TABLE IF NOT EXISTS installer_keys (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  key_id TEXT NOT NULL,
+  key_enc TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
 -- network discovery: one scanner machine per customer site
 CREATE TABLE IF NOT EXISTS net_scanners (
   node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,

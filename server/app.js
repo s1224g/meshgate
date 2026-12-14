@@ -29,7 +29,9 @@ function createApp(opts = {}) {
     setupToken: opts.setupToken ?? process.env.MESHGATE_SETUP_TOKEN ?? '',
     backupDir: opts.backupDir ?? process.env.MESHGATE_BACKUP_DIR ?? null,  // local fallback when no S3 storage is set
     resticBin: opts.resticBin ?? null,
-    ouiFile: opts.ouiFile ?? null, // MAC vendor list (scripts/fetch-oui.js writes server/vendor/oui.txt)
+    ouiFile: opts.ouiFile ?? null,
+    msiTools: opts.msiTools ?? null, // { wixl, msiinfo, msibuild } paths; default: from PATH (apt install msitools)
+    installerCache: opts.installerCache ?? null, // MAC vendor list (scripts/fetch-oui.js writes server/vendor/oui.txt)
   };
   const db = open(cfg.dbPath);
   const bus = new EventEmitter();
@@ -862,6 +864,9 @@ function createApp(opts = {}) {
   // ---- file backup (restic repositories in object storage)
   const backup = require('./backup').install({ route, db, cfg, requireRole, HttpError, bad, audit, nodeAuth, bus, U, server });
   hooks.backupRest = backup.rest;
+
+  // ---- per-customer Windows installer (.msi)
+  require('./installer').install({ route, db, cfg, requireRole, HttpError, audit, U });
 
   // ---- network discovery (per-site scanners, device inventory, device up/down)
   const network = require('./network').install({ route, db, cfg, requireRole, HttpError, bad, audit, nodeAuth, bus, U });
