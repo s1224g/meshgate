@@ -54,6 +54,9 @@ test('builder pieces: commands, custom-action types, table patching, versions', 
   const idt = 'Action\tType\tSource\tTarget\tExtendedType\r\ns72\ti2\tS72\tS0\tI4\r\nCustomAction\tAction\r\nMG_Install\t1042\tinstall.ps1\tplaceholder\t\r\nOther\t51\tX\tY\t\r\n';
   assert.equal(msi.patchIdt(idt, { MG_Install: ['MG_Install', '11298', 'INSTALLDIR', 'cmd'] }),
     'Action\tType\tSource\tTarget\tExtendedType\r\ns72\ti2\tS72\tS0\tI4\r\nCustomAction\tAction\r\nOther\t51\tX\tY\t\r\nMG_Install\t11298\tINSTALLDIR\tcmd\t\r\n');
+  const seq = 'Action\tCondition\tSequence\r\ns72\tS255\tI2\r\nInstallExecuteSequence\tAction\r\nInstallInitialize\t\t1500\r\nRemoveExistingProducts\t\t1501\r\nRemoveFiles\t\t3500\r\nInstallFiles\t\t4000\r\nRegisterProduct\t\t6100\r\nInstallFinalize\t\t6600\r\nMG_Uninstall\tx\t1499\r\n';
+  assert.deepEqual(msi.placeActions(seq), { install: 4001, uninstall: 1502 }, 'ignores where wixl put them');
+  assert.throws(() => msi.placeActions('a\r\nb\r\nc\r\nInstallFiles\t\t4000\r\n'), /no RemoveFiles step/);
   assert.equal(msi.versionNow(new Date(Date.UTC(2026, 11, 14, 13, 5))), `1.12.${13 * 1440 + 13 * 60 + 5}`);
   assert.equal(msi.versionNow(new Date(Date.UTC(2027, 0, 31, 23, 59))), `1.13.${30 * 1440 + 23 * 60 + 59}`);
   assert.match(msi.guidFrom('x'), /^\{[0-9A-F]{8}-[0-9A-F]{4}-5[0-9A-F]{3}-A[0-9A-F]{3}-[0-9A-F]{12}\}$/);
@@ -129,6 +132,7 @@ test('a real .msi: files, logo, custom actions and their schedule', { skip: !HAV
   assert.match(ca.MG_Install[3], /-Server "https:\/\/command\.example\.com" -AuthKey "mgk-[^"]+" .*-Background$/);
   assert.equal(+ca.MG_Uninstall[1], msi.TYPE_UNINSTALL);
   const seq = Object.fromEntries(table('InstallExecuteSequence').map((r) => [r[0], r]));
+  console.log(Object.values(seq).sort((a, b) => a[2] - b[2]).map((r) => `${r[2]} ${r[0]}`).join(', '));
   assert.ok(seq.MG_Install && seq.MG_Uninstall, 'both actions are scheduled');
   assert.match(seq.MG_Install[1], /NOT Installed AND NOT REMOVE/);
   assert.match(seq.MG_Uninstall[1], /REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE/);

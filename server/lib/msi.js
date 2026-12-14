@@ -108,6 +108,22 @@ function patchIdt(text, rows) {
   return `${[...head, ...body].join('\r\n')}\r\n`;
 }
 
+// Free sequence numbers: install right after InstallFiles, uninstall right before RemoveFiles.
+function placeActions(seqIdt) {
+  const rows = seqIdt.replace(/\r/g, '').split('\n').slice(3).filter(Boolean).map((l) => l.split('\t'))
+    .filter((r) => !r[0].startsWith('MG_')).map((r) => ({ action: r[0], n: +r[2] }));
+  const at = (a) => { const r = rows.find((x) => x.action === a); if (!r) throw new Error(`the installer has no ${a} step`); return r.n; };
+  const used = new Set(rows.map((r) => r.n));
+  const between = (lo, hi) => {
+    const next = Math.min(hi, ...rows.map((r) => r.n).filter((n) => n > lo));
+    for (let n = lo + 1; n < next; n++) if (!used.has(n)) return n;
+    throw new Error(`no free step between ${lo} and ${next}`);
+  };
+  const removeFiles = at('RemoveFiles');
+  const prev = Math.max(at('InstallInitialize'), ...rows.map((r) => r.n).filter((n) => n < removeFiles));
+  return { install: between(at('InstallFiles'), at('InstallFinalize')), uninstall: between(prev, removeFiles) };
+}
+
 async function buildMsi(opts) {
   const { tools = {}, server, authKey, customer, files } = opts;
   const wixl = tools.wixl || 'wixl', msiinfo = tools.msiinfo || 'msiinfo', msibuild = tools.msibuild || 'msibuild';
@@ -125,11 +141,18 @@ async function buildMsi(opts) {
       MG_Uninstall: ['MG_Uninstall', String(TYPE_UNINSTALL), 'INSTALLDIR', cmd.uninstall],
     });
     fs.writeFileSync(path.join(dir, 'CustomAction.idt'), ca);
-    await run(msibuild, [out, '-i', path.join(dir, 'CustomAction.idt')], { cwd: dir });
+    // Exact place in the install script, too (wixl versions differ in where Before/After lands).
+    const seqIdt = await run(msiinfo, ['export', out, 'InstallExecuteSequence'], { cwd: dir });
+    const seq = placeActions(seqIdt);
+    fs.writeFileSync(path.join(dir, 'InstallExecuteSequence.idt'), patchIdt(seqIdt, {
+      MG_Install: ['MG_Install', 'NOT Installed AND NOT REMOVE', String(seq.install)],
+      MG_Uninstall: ['MG_Uninstall', 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE', String(seq.uninstall)],
+    }));
+    for (const t of ['CustomAction', 'InstallExecuteSequence']) await run(msibuild, [out, '-i', path.join(dir, `${t}.idt`)], { cwd: dir });
     return fs.readFileSync(out);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
-module.exports = { buildMsi, commands, patchIdt, guidFrom, versionNow, TYPE_INSTALL, TYPE_UNINSTALL };
+module.exports = { buildMsi, commands, patchIdt, placeActions, guidFrom, versionNow, TYPE_INSTALL, TYPE_UNINSTALL };
