@@ -61,8 +61,8 @@ test('switches: devices start off; keys choose what new devices get; VPN off mea
   assert.deepEqual(pcA.keyFeatures, ['vpn', 'remote', 'backup']);
   const nodes = (await tech.get(`/api/t/${acme}/nodes`)).data;
   const a = nodes.find((n) => n.name === 'front-desk'), b = nodes.find((n) => n.name === 'xray-pc');
-  assert.deepEqual(a.features, { vpn: true, remote: true, backup: true });
-  assert.deepEqual(b.features, { vpn: false, remote: false, backup: false });
+  assert.deepEqual(a.features, { vpn: true, remote: true, backup: true, network: false });
+  assert.deepEqual(b.features, { vpn: false, remote: false, backup: false, network: false });
   // The VPN-off machine gets no tunnel and is nobody's peer.
   const pollB = await agentCall(pcB.nodeToken, '/api/agent/v1/poll', {});
   assert.equal(pollB.data.netmap.vpn, false);
@@ -75,34 +75,69 @@ test('switches: devices start off; keys choose what new devices get; VPN off mea
   assert.deepEqual(m.features, ['vpn']);
 });
 
-test('switches: device level by the organization\'s admins; customer level by the provider only', async () => {
+test('switches: technicians switch each device, or all of a customer\'s devices at once', async () => {
   const url = `/api/t/${acme}/nodes/${pcB.nodeId}/features`;
+  // Services are billed: the customer's own admins and the provider's members cannot switch them.
+  assert.equal((await acmeAdmin.put(url, { vpn: true })).status, 403);
   assert.equal((await acmeUser.put(url, { vpn: true })).status, 403);
-  const on = await acmeAdmin.put(url, { vpn: true, remote: true });
-  assert.equal(on.status, 200);
-  assert.deepEqual(on.data.features, { vpn: true, remote: true, backup: false });
-  assert.equal((await agentCall(pcB.nodeToken, '/api/agent/v1/poll', {})).data.netmap.vpn, undefined, 'tunnel now');
-  // Customer level: the customer's own admin cannot buy themselves more; the provider's admins can.
-  assert.equal((await acmeAdmin.put(`/api/t/${acme}/features`, { vpn: false })).status, 403);
   assert.equal((await junior.put(`/api/t/${acme}/features`, { vpn: false })).status, 404, 'provider members do not manage customers');
+  assert.equal((await acmeAdmin.put(`/api/t/${acme}/features`, { vpn: false })).status, 403);
   assert.equal((await acmeAdmin.get(`/api/t/${acme}/features`)).data.canChange, false);
-  assert.equal((await tech.get(`/api/t/${acme}/features`)).data.canChange, true);
+  const on = await tech.put(url, { vpn: true, remote: true });
+  assert.equal(on.status, 200);
+  assert.deepEqual(on.data.features, { vpn: true, remote: true, backup: false, network: false });
+  assert.equal((await agentCall(pcB.nodeToken, '/api/agent/v1/poll', {})).data.netmap.vpn, undefined, 'tunnel now');
+  // The customer's icons: counts, then everything off at once.
+  const f = (await tech.get(`/api/t/${acme}/features`)).data;
+  assert.equal(f.canChange, true);
+  assert.deepEqual(f.counts.vpn, { on: 2, total: 2 });
+  assert.deepEqual(f.counts.backup, { on: 1, total: 2 });
+  assert.deepEqual(f.services.map((x) => x.key), ['vpn', 'remote', 'backup', 'network']);
   const off = await tech.put(`/api/t/${acme}/features`, { vpn: false, remote: false });
-  assert.deepEqual(off.data, { vpn: false, remote: false, backup: true });
-  // Customer off wins over device on.
+  assert.deepEqual(off.data.counts.vpn, { on: 0, total: 2 });
   assert.equal((await agentCall(pcA.nodeToken, '/api/agent/v1/poll', {})).data.netmap.vpn, false);
-  const n = (await tech.get(`/api/t/${acme}/nodes`)).data.find((x) => x.name === 'front-desk');
-  assert.deepEqual(n.active, { vpn: false, remote: false, backup: true });
-  assert.equal(n.features.vpn, true, 'the device keeps its own setting for when the customer is on again');
-  // Remote off: no screen sharing.
   const scr = await tech.post(`/api/t/${acme}/nodes/${pcA.nodeId}/screen`);
   assert.equal(scr.status, 409);
   assert.match(scr.data.error, /Remote is turned off/);
-  // Static WireGuard configs need VPN.
-  assert.equal((await tech.post(`/api/t/${acme}/manual-devices`, { name: 'phone' })).status, 409);
-  await tech.put(`/api/t/${acme}/features`, { vpn: true, remote: true });
+  // One device back on, while the rest stay off.
+  await tech.put(`/api/t/${acme}/nodes/${pcA.nodeId}/features`, { vpn: true });
   assert.equal((await agentCall(pcA.nodeToken, '/api/agent/v1/poll', {})).data.netmap.vpn, undefined);
-  assert.match(JSON.stringify((await tech.get(`/api/t/${acme}/audit`)).data), /features\.customer/);
+  assert.equal((await agentCall(pcB.nodeToken, '/api/agent/v1/poll', {})).data.netmap.vpn, false);
+  // All on again.
+  await tech.put(`/api/t/${acme}/features`, { vpn: true, remote: true });
+  assert.deepEqual((await tech.get(`/api/t/${acme}/features`)).data.counts.remote, { on: 2, total: 2 });
+  // Static WireGuard configs: VPN only.
+  const phone = (await tech.post(`/api/t/${acme}/manual-devices`, { name: 'phone' })).data.node;
+  assert.equal((await tech.put(`/api/t/${acme}/nodes/${phone.id}/features`, { backup: true })).status, 400);
+  assert.deepEqual((await tech.get(`/api/t/${acme}/features`)).data.counts.backup, { on: 1, total: 2 }, 'phones do not count for agent-only services');
+  await tech.del(`/api/t/${acme}/nodes/${phone.id}`);
+  assert.match(JSON.stringify((await tech.get(`/api/t/${acme}/audit`)).data), /VPN off for all devices/);
+});
+
+test('switches: Network scan makes a device its site\'s scanner; add-ons are switches too', async () => {
+  await tech.put(`/api/t/${acme}/nodes/${pcA.nodeId}/features`, { network: true });
+  const net = (await tech.get(`/api/t/${acme}/network`)).data;
+  assert.equal(net.scanners.length, 1);
+  assert.equal(net.scanners[0].nodeId, pcA.nodeId);
+  assert.equal(net.scanners[0].on, true);
+  assert.equal((await agentCall(pcA.nodeToken, '/api/agent/v1/net/poll', {})).data.config.scanner, true);
+  await tech.put(`/api/t/${acme}/nodes/${pcA.nodeId}/features`, { network: false });
+  assert.equal((await agentCall(pcA.nodeToken, '/api/agent/v1/net/poll', {})).data.config.scanner, false, 'paused');
+  assert.equal((await tech.get(`/api/t/${acme}/network`)).data.scanners.length, 1, 'its device list is kept');
+  // An add-on from the price list (e.g. DriveStrike) becomes a switch on every device.
+  const pr = (await owner.put('/api/billing/prices', { addons: [{ name: 'DriveStrike', price: 3 }] })).data;
+  const ds = pr.addons[0].id;
+  const f = (await tech.get(`/api/t/${acme}/features`)).data;
+  assert.deepEqual(f.services.at(-1), { key: ds, label: 'DriveStrike', addon: true });
+  await tech.put(`/api/t/${acme}/features`, { [ds]: true });
+  assert.deepEqual((await tech.get(`/api/t/${acme}/features`)).data.counts[ds], { on: 2, total: 2 });
+  const n = (await tech.get(`/api/t/${acme}/nodes`)).data.find((x) => x.name === 'xray-pc');
+  assert.equal(n.features[ds], true);
+  await tech.put(`/api/t/${acme}/nodes/${n.id}/features`, { [ds]: false });
+  assert.deepEqual((await tech.get(`/api/t/${acme}/features`)).data.counts[ds], { on: 1, total: 2 });
+  // Removing the add-on from the price list removes its switches.
+  await owner.put('/api/billing/prices', { addons: [] });
+  assert.equal(app.db.get("SELECT COUNT(*) AS c FROM node_services WHERE service LIKE 'ad_%'").c, 0);
 });
 
 test('switches: backup plans only reach devices with Backup on', async () => {

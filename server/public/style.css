@@ -260,3 +260,19 @@ tr.billcust td { background: var(--soft); border-top: 2px solid var(--line); }
 tr.billline td:first-child { padding-left: 28px; }
 a.button { display: inline-flex; align-items: center; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font-weight: 600; }
 a.button:hover { background: var(--soft); text-decoration: none; }
+
+/* service icons (devices and customers) */
+.svci { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-width: 30px; height: 28px; padding: 0 6px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--panel); color: #a3adbb; }
+.svci .ico { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.svci.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.svci.some { background: var(--accent-soft); border-color: #bcd8ef; color: var(--brand-navy); }
+.svci.na { opacity: .35; border-style: dashed; }
+.svci:disabled { cursor: default; opacity: 1; }
+button.svci:hover:not(:disabled) { border-color: var(--accent); }
+.svci .svcn { font-size: 11px; font-weight: 600; }
+.svcs { gap: 5px; }
+.svclegend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0 0 10px; font-size: 13px; color: var(--muted); }
+.svclegend > span { display: inline-flex; align-items: center; gap: 6px; }
+.svclegend .svci { min-width: 22px; height: 22px; padding: 0 3px; }
+.svclegend .svci .ico { width: 14px; height: 14px; }

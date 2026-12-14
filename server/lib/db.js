@@ -297,6 +297,28 @@ CREATE TABLE IF NOT EXISTS node_features (
   node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
   vpn INTEGER NOT NULL DEFAULT 0, remote INTEGER NOT NULL DEFAULT 0, backup INTEGER NOT NULL DEFAULT 0
 );
+-- More per-device services: 'network' (the device scans its site's LAN) and your own add-ons (e.g. DriveStrike).
+CREATE TABLE IF NOT EXISTS node_services (
+  node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  service TEXT NOT NULL,
+  PRIMARY KEY (node_id, service)
+);
+-- A customer's setting for those services (what its devices get from the customer's icons).
+CREATE TABLE IF NOT EXISTS tenant_services (
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  service TEXT NOT NULL,
+  enabled INTEGER NOT NULL,
+  PRIMARY KEY (tenant_id, service)
+);
+-- Billing usage per day and item (devices per service; storage in bytes).
+CREATE TABLE IF NOT EXISTS billing_usage_items (
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  item TEXT NOT NULL,
+  quantity REAL NOT NULL,
+  PRIMARY KEY (tenant_id, day, item)
+);
+
 -- which switches an auth key (including a customer's installer key) turns on for the devices it enrolls
 CREATE TABLE IF NOT EXISTS key_features (
   key_id TEXT PRIMARY KEY REFERENCES auth_keys(id) ON DELETE CASCADE,

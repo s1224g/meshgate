@@ -18,7 +18,7 @@ const KEY_LIFETIME_MS = 10 * 365 * 86400_000;
 const AGENT_DIR = path.join(__dirname, '..', 'agent');
 
 function install(deps) {
-  const { route, db, cfg, requireRole, HttpError, audit, U, setKeyFeatures, keyFeatures, cleanFeatures } = deps;
+  const { route, db, cfg, requireRole, HttpError, audit, U, setKeyFeatures, keyFeatures, cleanFeatures, canChangeServices } = deps;
   const secrets = box(loadKey(cfg.dbPath));
   const tools = cfg.msiTools || {};
   const cacheDir = cfg.installerCache || path.join(path.dirname(cfg.dbPath === ':memory:' ? path.join(__dirname, '..', 'data', 'x') : cfg.dbPath), 'installers');
@@ -62,6 +62,7 @@ function install(deps) {
   route('PUT', '/api/t/:tid/installer/features', ({ req, p, body }) => {
     requireRole(req, p.tid, 'admin');
     const on = cleanFeatures(body.features);
+    if (on.some((f) => f !== 'vpn') && !canChangeServices(req.user, p.tid)) throw new HttpError(403, 'only technicians choose paid services for new devices');
     const k = current(p.tid) || createKey(p.tid, req.user, on);
     setKeyFeatures(k.key_id, on);
     audit(p.tid, req.user.email, 'installer.features', 'Windows installer (.msi)', { features: on });

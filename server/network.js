@@ -134,7 +134,19 @@ function validSubnets(list) {
 }
 
 function install(deps) {
-  const { route, db, cfg, requireRole, HttpError, bad, audit, nodeAuth, bus, U } = deps;
+  const { route, db, cfg, requireRole, HttpError, bad, audit, nodeAuth, bus, U, features, deviceFeatures, setDeviceFeatures } = deps;
+  const scanOn = (nid) => !!features(nid).network;
+  // "Network scan" switched on for a device: it becomes its site's scanner (inventory kept when switched off).
+  bus.on('services', (nid) => {
+    const n = db.get('SELECT id, tenant_id, managed FROM nodes WHERE id = ?', nid);
+    if (!n) return;
+    if (scanOn(nid) && n.managed && !db.get('SELECT 1 FROM net_scanners WHERE node_id = ?', nid)) {
+      db.run('INSERT INTO net_scanners (node_id, tenant_id, site, subnets, auto_subnets, snmp_enc, alert_new, created_at) VALUES (?,?,?,?,?,?,1,?)',
+        nid, n.tenant_id, '', '[]', JSON.stringify(agentAuto.get(nid) || []), secrets.seal(JSON.stringify(['public'])), U.now());
+    }
+    bus.emit(`net:${nid}`);
+  });
+  const setScan = (nid, on) => { const cur = deviceFeatures(nid); if (!!cur.network !== on) setDeviceFeatures(nid, Object.keys(cur).filter((k) => (k === 'network' ? on : cur[k]))); };
   const secrets = box(loadKey(cfg.dbPath));
   const oui = loadOui(cfg.ouiFile || path.join(__dirname, 'vendor', 'oui.txt'));
   const agentSeen = new Map(); // nodeId -> last net poll
@@ -211,7 +223,7 @@ function install(deps) {
   function publicScanner(sc) {
     const last = db.get('SELECT * FROM net_scans WHERE scanner_id = ? ORDER BY created_at DESC LIMIT 1', sc.node_id);
     return {
-      nodeId: sc.node_id, machine: sc.node_name, os: sc.node_os, site: sc.site, windows: isWindows(sc.node_os),
+      nodeId: sc.node_id, machine: sc.node_name, os: sc.node_os, site: sc.site, windows: isWindows(sc.node_os), on: scanOn(sc.node_id),
       online: !!sc.last_seen && U.now() - sc.last_seen < AGENT_SEEN_MS, available: available(sc.node_id),
       subnets: JSON.parse(sc.subnets), autoSubnets: JSON.parse(sc.auto_subnets), communities: communities(sc).length, alertNew: !!sc.alert_new,
       lastScan: last && { id: last.id, status: last.status, found: last.found, newCount: last.new_count, message: last.message, by: last.requested_by, at: last.finished_at || last.started_at || last.created_at, subnets: JSON.parse(last.subnets) },
@@ -249,6 +261,7 @@ function install(deps) {
       ON CONFLICT (node_id) DO UPDATE SET site = excluded.site, subnets = excluded.subnets, snmp_enc = excluded.snmp_enc, alert_new = excluded.alert_new`,
     n.id, p.tid, site, JSON.stringify(subnets), JSON.stringify(agentAuto.get(n.id) || []), snmpEnc, alertNew, U.now());
     audit(p.tid, req.user.email, cur ? 'network.scanner.update' : 'network.scanner.create', n.name, { site, subnets });
+    if (!cur) setScan(n.id, true); // a new scanner: Network scan on for this device (billed)
     bus.emit(`net:${n.id}`);
     return publicScanner(getScanner(p.tid, n.id));
   });
@@ -258,6 +271,7 @@ function install(deps) {
     const sc = getScanner(p.tid, p.nid);
     db.run("UPDATE mon_alerts SET resolved_at = ?, resolved_by = 'scanner removed' WHERE node_id = ? AND rule = 'network' AND resolved_at IS NULL", U.now(), sc.node_id);
     db.run('DELETE FROM net_scanners WHERE node_id = ?', sc.node_id);
+    setScan(sc.node_id, false);
     audit(p.tid, req.user.email, 'network.scanner.delete', sc.node_name, 'its device inventory was removed');
     bus.emit(`net:${sc.node_id}`);
     return { ok: true };
@@ -266,6 +280,7 @@ function install(deps) {
   route('POST', '/api/t/:tid/network/scanners/:nid/scan', ({ req, p }) => {
     requireRole(req, p.tid, 'admin');
     const sc = getScanner(p.tid, p.nid);
+    if (!scanOn(sc.node_id)) throw new HttpError(409, `Network scan is off for ${sc.node_name}`);
     if (!available(sc.node_id)) throw new HttpError(409, `${sc.node_name} is offline, or its agent is too old for network scans (update the agent)`);
     if (db.get("SELECT 1 FROM net_scans WHERE scanner_id = ? AND status IN ('queued','running')", sc.node_id)) throw new HttpError(409, 'a scan is already running at this site');
     const subnets = JSON.parse(sc.subnets).length ? JSON.parse(sc.subnets) : JSON.parse(sc.auto_subnets);
@@ -356,7 +371,7 @@ function install(deps) {
   // ---------- agent API ----------
   function agentConfig(n) {
     const sc = db.get('SELECT * FROM net_scanners WHERE node_id = ?', n.id);
-    if (!sc) return { scanner: false };
+    if (!sc || !scanOn(n.id)) return { scanner: false };
     const monitor = db.all('SELECT id, ip, ports FROM net_devices WHERE scanner_id = ? AND monitor = 1 ORDER BY ip', n.id)
       .map((d) => ({ id: d.id, ip: d.ip, port: JSON.parse(d.ports).find((x) => [80, 443, 22, 445, 3389, 9100, 8080].includes(x)) || JSON.parse(d.ports)[0] || null }));
     return { scanner: true, subnets: JSON.parse(sc.subnets), communities: communities(sc), monitor, monitorEvery: MONITOR_EVERY_S };

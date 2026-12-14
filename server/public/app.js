@@ -210,6 +210,8 @@ const ICON = {
   backup: () => [svg('path', { d: 'M7.2 17.5a4 4 0 0 1-.5-8A5.5 5.5 0 0 1 17.3 9a3.8 3.8 0 0 1 .3 8.5' }), svg('path', { d: 'M12 12v8M9 14.8l3-3 3 3' })],
   admin: () => [svg('path', { d: 'M4 7h4.5M12.5 7H20M4 17h9.5M17.5 17H20' }), svg('circle', { cx: 10.5, cy: 7, r: 2 }), svg('circle', { cx: 15.5, cy: 17, r: 2 })],
   add: () => [svg('path', { d: 'M12 5v14M5 12h14' })],
+  lock: () => [svg('rect', { x: 5, y: 10.5, width: 14, height: 10, rx: 2 }), svg('path', { d: 'M8 10.5V8a4 4 0 0 1 8 0v2.5M12 14.5v2.5' })],
+  tag: () => [svg('path', { d: 'M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8-9 9z' }), svg('circle', { cx: 8, cy: 8, r: 1.3 })],
   billing: () => [svg('rect', { x: 3, y: 6, width: 18, height: 13, rx: 2 }), svg('path', { d: 'M3 10h18M16 14.5h2' }), svg('path', { d: 'M6 6V5a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 18 5v1' })],
   chevron: () => [svg('path', { d: 'm9.5 6.5 5.5 5.5-5.5 5.5' })],
 };
@@ -254,44 +256,54 @@ function navMenu(t, tid, page, admin) {
       item({ p: 'monitoring', label: 'Alerts', ic: 'alerts', count: t.stats.openAlerts }),
       item({ p: 'protect', label: 'Antivirus', ic: 'antivirus' }),
       admin && item({ p: 'network', label: 'Network Discovery', ic: 'network' }),
-      group('vpn', 'VPN', 'vpn', [['vpn', 'Overview'], ['sites', 'Sites & routes', t.stats.pendingRoutes], ['access', 'Access rules']], { off: !t.features.vpn }),
-      item({ p: 'remote', label: 'Remote Access', ic: 'remote', off: !t.features.remote }),
-      admin && item({ p: 'backup', label: 'Backup', ic: 'backup', off: !t.features.backup }),
+      group('vpn', 'VPN', 'vpn', [['vpn', 'Overview'], ['sites', 'Sites & routes', t.stats.pendingRoutes], ['access', 'Access rules']]),
+      item({ p: 'remote', label: 'Remote Access', ic: 'remote' }),
+      admin && item({ p: 'backup', label: 'Backup', ic: 'backup' }),
       item({ p: 'add', label: 'Add device', ic: 'add' })),
     h('div', { class: 'navbottom' },
       group('admin', 'Admin', 'admin', [['users', 'Users'], ['keys', 'Auth keys'], admin && ['audit', 'Audit log'], ['settings', 'Settings']].filter(Boolean), { up: true })));
 }
 
-const FEATURE_NAMES = { vpn: 'VPN', remote: 'Remote', backup: 'Backup' };
+const FEATURE_NAMES = { vpn: 'VPN', remote: 'Remote', backup: 'Backup', network: 'Network scan' };
+const AGENT_ONLY = ['remote', 'backup', 'network'];
+// Service icons: VPN, Remote, Backup, Network scan, and your own add-ons (DriveStrike and friends).
+const serviceIcon = (s) => icon(s.addon ? (/strike|lock|wipe|theft|secur/i.test(s.label) ? 'lock' : 'tag') : s.key === 'remote' ? 'remote' : s.key);
+const serviceList = (t) => t.services || Object.entries(FEATURE_NAMES).map(([key, label]) => ({ key, label }));
 
-// The three switches for one device. Customer-level "off" wins and is shown as such.
+// One device's icons: click to switch that service on or off for this device.
 function featurePills(t, n, admin, onChange) {
-  return h('span', { class: 'svcs', onclick: (e) => e.stopPropagation() }, Object.entries(FEATURE_NAMES).map(([f, label]) => {
-    const customerOff = !t.features[f];
-    const on = n.features[f];
-    const needsAgent = !n.managed && f !== 'vpn';
-    const title = customerOff ? `${label} is turned off for ${t.name}` : needsAgent ? `${label} needs the agent` : `${label} is ${on ? 'on' : 'off'} for ${n.name}${admin ? ' (click to change)' : ''}`;
+  const can = t.canChangeServices;
+  return h('span', { class: 'svcs', onclick: (e) => e.stopPropagation() }, serviceList(t).map((sv) => {
+    const on = !!n.features[sv.key];
+    const needsAgent = !n.managed && AGENT_ONLY.includes(sv.key);
+    if (needsAgent) return h('span', { class: 'svci na', title: `${sv.label} needs the agent` }, serviceIcon(sv));
     return h('button', {
-      class: `svc ${on && !customerOff ? 'on' : ''} ${customerOff ? 'blocked' : ''}`, title, disabled: !admin || needsAgent || customerOff,
-      onclick: action(async () => { const r = await api('PUT', `/api/t/${t.id}/nodes/${n.id}/features`, { [f]: !on }); toast(`${label} ${!on ? 'on' : 'off'} for ${n.name}`); onChange?.(r); }),
-    }, label);
+      class: `svci ${on ? 'on' : ''}`, disabled: !can, 'aria-pressed': String(on),
+      title: `${sv.label}: ${on ? 'on' : 'off'} for ${n.name}${can ? ' (click to switch)' : ''}`,
+      onclick: action(async () => { const r = await api('PUT', `/api/t/${t.id}/nodes/${n.id}/features`, { [sv.key]: !on }); toast(`${sv.label} ${!on ? 'on' : 'off'} for ${n.name}`); onChange?.(r); }),
+    }, serviceIcon(sv));
   }));
 }
-function customerPills(c, canChange, onChange) {
-  return h('span', { class: 'svcs', onclick: (e) => e.stopPropagation() }, Object.entries(FEATURE_NAMES).map(([f, label]) => h('button', {
-    class: `svc ${c.features[f] ? 'on' : ''}`, disabled: !canChange, title: `${label} is ${c.features[f] ? 'on' : 'off'} for ${c.name}${canChange ? ' (click to change)' : ''}`,
-    onclick: action(async () => {
-      if (c.features[f] && !confirm(`Turn ${label} off for ${c.name}? It stops on all of their devices.`)) return;
-      c.features = await api('PUT', `/api/t/${c.id}/features`, { [f]: !c.features[f] }); toast(`${label} ${c.features[f] ? 'on' : 'off'} for ${c.name}`); onChange?.();
-    }),
-  }, label)));
+// A customer's icons: how many devices have each service; click to switch it for all of them.
+function customerPills(c, canChange, onChange, catalog) {
+  return h('span', { class: 'svcs', onclick: (e) => e.stopPropagation() }, (catalog || serviceList(c)).map((sv) => {
+    const n = c.services?.[sv.key] || { on: 0, total: 0 };
+    const all = n.total > 0 && n.on === n.total, some = n.on > 0 && !all;
+    return h('button', {
+      class: `svci ${all ? 'on' : some ? 'some' : ''}`, disabled: !canChange || !n.total,
+      title: `${sv.label}: ${n.on} of ${n.total} device${n.total === 1 ? '' : 's'}${canChange && n.total ? ` (click to switch ${all ? 'off' : 'on'} for all)` : ''}`,
+      onclick: action(async () => {
+        if (all && !confirm(`Switch ${sv.label} off for all ${n.total} devices of ${c.name}?`)) return;
+        const r = await api('PUT', `/api/t/${c.id}/features`, { [sv.key]: !all });
+        c.services = r.counts; toast(`${sv.label} ${all ? 'off' : 'on'} for all of ${c.name}'s devices`); onChange?.();
+      }),
+    }, serviceIcon(sv), n.total ? h('span', { class: 'svcn' }, `${n.on}`) : null);
+  }));
 }
-// A banner when the customer does not have this service.
-function featureOff(main, t, f) {
-  if (t.features[f]) return false;
-  main.append(h('div', { class: 'secret' }, `${FEATURE_NAMES[f]} is turned off for ${t.name}. `, t.isProvider || !t.managedBy ? 'Turn it on under Settings.' : `${t.managedBy} can turn it on.`));
-  return true;
-}
+// What each icon means.
+const serviceLegend = (list, note) => h('div', { class: 'svclegend' }, list.map((sv) => h('span', {}, h('span', { class: 'svci on' }, serviceIcon(sv)), sv.label)), note && h('span', { class: 'sub' }, note));
+// (Kept for pages that used to warn when a customer had a service off: switches are per device now.)
+function featureOff() { return false; }
 
 const header = (title, sub, ...right) => h('div', { class: 'head' }, h('div', {}, h('h1', {}, title), sub && h('p', {}, sub)), h('div', { class: 'row' }, right));
 
@@ -308,7 +320,8 @@ async function machinesPage(main, t, admin) {
       .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l))));
   const filter = h('input', { type: 'text', placeholder: 'Filter by name, IP, tag or owner…', style: 'max-width:320px' });
   const wrap = h('div', { class: 'tablewrap' });
-  main.append(header('All devices', `${t.name}: every computer and device, and which services each one has.`, filter, h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/add`) }, '+ Add device')), stats, wrap);
+  main.append(header('All devices', `${t.name}: every computer and device, and which services each one has.`, filter, h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/add`) }, '+ Add device')), stats,
+    serviceLegend(serviceList(t), t.canChangeServices ? 'Click an icon to switch it for one device; each one switched on is billed.' : ''), wrap);
   let nodes = [];
   const draw = () => {
     const q = filter.value.trim().toLowerCase();
@@ -345,7 +358,7 @@ async function vpnPage(main, t, admin) {
       h('tbody', {}, [...on, ...off].map((n) => h('tr', { class: 'click', onclick: () => machineModal(t, n, admin, refresh), style: n.active.vpn ? '' : 'opacity:.55' },
         h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.name), h('div', { class: 'sub' }, n.os)),
         h('td', {}, h('span', { class: 'svcs', onclick: (e) => e.stopPropagation() }, h('button', {
-          class: `svc ${n.features.vpn && t.features.vpn ? 'on' : ''} ${t.features.vpn ? '' : 'blocked'}`, disabled: !admin || !t.features.vpn,
+          class: `svc ${n.features.vpn ? 'on' : ''}`, disabled: !t.canChangeServices,
           onclick: action(async () => { await api('PUT', `/api/t/${t.id}/nodes/${n.id}/features`, { vpn: !n.features.vpn }); await refresh(); }),
         }, n.features.vpn ? 'On' : 'Off'))),
         h('td', { class: 'mono' }, n.active.vpn ? n.ip : '—'),
@@ -385,7 +398,7 @@ function machineModal(t, n, admin, refresh) {
   openModal(n.name,
     err,
     h('div', { style: 'margin-bottom:14px' }, h('h3', {}, 'Services'), featurePills(t, n, admin, (r) => { closeModal(); refresh?.(); machineModal(t, r, admin, refresh); }),
-      h('div', { class: 'hint', style: 'margin-top:6px' }, 'VPN: joins the private network. Remote: screen sharing and remote desktop. Backup: file backups run.')),
+      h('div', { class: 'hint', style: 'margin-top:6px' }, 'VPN: joins the private network. Remote: screen sharing and remote desktop. Backup: file backups run. Network scan: this device scans its site\'s network. Each service that is on is billed from your price list.')),
     h('div', { class: 'grid2' },
       h('div', {}, h('h3', {}, 'VPN address'), h('p', { class: 'mono' }, n.active?.vpn ? n.ip : 'VPN off')),
       h('div', {}, h('h3', {}, 'Status'), h('p', {}, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.managed ? (n.online ? 'Connected' : `Last seen ${ago(n.lastSeen)}`) : 'Static WireGuard config'))),
@@ -430,14 +443,15 @@ async function installerCard(t) {
     err,
     info && !info.available && h('div', { class: 'secret', style: 'margin-top:12px' }, 'This server cannot build installers yet. On the server, run ', h('code', {}, 'bash /opt/meshgate/deploy/install.sh'), ' (it adds msitools).'),
     info && h('div', { class: 'row', style: 'margin-top:12px' }, h('span', { class: 'small' }, 'PCs from this installer start with:'),
-      Object.entries(FEATURE_NAMES).map(([f, label]) => {
-        const box = h('input', { type: 'checkbox', checked: info.features.includes(f), disabled: !t.features[f] });
+      serviceList(t).map((sv) => {
+        const f = sv.key;
+        const box = h('input', { type: 'checkbox', checked: info.features.includes(f), disabled: !t.canChangeServices && f !== 'vpn' });
         box.addEventListener('change', action(async () => {
-          const on = Object.keys(FEATURE_NAMES).filter((x) => (x === f ? box.checked : info.features.includes(x)));
+          const on = serviceList(t).map((x) => x.key).filter((x) => (x === f ? box.checked : info.features.includes(x)));
           info.features = (await api('PUT', `/api/t/${t.id}/installer/features`, { features: on })).features;
           toast('Saved: applies to installers already downloaded, too');
         }, err));
-        return h('label', { class: 'check', style: 'margin:0' }, box, h('span', {}, label));
+        return h('label', { class: 'check', style: 'margin:0' }, box, h('span', {}, sv.label));
       })),
     h('div', { class: 'row', style: 'margin-top:12px' }, h('span', { class: 'sub' }, k ? `Installer key ${k.prefix}… made ${fmtDate(k.createdAt)} by ${k.createdBy}; it has enrolled ${k.enrolled} PC${k.enrolled === 1 ? '' : 's'}.` : 'The installer key is created with the first download.'),
       k && h('button', { class: 'sm', onclick: action(async () => {
@@ -461,7 +475,8 @@ async function addPage(main, t, admin) {
   const routes = h('input', { type: 'text', placeholder: '192.168.1.0/24, 10.20.0.0/16' });
   const tags = h('input', { type: 'text', placeholder: admin ? 'tag:server' : 'only admins can tag', disabled: !admin });
   const reusable = h('input', { type: 'checkbox' }), ephemeral = h('input', { type: 'checkbox' });
-  const featBoxes = Object.fromEntries(Object.keys(FEATURE_NAMES).map((f) => [f, h('input', { type: 'checkbox', disabled: (!admin && f !== 'vpn') || !t.features[f], title: t.features[f] ? '' : `${FEATURE_NAMES[f]} is turned off for ${t.name}` })]));
+  // New devices start with what you tick (customers' own staff may only ask for VPN).
+  const featBoxes = Object.fromEntries(serviceList(t).map((sv) => [sv.key, h('input', { type: 'checkbox', checked: sv.key !== 'vpn' && !!t.features[sv.key] && t.canChangeServices, disabled: !t.canChangeServices && sv.key !== 'vpn' })]));
   const routesField = h('div', { class: 'field', style: 'display:none' }, h('label', {}, 'LAN subnets behind this gateway'), routes, h('div', { class: 'hint' }, 'An admin approves these on the Sites page before they are used.'));
   kind.addEventListener('change', () => { routesField.style.display = kind.value === 'site' ? '' : 'none'; if (kind.value === 'site' && admin && !tags.value) tags.value = 'tag:site'; if (kind.value === 'site') featBoxes.vpn.checked = true; });
   const gen = action(async () => {
@@ -515,7 +530,7 @@ async function addPage(main, t, admin) {
       h('div', { class: 'field' }, h('label', {}, 'Tags'), tags),
       h('label', { class: 'check' }, reusable, h('span', {}, 'Reusable key', h('div', { class: 'hint' }, 'For enrolling a fleet of servers.'))),
       h('label', { class: 'check' }, ephemeral, h('span', {}, 'Ephemeral', h('div', { class: 'hint' }, 'Machine is removed 10 minutes after it goes offline (containers, CI).'))),
-      h('div', { class: 'field' }, h('label', {}, 'Turn on for this device'), h('div', { class: 'row' }, Object.entries(FEATURE_NAMES).map(([f, label]) => h('label', { class: 'check', style: 'margin:0' }, featBoxes[f], h('span', {}, label)))),
+      h('div', { class: 'field' }, h('label', {}, 'Turn on for this device'), h('div', { class: 'row' }, serviceList(t).map((sv) => h('label', { class: 'check', style: 'margin:0' }, featBoxes[sv.key], h('span', {}, sv.label)))),
         h('div', { class: 'hint' }, 'New devices start with everything off. You can change this later on All devices.')),
       h('button', { class: 'primary', onclick: gen }, 'Generate install command'),
       h('div', { style: 'margin-top:16px' }, res1)),
@@ -1307,7 +1322,7 @@ async function billingPage(main, t) {
   const months = Array.from({ length: 13 }, (_, i) => { const x = new Date(); x.setUTCDate(1); x.setUTCMonth(x.getUTCMonth() - i); return x.toISOString().slice(0, 7); });
   const sel = h('select', { style: 'width:auto', onchange: (e) => { billState.month = e.target.value; render(); } },
     months.map((m) => h('option', { value: m, selected: m === month }, new Date(`${m}-15`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) + (m === now ? ' (so far)' : ''))));
-  main.append(header('Billing', 'Add-ons for each customer, priced per device, per GB, per site or per seat. Each month is billed on its busiest day.',
+  main.append(header('Billing', 'Each customer is billed for the service icons switched on for its devices, plus backup storage per GB. Each month is billed on its busiest day.',
     sel, h('a', { class: 'button', href: `/api/billing/export.csv?month=${month}` }, 'Export CSV'), h('button', { class: 'primary', onclick: () => pricesModal(d) }, 'Prices')));
   const unpriced = Object.keys(d.builtin).filter((k) => !d.prices[k]);
   if (unpriced.length === Object.keys(d.builtin).length && !d.addons.length) main.append(h('div', { class: 'secret' }, 'Set your prices first (Prices).'));
@@ -1319,7 +1334,7 @@ async function billingPage(main, t) {
     h('thead', {}, h('tr', {}, ['Customer / item', 'Quantity', 'Price', 'Amount', ''].map((x) => h('th', {}, x)))),
     h('tbody', {}, d.customers.flatMap((c) => [
       h('tr', { class: 'billcust' }, h('td', {}, h('div', { class: 'name' }, c.name)), h('td', {}), h('td', {}), h('td', { class: 'name' }, money(c.total)),
-        h('td', { style: 'text-align:right' }, h('button', { class: 'sm', onclick: () => customerPricesModal(d, c) }, 'Special prices & seats'))),
+        h('td', { style: 'text-align:right' }, h('button', { class: 'sm', onclick: () => customerPricesModal(d, c) }, 'Special prices'))),
       ...(c.lines.length ? c.lines.map((l) => h('tr', { class: 'billline' },
         h('td', {}, l.label, l.special && h('span', { class: 'chip accent', style: 'margin-left:6px' }, 'special price')),
         h('td', {}, `${l.quantity} ${l.unit}${l.quantity === 1 || l.unit === 'GB' ? '' : 's'}`),
@@ -1337,18 +1352,18 @@ function pricesModal(d) {
   const drawAddons = () => list.replaceChildren(...addons.map((a, i) => h('div', { class: 'row', style: 'margin-bottom:6px;flex-wrap:nowrap' },
     h('input', { type: 'text', value: a.name, placeholder: 'DriveStrike', oninput: (e) => { a.name = e.target.value; } }),
     h('input', { type: 'number', min: 0, step: '0.01', value: a.price, style: 'width:110px', oninput: (e) => { a.price = e.target.value; } }),
-    h('span', { class: 'sub' }, 'per'), h('input', { type: 'text', value: a.unit || 'seat', style: 'width:90px', oninput: (e) => { a.unit = e.target.value; } }),
+    h('span', { class: 'sub', style: 'white-space:nowrap' }, 'per device per month'),
     h('button', { class: 'ghost', title: 'Remove', onclick: () => { addons.splice(i, 1); drawAddons(); } }, '✕'))));
   drawAddons();
   openModal('Prices', err,
-    h('p', { class: 'muted small' }, 'Your default monthly prices. Give a customer different prices with "Special prices & seats".'),
+    h('p', { class: 'muted small' }, 'Your default monthly prices. Each device is billed for every service icon switched on for it. Give a customer different prices with "Special prices".'),
     h('table', {}, h('tbody', {}, Object.entries(d.builtin).map(([k, b]) => h('tr', {}, h('td', {}, b.label), h('td', {}, inputs[k]), h('td', { class: 'sub' }, `per ${b.unit} per month`,
-      k === 'storage' ? ' (all of a customer\'s backups)' : k === 'network' ? ' (one scanner per site)' : ' (with this service on)'))))),
+      k === 'storage' ? ' (all of a customer\'s backups)' : ' (with this service\'s icon on)'))))),
     h('h3', { style: 'margin-top:16px' }, 'Your own add-ons'),
-    h('p', { class: 'muted small' }, 'Services you provide outside SBS Command Center, like DriveStrike. Set each customer\'s seats under "Special prices & seats".'),
-    list, h('button', { class: 'sm', onclick: () => { addons.push({ name: '', price: 0, unit: 'seat' }); drawAddons(); } }, '+ Add-on'),
+    h('p', { class: 'muted small' }, 'Services you provide outside SBS Command Center, like DriveStrike. Each add-on gets its own icon on every customer and device; switch it on where you provide it.'),
+    list, h('button', { class: 'sm', onclick: () => { addons.push({ name: '', price: 0, unit: 'device' }); drawAddons(); } }, '+ Add-on'),
     h('div', { class: 'row', style: 'margin-top:16px' }, h('button', { class: 'primary', onclick: action(async () => {
-      await api('PUT', '/api/billing/prices', { prices: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, +i.value || 0])), addons: addons.map((a) => ({ id: a.id, name: a.name, price: +a.price || 0, unit: a.unit })) });
+      await api('PUT', '/api/billing/prices', { prices: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, +i.value || 0])), addons: addons.map((a) => ({ id: a.id, name: a.name, price: +a.price || 0, unit: 'device' })) });
       toast('Prices saved'); closeModal(); render();
     }, err) }, 'Save')));
 }
@@ -1359,14 +1374,14 @@ async function customerPricesModal(d, c) {
   const price = (item, dflt) => h('input', { type: 'number', min: 0, step: '0.01', value: cur[item]?.price ?? '', placeholder: `${dflt} (default)`, style: 'width:130px' });
   const rows = [
     ...Object.entries(d.builtin).map(([k, b]) => ({ item: k, label: b.label, unit: b.unit, price: price(k, d.prices[k] ?? 0) })),
-    ...d.addons.map((a) => ({ item: a.id, label: a.name, unit: a.unit, price: price(a.id, a.price), qty: h('input', { type: 'number', min: 0, step: '1', value: cur[a.id]?.quantity ?? '', placeholder: '0', style: 'width:90px' }) })),
+    ...d.addons.map((a) => ({ item: a.id, label: a.name, unit: 'device', price: price(a.id, a.price) })),
   ];
-  openModal(`${c.name}: special prices & seats`, err,
-    h('p', { class: 'muted small' }, 'Leave a price empty to use your default. Device counts, storage and sites are counted automatically; enter seats for your own add-ons.'),
-    h('table', {}, h('thead', {}, h('tr', {}, ['Item', 'Price', 'Seats'].map((x) => h('th', {}, x)))),
-      h('tbody', {}, rows.map((r) => h('tr', {}, h('td', {}, r.label, h('div', { class: 'sub' }, `per ${r.unit}`)), h('td', {}, r.price), h('td', {}, r.qty || h('span', { class: 'sub' }, 'automatic')))))),
+  openModal(`${c.name}: special prices`, err,
+    h('p', { class: 'muted small' }, 'Leave a price empty to use your default. Quantities come from the devices\' service icons and backup storage.'),
+    h('table', {}, h('thead', {}, h('tr', {}, ['Item', 'Price'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, rows.map((r) => h('tr', {}, h('td', {}, r.label, h('div', { class: 'sub' }, `per ${r.unit}`)), h('td', {}, r.price))))),
     h('button', { class: 'primary', style: 'margin-top:14px', onclick: action(async () => {
-      const overrides = Object.fromEntries(rows.map((r) => [r.item, { price: r.price.value === '' ? null : +r.price.value, ...(r.qty ? { quantity: r.qty.value === '' ? null : +r.qty.value } : {}) }]));
+      const overrides = Object.fromEntries(rows.map((r) => [r.item, { price: r.price.value === '' ? null : +r.price.value }]));
       await api('PUT', `/api/billing/customers/${c.id}`, { overrides });
       toast('Saved'); closeModal(); render();
     }, err) }, 'Save'));
@@ -1851,11 +1866,12 @@ async function customersPage(main, t) {
     [['Customers', d.customers.length], ['Machines', d.customers.reduce((a, c) => a + c.machines, 0)],
       ['Online', d.customers.reduce((a, c) => a + c.online, 0)], ['Critical alerts', crit, crit ? 'bad' : '']]
       .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
+  main.append(serviceLegend(d.services, 'The number is how many devices have it. Click to switch it on, or off, for all of a customer\'s devices.'));
   main.append(h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, d.customers.length ? h('table', {},
     h('thead', {}, h('tr', {}, ['Customer', 'Services', 'Machines', 'Alerts', 'Tickets', 'Added', ''].map((x) => h('th', {}, x)))),
     h('tbody', {}, d.customers.map((c) => h('tr', { class: 'click', onclick: () => go(`#/t/${c.id}/machines`) },
       h('td', {}, h('div', { class: 'name' }, c.name), h('div', { class: 'sub mono' }, c.slug)),
-      h('td', {}, customerPills(c, true, () => render())),
+      h('td', {}, customerPills(c, true, () => render(), d.services)),
       h('td', {}, `${c.online} online of ${c.machines}`),
       h('td', {}, c.critical ? sevChip('critical') : null, c.critical ? ` ${c.critical}` : '', c.warning ? h('span', { style: 'margin-left:6px' }, sevChip('warning'), ` ${c.warning}`) : null, !c.critical && !c.warning ? h('span', { class: 'chip ok' }, 'healthy') : null),
       h('td', {}, c.openTickets ? h('a', { href: `#/t/${c.id}/tickets`, onclick: (e) => e.stopPropagation() }, `${c.openTickets} open`) : h('span', { class: 'sub' }, '—')),
@@ -1925,14 +1941,14 @@ async function auditPage(main, t) {
 // ---------- settings ----------
 async function settingsPage(main, t, admin) {
   main.append(header('Settings'));
-  // Services for this organization (for a customer: what the provider gives them).
+  // Services: switch each one for all of this organization's devices (each device also has its own icons).
   const feats = await api('GET', `/api/t/${t.id}/features`).catch(() => null);
   if (feats) {
-    const c = { id: t.id, name: t.name, features: { vpn: feats.vpn, remote: feats.remote, backup: feats.backup } };
+    const c = { id: t.id, name: t.name, services: feats.counts };
     main.append(h('div', { class: 'card', style: 'margin-bottom:22px' }, h('h2', {}, 'Services'),
-      h('p', { class: 'muted small' }, feats.canChange ? `Turn services on or off for all of ${t.name}. Each device also has its own switches (All devices); a device gets a service only when both are on.`
-        : `The services ${t.managedBy || 'your provider'} provides for ${t.name}. Each device also has its own switches (All devices).`),
-      customerPills(c, feats.canChange, async () => { state.tenant = null; render(); })));
+      h('p', { class: 'muted small' }, feats.canChange ? `Click an icon to switch that service on or off for all of ${t.name}'s devices. The number is how many have it now; each device also has its own icons (Devices).`
+        : `The services ${t.managedBy || 'your provider'} provides for ${t.name}: the number is how many of your devices have each.`),
+      customerPills(c, feats.canChange, () => render(), feats.services)));
   }
   const e1 = h('div'), e2 = h('div'), e3 = h('div');
   const name = h('input', { type: 'text', value: t.name, disabled: !admin });

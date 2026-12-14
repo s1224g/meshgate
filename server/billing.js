@@ -2,11 +2,10 @@
 /*
  * Add-on pricing and a monthly billing report (provider admins).
  *
- * Built-in add-ons are counted from what is switched on:
- *   VPN, Remote Access, Backup   per device with that service on (customer AND device)
- *   Backup storage               per GB stored (all of the customer's backups)
- *   Network Discovery            per site (scanner)
- * Your own add-ons (e.g. DriveStrike) are per seat; you set each customer's seats.
+ * Everything is counted from the devices' service switches:
+ *   VPN, Remote Access, Backup, Network Discovery   per device with that service on
+ *   your own add-ons (e.g. DriveStrike)             per device with that add-on on
+ *   Backup storage                                  per GB stored (all of the customer's backups)
  *
  * A default price list, with special prices per customer. Usage is recorded
  * every hour into a daily row; a month is billed on its peak day for each item.
@@ -16,7 +15,7 @@ const BUILTIN = {
   remote: { label: 'Remote Access', unit: 'device' },
   backup: { label: 'Backup', unit: 'device' },
   storage: { label: 'Backup storage', unit: 'GB' },
-  network: { label: 'Network Discovery', unit: 'site' },
+  network: { label: 'Network Discovery', unit: 'device' },
 };
 const DEFAULTS = { currency: 'USD', prices: { vpn: 0, remote: 0, backup: 0, storage: 0, network: 0 }, addons: [] };
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -39,15 +38,18 @@ function install(deps) {
     let storage = new Map();
     try { storage = await backup.usage(); } catch { /* storage unavailable */ }
     const today = day();
+    const keys = ['vpn', 'remote', 'backup', 'network', ...settings().addons.map((a) => a.id)];
     for (const c of customers()) {
-      const nodes = db.all('SELECT id FROM nodes WHERE tenant_id = ? AND disabled = 0', c.id);
-      const n = { vpn: 0, remote: 0, backup: 0 };
-      for (const x of nodes) { const f = features(x.id, c.id); for (const k of Object.keys(n)) if (f[k]) n[k]++; }
-      const sites = db.get('SELECT COUNT(*) AS c FROM net_scanners WHERE tenant_id = ?', c.id).c;
-      const bytes = storage.get(c.id) || 0;
-      db.run(`INSERT INTO billing_usage (tenant_id, day, vpn, remote, backup, network, storage_bytes) VALUES (?,?,?,?,?,?,?)
-        ON CONFLICT (tenant_id, day) DO UPDATE SET vpn = MAX(vpn, excluded.vpn), remote = MAX(remote, excluded.remote), backup = MAX(backup, excluded.backup),
-        network = MAX(network, excluded.network), storage_bytes = MAX(storage_bytes, excluded.storage_bytes)`, c.id, today, n.vpn, n.remote, n.backup, sites, bytes);
+      const count = Object.fromEntries(keys.map((k) => [k, 0]));
+      for (const x of db.all('SELECT id FROM nodes WHERE tenant_id = ? AND disabled = 0', c.id)) {
+        const f = features(x.id);
+        for (const k of keys) if (f[k]) count[k]++;
+      }
+      count.storage_bytes = storage.get(c.id) || 0;
+      for (const [item, q] of Object.entries(count)) {
+        db.run(`INSERT INTO billing_usage_items (tenant_id, day, item, quantity) VALUES (?,?,?,?)
+          ON CONFLICT (tenant_id, day, item) DO UPDATE SET quantity = MAX(quantity, excluded.quantity)`, c.id, today, item, q);
+      }
     }
   }
   const run = () => snapshot().catch((e) => console.error('billing snapshot failed', e));
@@ -60,9 +62,11 @@ function install(deps) {
     const overrides = db.all('SELECT * FROM billing_overrides');
     const ov = (tid, item) => overrides.find((o) => o.tenant_id === tid && o.item === item);
     const out = customers().map((c) => {
-      const peak = db.get(`SELECT MAX(vpn) AS vpn, MAX(remote) AS remote, MAX(backup) AS backup, MAX(network) AS network, MAX(storage_bytes) AS storage_bytes, COUNT(*) AS days
-        FROM billing_usage WHERE tenant_id = ? AND day LIKE ?`, c.id, `${month}-%`);
-      const qty = { vpn: peak.vpn || 0, remote: peak.remote || 0, backup: peak.backup || 0, network: peak.network || 0, storage: round2((peak.storage_bytes || 0) / 1e9) };
+      // The month's busiest day for each item.
+      const peakRows = db.all('SELECT item, MAX(quantity) AS q FROM billing_usage_items WHERE tenant_id = ? AND day LIKE ? GROUP BY item', c.id, `${month}-%`);
+      const peakOf = Object.fromEntries(peakRows.map((r) => [r.item, r.q]));
+      const days = db.get('SELECT COUNT(DISTINCT day) AS d FROM billing_usage_items WHERE tenant_id = ? AND day LIKE ?', c.id, `${month}-%`).d;
+      const qty = { vpn: peakOf.vpn || 0, remote: peakOf.remote || 0, backup: peakOf.backup || 0, network: peakOf.network || 0, storage: round2((peakOf.storage_bytes || 0) / 1e9) };
       const lines = [];
       for (const [key, b] of Object.entries(BUILTIN)) {
         const o = ov(c.id, key);
@@ -71,13 +75,13 @@ function install(deps) {
         lines.push({ item: key, label: b.label, unit: b.unit, quantity: qty[key], price, special: o?.price != null, amount: round2(qty[key] * price) });
       }
       for (const a of s.addons) {
-        const o = ov(c.id, a.id);
-        const quantity = o?.quantity || 0;
+        const quantity = peakOf[a.id] || 0;
         if (!quantity) continue;
+        const o = ov(c.id, a.id);
         const price = o?.price ?? a.price;
-        lines.push({ item: a.id, label: a.name, unit: a.unit || 'seat', quantity, price, special: o?.price != null, amount: round2(quantity * price) });
+        lines.push({ item: a.id, label: a.name, unit: 'device', quantity, price, special: o?.price != null, amount: round2(quantity * price) });
       }
-      return { id: c.id, name: c.name, days: peak.days, lines, total: round2(lines.reduce((t, l) => t + l.amount, 0)) };
+      return { id: c.id, name: c.name, days, lines, total: round2(lines.reduce((t, l) => t + l.amount, 0)) };
     });
     return { month, currency: s.currency, customers: out, total: round2(out.reduce((t, c) => t + c.total, 0)) };
   }
@@ -118,10 +122,13 @@ function install(deps) {
       s.addons = body.addons.map((a) => {
         const name = String(a.name || '').trim().slice(0, 60);
         if (!name) throw bad('every add-on needs a name');
-        return { id: /^ad_[A-Za-z0-9_-]{6,30}$/.test(a.id || '') ? a.id : U.id('ad'), name, price: price(a.price, name), unit: String(a.unit || 'seat').trim().slice(0, 20) || 'seat' };
+        return { id: /^ad_[A-Za-z0-9_-]{6,30}$/.test(a.id || '') ? a.id : U.id('ad'), name, price: price(a.price, name), unit: 'device' };
       });
-      // A deleted add-on takes its customer seats with it.
-      db.run(`DELETE FROM billing_overrides WHERE item LIKE 'ad_%' AND item NOT IN (${s.addons.map(() => '?').join(',') || "''"})`, ...s.addons.map((a) => a.id));
+      // A deleted add-on takes its special prices and device switches with it.
+      const keep = s.addons.map((a) => a.id);
+      db.run(`DELETE FROM billing_overrides WHERE item LIKE 'ad_%' AND item NOT IN (${keep.map(() => '?').join(',') || "''"})`, ...keep);
+      db.run(`DELETE FROM node_services WHERE service LIKE 'ad_%' AND service NOT IN (${keep.map(() => '?').join(',') || "''"})`, ...keep);
+      db.run(`DELETE FROM tenant_services WHERE service LIKE 'ad_%' AND service NOT IN (${keep.map(() => '?').join(',') || "''"})`, ...keep);
     }
     if (body.currency !== undefined) {
       if (!/^[A-Z]{3}$/.test(String(body.currency))) throw bad('currency must be a 3-letter code like USD');
@@ -132,7 +139,7 @@ function install(deps) {
     return { prices: s.prices, addons: s.addons, currency: s.currency };
   });
 
-  // One customer's special prices (any item) and seats (your own add-ons).
+  // One customer's special prices.
   route('GET', '/api/billing/customers/:tid', ({ req, p }) => {
     requireBilling(req);
     if (!customers().some((c) => c.id === p.tid)) throw new HttpError(404, 'customer not found');
@@ -149,12 +156,8 @@ function install(deps) {
       for (const [item, v] of Object.entries(set)) {
         if (!items.has(item)) throw bad(`unknown item ${item}`);
         const pr = v?.price === null || v?.price === '' || v?.price === undefined ? null : price(v.price, item);
-        let qty = null;
-        if (v?.quantity !== undefined && v?.quantity !== null && v?.quantity !== '') {
-          if (BUILTIN[item]) throw bad('quantities of VPN, Remote, Backup, storage and sites are counted automatically');
-          qty = Number(v.quantity);
-          if (!Number.isFinite(qty) || qty < 0 || qty > 100000) throw bad('seats: enter a number from 0 to 100000');
-        }
+        if (v?.quantity !== undefined && v?.quantity !== null && v?.quantity !== '') throw bad('quantities are counted from the devices\' switches');
+        const qty = null;
         if (pr === null && qty === null) db.run('DELETE FROM billing_overrides WHERE tenant_id = ? AND item = ?', c.id, item);
         else db.run('INSERT INTO billing_overrides (tenant_id, item, price, quantity) VALUES (?,?,?,?) ON CONFLICT (tenant_id, item) DO UPDATE SET price = excluded.price, quantity = excluded.quantity', c.id, item, pr, qty);
       }
