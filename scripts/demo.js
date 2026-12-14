@@ -10,7 +10,11 @@ const { createApp } = require('../server/app');
 const { wgKeypair } = require('../server/lib/util');
 
 const port = rt.portArg(8080);
-const { server, db } = createApp({ dbPath: ':memory:', trustProxy: true });
+// A few MAC manufacturer prefixes so the Network page shows makers (the real list comes from scripts/fetch-oui.js).
+const ouiFile = require('node:path').join(require('node:os').tmpdir(), 'meshgate-demo-oui.txt');
+require('node:fs').writeFileSync(ouiFile, ['FCECDA\tUbiquiti Inc', '00562B\tCisco Systems, Inc', '3C5282\tHewlett Packard', '3C2AF4\tBrother Industries, LTD.',
+  'F8BC12\tDell Inc.', '4C1D96\tDell Inc.', 'BC5FF4\tHangzhou Hikvision Digital Technology Co.,Ltd.', '805EC0\tYEALINK(XIAMEN) NETWORK TECHNOLOGY CO.,LTD.', '001132\tSynology Incorporated'].join('\n'));
+const { server, db } = createApp({ dbPath: ':memory:', trustProxy: true, ouiFile });
 
 rt.listenOrExplain(server, port, undefined, async () => {
   const base = `http://127.0.0.1:${port}`;
@@ -85,6 +89,56 @@ rt.listenOrExplain(server, port, undefined, async () => {
   await call('POST', `/api/t/${acme}/rd/targets`, { nodeId: ids['dana-linux-ws'], protocol: 'rdp', username: 'dana' });
   await call('POST', `/api/t/${acme}/rd/targets`, { nodeId: ids['dana-macbook'], protocol: 'vnc' });
   await call('POST', `/api/t/${acme}/rd/targets`, { address: '10.10.0.50', name: 'nyc-reception-pc', protocol: 'rdp', allow: ['group:eng'] });
+  // Network discovery: the NYC gateway scans its office LAN (simulated results; this is a demo).
+  const LAN = [
+    { ip: '10.10.0.1', mac: 'fc:ec:da:11:22:01', ttl: 64, ports: [22, 80, 443], snmp: { sysName: 'nyc-udm-pro', sysDescr: 'UniFi Dream Machine Pro 4.0.6 (firewall and router)', model: 'UDM-Pro', serial: 'FCECDA112201', uptimeS: 3888000, interfaces: [{ name: 'WAN', up: true, speedMbps: 1000 }, { name: 'LAN', up: true, speedMbps: 10000 }], supplies: [] } },
+    { ip: '10.10.0.2', mac: '00:56:2b:33:44:02', ttl: 255, ports: [22, 443], snmp: { sysName: 'nyc-core-sw', sysDescr: 'Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), Version 15.2(7)E8', model: 'WS-C2960X-48FPD-L', serial: 'FOC2131X0AB', sysLocation: 'NYC IDF closet', uptimeS: 15552000,
+      interfaces: Array.from({ length: 12 }, (_, i) => ({ name: `GigabitEthernet1/0/${i + 1}`, up: i < 9, speedMbps: 1000 })), supplies: [] } },
+    { ip: '10.10.0.20', mac: '3c:52:82:a1:b2:20', ttl: 255, ports: [80, 443, 515, 631, 9100], snmp: { sysName: 'NPI8A1B2C', sysDescr: 'HP ETHERNET MULTI-ENVIRONMENT', model: 'HP Color LaserJet Pro M454dw', serial: 'VNB3R12345', sysLocation: 'Reception', uptimeS: 604800, interfaces: [], supplies: [{ name: 'Black Cartridge HP 414A', percent: 62 }, { name: 'Cyan Cartridge HP 414A', percent: 35 }, { name: 'Magenta Cartridge HP 414A', percent: 8 }, { name: 'Yellow Cartridge HP 414A', percent: 51 }] } },
+    { ip: '10.10.0.21', mac: '3c:2a:f4:55:66:21', ttl: 64, ports: [80, 443, 631, 9100] },
+    { ip: '10.10.0.30', mac: '00:11:32:77:88:30', ttl: 64, ports: [80, 443, 445, 5000, 5001], hostname: 'nyc-nas.acme.local' },
+    { ip: '10.10.0.40', mac: 'f8:bc:12:01:02:40', ttl: 128, ports: [135, 139, 445, 3389], netbios: 'RECEPTION-PC', workgroup: 'ACME' },
+    { ip: '10.10.0.41', mac: 'f8:bc:12:01:02:41', ttl: 128, ports: [135, 139, 445], netbios: 'ACCT-01', workgroup: 'ACME' },
+    { ip: '10.10.0.50', mac: '4c:1d:96:01:02:50', ttl: 128, ports: [135, 139, 445, 3389], netbios: 'NYC-RECEPTION', workgroup: 'ACME' },
+    { ip: '10.10.0.60', mac: 'bc:5f:f4:09:08:60', ttl: 64, ports: [80, 554] },
+    { ip: '10.10.0.61', mac: 'bc:5f:f4:09:08:61', ttl: 64, ports: [80, 554] },
+    { ip: '10.10.0.70', mac: '80:5e:c0:aa:bb:70', ttl: 64, ports: [80, 443] },
+  ];
+  const LATER = [
+    { ip: '10.10.0.42', mac: 'f8:bc:12:01:02:42', ttl: 128, ports: [135, 139, 445], netbios: 'ACCT-02', workgroup: 'ACME' },
+    { ip: '10.10.0.88', mac: 'da:a1:19:5e:01:88', ttl: 64, ports: [] },
+  ];
+  const nyc = (await fetch(`${base}/api/agent/v1/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ authKey: (await call('POST', `/api/t/${acme}/keys`, { tags: ['tag:site'] })).key, publicKey: wgKeypair().publicKey, hostname: 'nyc-frontdesk' }) }).then((x) => x.json()));
+  const agentCall = (p, body) => fetch(`${base}${p}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${nyc.nodeToken}` }, body: JSON.stringify(body) }).then((x) => x.json());
+  let scans = 0;
+  const netPoll = async (hash) => {
+    const r = await agentCall('/api/agent/v1/net/poll', { hash, autoSubnets: ['10.10.0.0/24'] });
+    for (const job of r.jobs || []) {
+      if (job.kind !== 'scan') continue;
+      await agentCall('/api/agent/v1/net/scan/start', { scanId: job.scanId });
+      await agentCall('/api/agent/v1/net/scan/finish', { scanId: job.scanId, ok: true, devices: scans++ ? [...LAN, ...LATER] : LAN });
+    }
+    if (r.config?.monitor?.length) await agentCall('/api/agent/v1/net/monitor', { results: r.config.monitor.map((d) => ({ id: d.id, up: d.ip !== '10.10.0.41', ms: 2 + Math.round(Math.random() * 6) })) });
+    setTimeout(() => netPoll(r.hash).catch(() => {}), 200);
+  };
+  const nycPoll = () => fetch(`${base}/api/agent/v1/poll`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${nyc.nodeToken}` }, body: JSON.stringify({ endpoints: ['10.10.0.15:51820'], version: '1.0.0', os: 'Windows_NT 10.0.26100' }) });
+  await nycPoll(); setInterval(nycPoll, 20_000);
+  netPoll(null).catch(() => {});
+  await new Promise((r) => setTimeout(r, 300));
+  await call('PUT', `/api/t/${acme}/network/scanners/${nyc.nodeId}`, { site: 'New York office', communities: 'public' });
+  for (let i = 0; i < 2; i++) {
+    await call('POST', `/api/t/${acme}/network/scanners/${nyc.nodeId}/scan`, {});
+    for (let k = 0; k < 50 && (await call('GET', `/api/t/${acme}/network`)).scanners[0].lastScan.status !== 'done'; k++) await new Promise((r) => setTimeout(r, 100));
+  }
+  const inv = (await call('GET', `/api/t/${acme}/network`)).devices;
+  const dev = (ip) => inv.find((x) => x.ip === ip).id;
+  await call('PATCH', `/api/t/${acme}/network/devices/${dev('10.10.0.20')}`, { label: 'Reception printer', monitor: true });
+  await call('PATCH', `/api/t/${acme}/network/devices/${dev('10.10.0.2')}`, { monitor: true });
+  await call('PATCH', `/api/t/${acme}/network/devices/${dev('10.10.0.1')}`, { monitor: true, type: 'firewall' });
+  await call('PATCH', `/api/t/${acme}/network/devices/${dev('10.10.0.41')}`, { monitor: true });
+  await call('PATCH', `/api/t/${acme}/network/devices/${dev('10.10.0.60')}`, { label: 'Front door camera' });
+  db.run("UPDATE net_devices SET fails = 5, status = 'down', status_since = ? WHERE ip = '10.10.0.41'", Date.now() - 42 * 60_000);
+
   // Acme Corp is the provider (MSP); Globex is one of its customers.
   await call('PUT', '/api/platform/provider', { tenantId: acme });
   const gk = (await call('POST', `/api/t/${globex}/keys`, { reusable: true })).key;

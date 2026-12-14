@@ -286,6 +286,70 @@ CREATE TABLE IF NOT EXISTS screen_sessions (
   end_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS screen_sessions_tenant ON screen_sessions(tenant_id, requested_at);
+
+-- network discovery: one scanner machine per customer site
+CREATE TABLE IF NOT EXISTS net_scanners (
+  node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  site TEXT NOT NULL DEFAULT '',
+  subnets TEXT NOT NULL DEFAULT '[]',         -- empty: the scanner's own LAN subnets
+  auto_subnets TEXT NOT NULL DEFAULT '[]',    -- what the agent reports for "auto"
+  snmp_enc TEXT,                              -- encrypted JSON list of SNMP v2c communities
+  alert_new INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS net_scans (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  scanner_id TEXT NOT NULL REFERENCES net_scanners(node_id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK (status IN ('queued','running','done','failed')),
+  requested_by TEXT NOT NULL,
+  subnets TEXT NOT NULL DEFAULT '[]',
+  found INTEGER,
+  new_count INTEGER,
+  message TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
+  finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS net_scans_scanner ON net_scans(scanner_id, created_at);
+CREATE TABLE IF NOT EXISTS net_devices (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  scanner_id TEXT NOT NULL REFERENCES net_scanners(node_id) ON DELETE CASCADE,
+  ip TEXT NOT NULL,
+  mac TEXT,
+  hostname TEXT NOT NULL DEFAULT '',
+  netbios TEXT NOT NULL DEFAULT '',
+  workgroup TEXT NOT NULL DEFAULT '',
+  ttl INTEGER,
+  ports TEXT NOT NULL DEFAULT '[]',
+  snmp TEXT,
+  label TEXT NOT NULL DEFAULT '',
+  type_override TEXT,
+  notes TEXT NOT NULL DEFAULT '',
+  known INTEGER NOT NULL DEFAULT 0,
+  monitor INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'unknown' CHECK (status IN ('up','down','unknown')),
+  status_since INTEGER,
+  fails INTEGER NOT NULL DEFAULT 0,
+  latency_ms INTEGER,
+  first_seen INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  last_scan_id TEXT
+);
+CREATE INDEX IF NOT EXISTS net_devices_scanner ON net_devices(scanner_id, ip);
+CREATE TABLE IF NOT EXISTS net_pushes (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  device_id TEXT NOT NULL REFERENCES net_devices(id) ON DELETE CASCADE,
+  key_id TEXT,
+  status TEXT NOT NULL CHECK (status IN ('queued','running','started','failed')),
+  message TEXT NOT NULL DEFAULT '',
+  requested_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `;
 
 function open(file) {

@@ -29,6 +29,7 @@ function createApp(opts = {}) {
     setupToken: opts.setupToken ?? process.env.MESHGATE_SETUP_TOKEN ?? '',
     backupDir: opts.backupDir ?? process.env.MESHGATE_BACKUP_DIR ?? null,  // local fallback when no S3 storage is set
     resticBin: opts.resticBin ?? null,
+    ouiFile: opts.ouiFile ?? null, // MAC vendor list (scripts/fetch-oui.js writes server/vendor/oui.txt)
   };
   const db = open(cfg.dbPath);
   const bus = new EventEmitter();
@@ -791,6 +792,10 @@ function createApp(opts = {}) {
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fs.statSync(exe).size });
       return fs.createReadStream(exe).pipe(res);
     }
+    if (pathname === '/agent/install.ps1') { // one-step Windows install (also used by the network scanner's "Install agent")
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache' });
+      return fs.createReadStream(path.join(__dirname, '..', 'agent', 'install.ps1')).pipe(res);
+    }
     if (pathname === '/agent/meshgate-agent.js') {
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-disposition': 'attachment; filename="meshgate-agent.js"' });
       return fs.createReadStream(AGENT).pipe(res);
@@ -854,6 +859,9 @@ function createApp(opts = {}) {
   const backup = require('./backup').install({ route, db, cfg, requireRole, HttpError, bad, audit, nodeAuth, bus, U, server });
   hooks.backupRest = backup.rest;
 
+  // ---- network discovery (per-site scanners, device inventory, device up/down)
+  const network = require('./network').install({ route, db, cfg, requireRole, HttpError, bad, audit, nodeAuth, bus, U });
+
   // ---- monitoring (machine health from agent reports, alerts)
   const monitor = require('./monitoring').install({ route, db, requireRole, HttpError, bad, audit, U, ONLINE_MS });
   hooks.onPoll = monitor.onPoll;
@@ -872,9 +880,9 @@ function createApp(opts = {}) {
   };
   const sweeper = setInterval(sweep, 60_000);
   sweeper.unref();
-  server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); backup.shutdown(); });
+  server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); backup.shutdown(); network.shutdown(); });
 
-  return { server, db, cfg, sweep, monitor, backup };
+  return { server, db, cfg, sweep, monitor, backup, network };
 }
 
 module.exports = { createApp };

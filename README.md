@@ -154,6 +154,23 @@ File backup covers Windows machines (Linux to follow). It is built on [restic](h
 - The hosting installer installs restic on the server and downloads restic for Windows, verified against the release's `SHA256SUMS`. Elsewhere, run `node scripts/fetch-restic.js`.
 - Agents download restic from the server and check its SHA-256 before using it.
 
+## Network discovery
+
+**Network** lists every device on each customer site's LAN, like Atera's network scanner. Pick one machine per site as its scanner, preferably a Windows PC or server that is always on. **Scan now** then sweeps that machine's LAN (or the subnets you list, up to 4096 addresses). The sweep uses ping, the ARP table, common TCP ports, reverse DNS, NetBIOS names and SNMP v2c. For each device you get:
+
+- its IP address, MAC address and maker (from the IEEE registry, which the hosting installer downloads with `scripts/fetch-oui.js`)
+- its open ports and a guessed type (printer, switch, camera, Windows PC…)
+- if it answers SNMP: model, serial number, interfaces and printer toner levels
+
+Other features:
+
+- **New devices:** the first scan is the baseline. Devices that later scans find for the first time are marked *new*, and an alert appears on the Monitoring page.
+- **Watch a device:** the scanner pings it every minute. After three missed checks a critical alert opens, and it closes when the device answers again.
+- **Remote desktop:** open RDP, VNC or SSH ports can be added as remote desktop targets. This works when the device runs the agent, or when its LAN is shared through a site gateway.
+- **Install agent:** from a Windows scanner, Meshgate can install the agent on a Windows PC remotely. It uses an administrator account through WMI, falling back to WinRM, and a one-time auth key. The password is used once and never stored. The PC must allow remote management (domain PCs usually do). The same installer also works by hand: Add device → Windows → "One step".
+
+Community strings are stored encrypted and never sent back to the browser. Network pages are for admins only.
+
 ## Screen sharing
 
 Screen sharing works like RemotePC: you see and control the screen of the person signed in to a Windows machine, from your browser. It needs nothing on the computer beyond the Meshgate agent (Node.js 22+), and it works on Windows Home.
