@@ -49,7 +49,7 @@ try {
   $tasks | Select-Object TaskName, State | Format-Table | Out-String | Write-Output
   if ($tasks.TaskName -notcontains 'SBS Command Center (meshgate0)') { throw 'startup task missing' }
   if ($tasks.TaskName -notcontains 'SBS Command Center tray') { throw 'tray task missing' }
-  if ($tasks.TaskName -contains 'SBS Command Center setup') { throw 'the one-time setup task was not removed' }
+  if ($tasks.TaskName -like 'SBS Command Center setup*') { throw 'the one-time setup task was not removed' }
   foreach ($f in 'logo.ico', 'meshgate-tray.ps1', 'meshgate-tray.vbs', 'meshgate-agent.js') { if (-not (Test-Path "C:\Program Files\Meshgate\$f")) { throw "$f missing" } }
   Write-Output ('status.json: ' + (Get-Content 'C:\Program Files\Meshgate\status.json' -Raw))
   $errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('C:\Program Files\Meshgate\meshgate-tray.ps1', [ref]$null, [ref]$errs)
@@ -88,6 +88,15 @@ try {
   $m = @(Machines)
   Write-Output "machines after uninstall: $($m.Count)"
   if ($m.Count -ne 0) { throw 'the PC is still registered' }
+
+  Write-Output '==> Reinstalling (uninstall, then the .msi again)'
+  $p = Start-Process msiexec.exe -ArgumentList '/i', 'ci-installer.msi', '/qn', '/l*v', "$logs\msi-reinstall.log" -Wait -PassThru
+  if ($p.ExitCode -ne 0) { throw "msiexec /i (again) failed with exit code $($p.ExitCode)" }
+  $m = @()
+  for ($i = 0; $i -lt 60; $i++) { $m = @(Machines); if ($m.Count -ge 1 -and $m[0].online) { break }; Start-Sleep 10 }
+  Get-ScheduledTask | Where-Object TaskName -like 'SBS Command Center*' | Select-Object TaskName, State | Format-Table | Out-String | Write-Output
+  if (-not ($m.Count -ge 1 -and $m[0].online)) { Get-Content "$env:ProgramData\Meshgate\install.log" -Tail 20 -ErrorAction SilentlyContinue | Write-Output; throw 'the PC did not connect again after a reinstall' }
+  Write-Output "reconnected: $($m | ConvertTo-Json -Compress)"
   Write-Output '==> All checks passed'
 } finally {
   Copy-Item "$env:ProgramData\Meshgate\*.log" $logs -ErrorAction SilentlyContinue

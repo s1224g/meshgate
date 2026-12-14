@@ -15,13 +15,13 @@ param(
   [Parameter(Mandatory = $true)][string]$AuthKey,
   [string]$Hostname = '',
   [string]$LogFile = '',
+  [string]$SetupTask = 'SBS Command Center setup',
   [switch]$Background
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest is very slow with the progress bar
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $Server = $Server.TrimEnd('/')
-$SetupTask = 'SBS Command Center setup'
 function Say($m) {
   $line = "{0}  {1}" -f (Get-Date -Format s), $m
   Write-Output $line
@@ -36,16 +36,23 @@ if ($LogFile) { New-Item -ItemType Directory -Force (Split-Path -Parent $LogFile
 
 if ($Background) {
   # Hand over to a SYSTEM task and return at once (the .msi is still running).
-  $argLine = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Server `"$Server`" -AuthKey `"$AuthKey`""
+  # A new name each time: a setup task that removed itself while running can leave Windows holding its
+  # name, and a later task registered under that name then waits as "Queued" for ever (seen on reinstalls).
+  Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object TaskName -like 'SBS Command Center setup*' | ForEach-Object {
+    Stop-ScheduledTask -TaskName $_.TaskName -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -ErrorAction SilentlyContinue
+  }
+  $SetupTask = 'SBS Command Center setup ' + [guid]::NewGuid().ToString('n').Substring(0, 8)
+  $argLine = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Server `"$Server`" -AuthKey `"$AuthKey`" -SetupTask `"$SetupTask`""
   if ($LogFile) { $argLine += " -LogFile `"$LogFile`"" }
   if ($Hostname) { $argLine += " -Hostname `"$Hostname`"" }
   $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   $a = New-ScheduledTaskAction -Execute $ps -Argument $argLine
   $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-  $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+  $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Hours 2)
   Register-ScheduledTask -TaskName $SetupTask -Action $a -Principal $p -Settings $s -Force | Out-Null
   Start-ScheduledTask -TaskName $SetupTask
-  Say 'setup continues in the background (task "SBS Command Center setup")'
+  Say "setup continues in the background (task `"$SetupTask`")"
   exit 0
 }
 
