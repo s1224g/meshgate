@@ -27,7 +27,7 @@ const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 // (screen sharing also uses node:net and node:crypto, required above)
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 
 // ---------- args ----------
 function parseArgs(argv) {
@@ -1875,6 +1875,64 @@ async function register(server) {
   return state;
 }
 
+// ---------- automatic updates ----------
+// The server says which agent it has (its SHA-256). When it differs from this file, the agent downloads it,
+// checks the hash and the syntax, replaces itself and restarts (the startup task or systemd starts it again).
+const SELF_FILE = P.resolve(process.argv[1] || '.');
+const fileHash = (f) => { try { return crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch { return null; } };
+const SELF_HASH = fileHash(SELF_FILE);
+const AS_SERVICE = WIN ? /systemprofile|^SYSTEM$/i.test(`${process.env.USERPROFILE || ''}`) || /\$$/.test(process.env.USERNAME || '') : !!process.env.INVOCATION_ID;
+let updating = false, updateFailedAt = 0;
+async function maybeUpdate(server, info) {
+  if (DRY || args['no-auto-update'] || args.once || !AS_SERVICE || !info?.sha256 || !SELF_HASH || info.sha256 === SELF_HASH || updating) return;
+  if (Date.now() - updateFailedAt < 3600_000) return; // tried and failed: retry in an hour
+  updating = true;
+  try {
+    const res = await fetch(`${server}${info.url || '/agent/meshgate-agent.js'}`);
+    if (!res.ok) throw new Error(`download failed (HTTP ${res.status})`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (crypto.createHash('sha256').update(buf).digest('hex') !== info.sha256) throw new Error('the download does not match the server\'s fingerprint');
+    const tmp = `${SELF_FILE}.new.js`; // node --check wants a .js name
+    fs.writeFileSync(tmp, buf);
+    try { execFileSync(process.execPath, ['--check', tmp], { stdio: 'pipe', windowsHide: true }); } catch (e) {
+      fs.rmSync(tmp, { force: true });
+      throw new Error(`the new agent does not parse: ${String(e.stderr || e.message).trim().split('\n').slice(0, 3).join(' ')}`);
+    }
+    fs.copyFileSync(SELF_FILE, `${SELF_FILE}.old`);
+    fs.renameSync(tmp, SELF_FILE);
+    log(`agent updated (${SELF_HASH.slice(0, 8)} -> ${info.sha256.slice(0, 8)}); restarting`);
+    if (WIN) {
+      // Start the startup task again once this process has gone. It must come from a task of its own: anything
+      // this process starts belongs to the startup task, which Windows then still counts as running.
+      const ps = P.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const inner = `Start-Sleep 5; Start-ScheduledTask -TaskName ${psQuote(TASK())}; Unregister-ScheduledTask -TaskName ${psQuote(RESTART_TASK)} -Confirm:$false`;
+      powershell([
+        `$a = New-ScheduledTaskAction -Execute ${psQuote(ps)} -Argument ${psQuote(`-NoProfile -NonInteractive -WindowStyle Hidden -Command "${inner}"`)}`,
+        "$p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest",
+        `Register-ScheduledTask -TaskName ${psQuote(RESTART_TASK)} -Action $a -Principal $p -Force | Out-Null`,
+        `Start-ScheduledTask -TaskName ${psQuote(RESTART_TASK)}`,
+      ].join('\n'));
+    }
+    setTimeout(() => process.exit(0), 500); // Windows: the restart task above; Linux: systemd (Restart=always)
+  } catch (e) {
+    updateFailedAt = Date.now();
+    log(`agent update skipped: ${e.message}`);
+  } finally { updating = false; }
+}
+// After an update the tray script may be new: refresh the files and restart the tray icons of signed-in users.
+async function refreshTray(server) {
+  if (!WIN || DRY || !AS_SERVICE) return;
+  const ps1 = P.join(AGENT_DIR, 'meshgate-tray.ps1');
+  const before = readFile(ps1);
+  await ensureTrayFiles(server);
+  if (before === null || before === readFile(ps1)) return;
+  log('tray icon updated; restarting it for signed-in users');
+  powershell([
+    "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.CommandLine -like '*meshgate-tray.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
+    `Start-ScheduledTask -TaskName ${psQuote(TRAY_TASK)} -ErrorAction SilentlyContinue`,
+  ].join('\n'), { ignore: true });
+}
+
 async function up() {
   checkWindows();
   if (WIN && RD) throw new Error('the remote-desktop gateway (--rd-gateway) runs on Linux only');
@@ -1883,12 +1941,14 @@ async function up() {
   const server = String(args.server || state?.server || '').replace(/\/$/, '');
   if (!server) throw new Error('--server is required the first time');
   if (!state || state.server !== server) state = await register(server);
+  log(`agent ${VERSION} build ${(SELF_HASH || '?').slice(0, 8)} running${AS_SERVICE ? ' as a service (updates itself)' : ''}`);
   if (RD) rdLoop(state, server).catch((e) => log(`remote-desktop gateway stopped: ${e.message}`));
   if (SCREEN) screenLoop(state, server).catch((e) => log(`screen sharing stopped: ${e.message}`));
   if (BACKUP) backupLoop(state, server).catch((e) => log(`file backup stopped: ${e.message}`));
   if (PROTECT) await startProtection();
   if (NETSCAN) netLoop(state, server).catch((e) => log(`network discovery stopped: ${e.message}`));
   if (SUPPORT_DIR && !args.once) supportLoop(state, server).catch((e) => log(`support requests stopped: ${e.message}`));
+  refreshTray(server).catch((e) => log(`tray refresh failed: ${e.message}`));
   let hash = null;
   let backoff = 2000;
   let self = null;
@@ -1900,6 +1960,7 @@ async function up() {
         body: { hash, wait: !!hash, endpoints: localEndpoints(listenPort()), listenPort: listenPort(), advertiseRoutes: routesArg(), version: VERSION, os: `${os.type()} ${os.release()}`, metrics: args['no-metrics'] ? undefined : collectMetrics() },
       });
       backoff = 2000;
+      if (r.agent) maybeUpdate(server, r.agent);
       if (r.disabled) { if (hash !== 'disabled') { log('this machine was disabled by an admin; tunnel removed'); teardown(); } hash = 'disabled'; }
       else if (!r.unchanged) {
         if (r.netmap.vpn === false) {
@@ -1925,6 +1986,7 @@ async function up() {
 }
 
 const TASK = () => `SBS Command Center (${IFACE})`;
+const RESTART_TASK = 'SBS Command Center restart'; // one-time, after an update
 const OLD_TASK = () => `Meshgate (${IFACE})`; // the name before the rename: removed on install
 
 function installService(trayVbs) {
@@ -1994,7 +2056,7 @@ WantedBy=multi-user.target
 function uninstallService() {
   if (WIN) {
     const out = powershell([
-      ...[TASK(), OLD_TASK(), TRAY_TASK].flatMap((name) => [
+      ...[TASK(), OLD_TASK(), TRAY_TASK, RESTART_TASK].flatMap((name) => [
         `Stop-ScheduledTask -TaskName ${psQuote(name)} -ErrorAction SilentlyContinue`,
         `Unregister-ScheduledTask -TaskName ${psQuote(name)} -Confirm:$false -ErrorAction SilentlyContinue`]),
       `$left = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { @(${[TASK(), OLD_TASK(), TRAY_TASK].map(psQuote).join(', ')}) -contains $_.TaskName })`,

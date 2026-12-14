@@ -217,6 +217,13 @@ Replies are threaded back to the right ticket. Every reply address is signed. A 
 
 New emails open tickets for the sender's customer. The customer is found by the sender's login, then by the customer's **ticket email domains** (set in that customer's Settings). Anything else lands under the provider, where a technician moves it to the right customer. Automatic replies and duplicate deliveries are ignored.
 
+## Automatic agent updates
+
+Agents installed as a service (Windows startup task, Linux systemd) update themselves. With each check-in the server says which agent it has. When a PC's copy differs, it downloads the new one, checks its fingerprint and that it parses, keeps the old copy as `meshgate-agent.js.old`, and restarts within about a minute. The tray icon restarts too when it changed. Updating the server (`deploy/install.sh`) is all it takes.
+
+- Turn it off for one machine with `--no-auto-update` on its agent, or for everything with `MESHGATE_AGENT_AUTO_UPDATE=false` in the server's environment.
+- Agents from before version 1.1.0 can't update themselves: reinstall those PCs once (uninstall, then the customer's current .msi).
+
 ## Windows installer (.msi) per customer
 
 Every organization has its own Windows installer. Get it from **Customers → Download installer** or **Add device → Download .msi**. Double-click it on a PC, or deploy it silently with `msiexec /i SBS-Command-Center-<customer>.msi /qn` through Group Policy, Intune or another RMM.
