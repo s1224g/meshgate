@@ -357,9 +357,11 @@ function teardownLinux() {
 // interface is set to the Public profile, so anything not allowed is blocked.
 const psQuote = (v) => `'${String(v).replace(/'/g, "''")}'`;
 
-function powershell(script) {
+function powershell(script, opts) {
   if (DRY) { console.log(`  $ powershell <<EOF\n${script.replace(/^/gm, '    ')}\n    EOF`); return ''; }
-  return sh('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]);
+  // No progress records: with redirected output they arrive as CLIXML on stderr and look like errors.
+  const full = `$ProgressPreference = 'SilentlyContinue'\n${script}`;
+  return sh('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(full, 'utf16le').toString('base64')], opts);
 }
 
 function windowsFirewallScript(nm) {
@@ -429,7 +431,8 @@ function teardownWindows() {
   sh(P.join(WG_DIR, 'wireguard.exe'), ['/uninstalltunnelservice', IFACE], { ignore: true });
   windowsRoutes = null;
   if (!DRY) fs.rmSync(routesFile(), { force: true });
-  powershell("Get-NetFirewallRule -Group 'Meshgate' -ErrorAction SilentlyContinue | Remove-NetFirewallRule");
+  // Best effort: a failure here must not stop the rest of a logout or uninstall.
+  powershell("Get-NetFirewallRule -Group 'Meshgate' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue", { ignore: true });
 }
 
 function checkWindows() {
@@ -1839,8 +1842,8 @@ async function main() {
     case 'logout': {
       const s = loadState();
       if (s) await api(s.server, '/api/agent/v1/logout', { token: s.nodeToken }).catch((e) => log(`server: ${e.message}`));
-      teardown();
-      if (WIN) uninstallService();
+      try { teardown(); } catch (e) { log(`removing the tunnel: ${e.message}`); }
+      if (WIN) uninstallService(); // always, even if the steps before failed
       for (const f of [STATE, P.join(STATE_DIR, `${IFACE}.conf`), P.join(STATE_DIR, `${IFACE}.wg.conf`)]) fs.rmSync(f, { force: true });
       return log('logged out and removed this machine');
     }
