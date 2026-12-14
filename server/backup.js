@@ -572,7 +572,27 @@ function install(deps) {
   const timer = setInterval(() => { try { staleCheck(); runRetention(); } catch (e) { console.error('backup check failed', e); } }, 10 * 60_000);
   timer.unref();
 
+  // Bytes stored per organization (for billing): every object of every repository. Cached for 6 hours.
+  let usageCache = { at: 0, map: new Map() };
+  async function usage() {
+    if (U.now() - usageCache.at < 6 * 3600_000) return usageCache.map;
+    const map = new Map();
+    let st;
+    try { st = storage(); } catch { return map; } // storage not configured
+    for (const r of db.all('SELECT id, tenant_id FROM backup_repos')) {
+      let bytes = 0;
+      for (const type of TYPES) {
+        try { for (const o of await st.list(`${r.tenant_id}/${r.id}/${type}/`)) bytes += o.size || 0; } catch { /* skip */ }
+      }
+      try { bytes += (await st.head(`${r.tenant_id}/${r.id}/config`)) || 0; } catch { /* none */ }
+      map.set(r.tenant_id, (map.get(r.tenant_id) || 0) + bytes);
+    }
+    usageCache = { at: U.now(), map };
+    return map;
+  }
+
   return {
+    usage,
     rest,
     staleCheck,
     shutdown: () => clearInterval(timer),

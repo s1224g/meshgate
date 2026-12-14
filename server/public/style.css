@@ -254,3 +254,9 @@ button.svc:hover:not(:disabled) { border-color: var(--accent); }
   background: var(--side); border: 1px solid #22385c; border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
 .nav .subnav.fly a { padding: 8px 12px; }
 .nav .item.grp:focus-visible { outline: 2px solid #8cc4ee; }
+
+/* billing */
+tr.billcust td { background: var(--soft); border-top: 2px solid var(--line); }
+tr.billline td:first-child { padding-left: 28px; }
+a.button { display: inline-flex; align-items: center; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font-weight: 600; }
+a.button:hover { background: var(--soft); text-decoration: none; }

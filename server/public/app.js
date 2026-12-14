@@ -122,7 +122,7 @@ async function render() {
   if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)/.exec(hash))) {
     const page = m[2] || 'machines';
-    const pages = { dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, monitoring: monitoringPage, protect: protectPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, monitoring: monitoringPage, protect: protectPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -210,6 +210,7 @@ const ICON = {
   backup: () => [svg('path', { d: 'M7.2 17.5a4 4 0 0 1-.5-8A5.5 5.5 0 0 1 17.3 9a3.8 3.8 0 0 1 .3 8.5' }), svg('path', { d: 'M12 12v8M9 14.8l3-3 3 3' })],
   admin: () => [svg('path', { d: 'M4 7h4.5M12.5 7H20M4 17h9.5M17.5 17H20' }), svg('circle', { cx: 10.5, cy: 7, r: 2 }), svg('circle', { cx: 15.5, cy: 17, r: 2 })],
   add: () => [svg('path', { d: 'M12 5v14M5 12h14' })],
+  billing: () => [svg('rect', { x: 3, y: 6, width: 18, height: 13, rx: 2 }), svg('path', { d: 'M3 10h18M16 14.5h2' }), svg('path', { d: 'M6 6V5a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 18 5v1' })],
   chevron: () => [svg('path', { d: 'm9.5 6.5 5.5 5.5-5.5 5.5' })],
 };
 const icon = (k, cls = 'ico') => svg('svg', { viewBox: '0 0 24 24', class: cls, 'aria-hidden': 'true' }, ICON[k]());
@@ -248,6 +249,7 @@ function navMenu(t, tid, page, admin) {
       item({ p: 'dashboard', label: 'Dashboard', ic: 'dashboard' }),
       item({ p: 'tickets', label: 'Tickets', ic: 'tickets', count: t.stats.tickets }),
       staff && item({ p: 'customers', label: 'Customers', ic: 'customers', href: `#/t/${prov}/customers` }),
+      staff && item({ p: 'billing', label: 'Billing', ic: 'billing', href: `#/t/${prov}/billing` }),
       item({ p: 'machines', label: 'Devices', ic: 'devices' }),
       item({ p: 'monitoring', label: 'Alerts', ic: 'alerts', count: t.stats.openAlerts }),
       item({ p: 'protect', label: 'Antivirus', ic: 'antivirus' }),
@@ -1293,6 +1295,81 @@ async function dashboardPage(main, t, admin) {
       prioChip(x.priority), h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, `#${x.number} ${x.subject}`), h('div', { class: 'sub' }, [x.customer !== t.name && x.customer, x.assignee || 'Unassigned'].filter(Boolean).join(' · '))), h('span', { class: 'sub' }, ago(x.updatedAt)))),
     'No open tickets.', h('a', { href: `#/t/${t.id}/tickets`, class: 'small' }, 'All tickets'))));
   state.timer = setInterval(() => { if (!modal.open) render(); }, 30_000);
+}
+
+// ---------- billing ----------
+const billState = { month: '' };
+async function billingPage(main, t) {
+  const now = new Date().toISOString().slice(0, 7);
+  const month = billState.month || now;
+  const d = await api('GET', `/api/billing?month=${month}`);
+  const money = (n, max = 2) => new Intl.NumberFormat(undefined, { style: 'currency', currency: d.currency, maximumFractionDigits: max }).format(n);
+  const months = Array.from({ length: 13 }, (_, i) => { const x = new Date(); x.setUTCDate(1); x.setUTCMonth(x.getUTCMonth() - i); return x.toISOString().slice(0, 7); });
+  const sel = h('select', { style: 'width:auto', onchange: (e) => { billState.month = e.target.value; render(); } },
+    months.map((m) => h('option', { value: m, selected: m === month }, new Date(`${m}-15`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) + (m === now ? ' (so far)' : ''))));
+  main.append(header('Billing', 'Add-ons for each customer, priced per device, per GB, per site or per seat. Each month is billed on its busiest day.',
+    sel, h('a', { class: 'button', href: `/api/billing/export.csv?month=${month}` }, 'Export CSV'), h('button', { class: 'primary', onclick: () => pricesModal(d) }, 'Prices')));
+  const unpriced = Object.keys(d.builtin).filter((k) => !d.prices[k]);
+  if (unpriced.length === Object.keys(d.builtin).length && !d.addons.length) main.append(h('div', { class: 'secret' }, 'Set your prices first (Prices).'));
+  main.append(h('div', { class: 'stats' },
+    [[money(d.total), d.current ? 'This month so far' : 'Total'], [d.customers.filter((c) => c.total > 0).length, 'Customers billed'],
+      [money(d.customers.length ? d.total / Math.max(1, d.customers.filter((c) => c.total > 0).length) : 0), 'Average per customer']]
+      .map(([n, l]) => h('div', { class: 'stat' }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
+  main.append(h('div', { class: 'tablewrap' }, d.customers.length ? h('table', {},
+    h('thead', {}, h('tr', {}, ['Customer / item', 'Quantity', 'Price', 'Amount', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.customers.flatMap((c) => [
+      h('tr', { class: 'billcust' }, h('td', {}, h('div', { class: 'name' }, c.name)), h('td', {}), h('td', {}), h('td', { class: 'name' }, money(c.total)),
+        h('td', { style: 'text-align:right' }, h('button', { class: 'sm', onclick: () => customerPricesModal(d, c) }, 'Special prices & seats'))),
+      ...(c.lines.length ? c.lines.map((l) => h('tr', { class: 'billline' },
+        h('td', {}, l.label, l.special && h('span', { class: 'chip accent', style: 'margin-left:6px' }, 'special price')),
+        h('td', {}, `${l.quantity} ${l.unit}${l.quantity === 1 || l.unit === 'GB' ? '' : 's'}`),
+        h('td', { class: 'sub' }, `${money(l.price, 4)} / ${l.unit}`),
+        h('td', {}, money(l.amount)), h('td', {})))
+        : [h('tr', { class: 'billline' }, h('td', { class: 'sub', colspan: 5 }, 'Nothing billable this month.'))]),
+    ]))) : h('div', { class: 'empty' }, 'No customers yet.')));
+}
+
+function pricesModal(d) {
+  const err = h('div');
+  const inputs = Object.fromEntries(Object.entries(d.builtin).map(([k]) => [k, h('input', { type: 'number', min: 0, step: '0.01', value: d.prices[k] ?? 0, style: 'width:110px' })]));
+  const addons = d.addons.map((a) => ({ ...a }));
+  const list = h('div');
+  const drawAddons = () => list.replaceChildren(...addons.map((a, i) => h('div', { class: 'row', style: 'margin-bottom:6px;flex-wrap:nowrap' },
+    h('input', { type: 'text', value: a.name, placeholder: 'DriveStrike', oninput: (e) => { a.name = e.target.value; } }),
+    h('input', { type: 'number', min: 0, step: '0.01', value: a.price, style: 'width:110px', oninput: (e) => { a.price = e.target.value; } }),
+    h('span', { class: 'sub' }, 'per'), h('input', { type: 'text', value: a.unit || 'seat', style: 'width:90px', oninput: (e) => { a.unit = e.target.value; } }),
+    h('button', { class: 'ghost', title: 'Remove', onclick: () => { addons.splice(i, 1); drawAddons(); } }, '✕'))));
+  drawAddons();
+  openModal('Prices', err,
+    h('p', { class: 'muted small' }, 'Your default monthly prices. Give a customer different prices with "Special prices & seats".'),
+    h('table', {}, h('tbody', {}, Object.entries(d.builtin).map(([k, b]) => h('tr', {}, h('td', {}, b.label), h('td', {}, inputs[k]), h('td', { class: 'sub' }, `per ${b.unit} per month`,
+      k === 'storage' ? ' (all of a customer\'s backups)' : k === 'network' ? ' (one scanner per site)' : ' (with this service on)'))))),
+    h('h3', { style: 'margin-top:16px' }, 'Your own add-ons'),
+    h('p', { class: 'muted small' }, 'Services you provide outside SBS Command Center, like DriveStrike. Set each customer\'s seats under "Special prices & seats".'),
+    list, h('button', { class: 'sm', onclick: () => { addons.push({ name: '', price: 0, unit: 'seat' }); drawAddons(); } }, '+ Add-on'),
+    h('div', { class: 'row', style: 'margin-top:16px' }, h('button', { class: 'primary', onclick: action(async () => {
+      await api('PUT', '/api/billing/prices', { prices: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, +i.value || 0])), addons: addons.map((a) => ({ id: a.id, name: a.name, price: +a.price || 0, unit: a.unit })) });
+      toast('Prices saved'); closeModal(); render();
+    }, err) }, 'Save')));
+}
+
+async function customerPricesModal(d, c) {
+  const err = h('div');
+  const cur = (await api('GET', `/api/billing/customers/${c.id}`)).overrides;
+  const price = (item, dflt) => h('input', { type: 'number', min: 0, step: '0.01', value: cur[item]?.price ?? '', placeholder: `${dflt} (default)`, style: 'width:130px' });
+  const rows = [
+    ...Object.entries(d.builtin).map(([k, b]) => ({ item: k, label: b.label, unit: b.unit, price: price(k, d.prices[k] ?? 0) })),
+    ...d.addons.map((a) => ({ item: a.id, label: a.name, unit: a.unit, price: price(a.id, a.price), qty: h('input', { type: 'number', min: 0, step: '1', value: cur[a.id]?.quantity ?? '', placeholder: '0', style: 'width:90px' }) })),
+  ];
+  openModal(`${c.name}: special prices & seats`, err,
+    h('p', { class: 'muted small' }, 'Leave a price empty to use your default. Device counts, storage and sites are counted automatically; enter seats for your own add-ons.'),
+    h('table', {}, h('thead', {}, h('tr', {}, ['Item', 'Price', 'Seats'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, rows.map((r) => h('tr', {}, h('td', {}, r.label, h('div', { class: 'sub' }, `per ${r.unit}`)), h('td', {}, r.price), h('td', {}, r.qty || h('span', { class: 'sub' }, 'automatic')))))),
+    h('button', { class: 'primary', style: 'margin-top:14px', onclick: action(async () => {
+      const overrides = Object.fromEntries(rows.map((r) => [r.item, { price: r.price.value === '' ? null : +r.price.value, ...(r.qty ? { quantity: r.qty.value === '' ? null : +r.qty.value } : {}) }]));
+      await api('PUT', `/api/billing/customers/${c.id}`, { overrides });
+      toast('Saved'); closeModal(); render();
+    }, err) }, 'Save'));
 }
 
 // ---------- tickets ----------
