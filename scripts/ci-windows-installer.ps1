@@ -1,0 +1,62 @@
+# CI only (.github/workflows/test.yml): installs the per-customer .msi on a real
+# Windows machine against a server running here, checks what it set up, then
+# uninstalls it and checks that it is all gone. One script, because GitHub
+# stops background processes (our server) at the end of each workflow step.
+$ErrorActionPreference = 'Stop'
+$logs = Join-Path $PWD 'ci-logs'
+New-Item -ItemType Directory -Force $logs | Out-Null
+$db = Join-Path $env:RUNNER_TEMP 'ci.db'
+$env:MESHGATE_DB = $db
+$env:PORT = '8080'
+$server = Start-Process -FilePath node -ArgumentList 'server/server.js' -RedirectStandardOutput "$logs\server.log" -RedirectStandardError "$logs\server.err.log" -WindowStyle Hidden -PassThru
+function Machines { node scripts/ci-msi.js machines | ConvertFrom-Json }
+try {
+  for ($i = 0; $i -lt 30; $i++) { try { Invoke-RestMethod http://127.0.0.1:8080/api/config | Out-Null; break } catch { Start-Sleep 1 } }
+  node scripts/ci-msi.js seed $db
+  if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
+
+  Write-Output '==> Installing the .msi silently (as an RMM or Group Policy would)'
+  $p = Start-Process msiexec.exe -ArgumentList '/i', 'ci-installer.msi', '/qn', '/l*v', "$logs\msi-install.log" -Wait -PassThru
+  Write-Output "msiexec exit code: $($p.ExitCode)"
+  if ($p.ExitCode -ne 0) { throw 'msiexec /i failed' }
+  $arp = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -like 'SBS Command Center*'
+  $arp | Select-Object DisplayName, DisplayVersion, Publisher, DisplayIcon | Format-List | Out-String | Write-Output
+  if (-not $arp) { throw 'not listed in Apps / Programs and Features' }
+
+  Write-Output '==> Waiting for the PC to register (setup runs in the background)'
+  $m = @()
+  for ($i = 0; $i -lt 90; $i++) {
+    $m = @(Machines)
+    if ($m.Count -ge 1 -and $m[0].online) { Write-Output "registered: $($m | ConvertTo-Json -Compress)"; break }
+    Start-Sleep 10
+  }
+  Get-Content "$env:ProgramData\Meshgate\install.log" -ErrorAction SilentlyContinue | Write-Output
+  if (-not ($m.Count -ge 1 -and $m[0].online)) { throw 'the PC did not register within 15 minutes' }
+
+  Write-Output '==> Tasks, tray files, tunnel'
+  Start-Sleep 20
+  $tasks = @(Get-ScheduledTask | Where-Object TaskName -like 'SBS Command Center*')
+  $tasks | Select-Object TaskName, State | Format-Table | Out-String | Write-Output
+  if ($tasks.TaskName -notcontains 'SBS Command Center (meshgate0)') { throw 'startup task missing' }
+  if ($tasks.TaskName -notcontains 'SBS Command Center tray') { throw 'tray task missing' }
+  if ($tasks.TaskName -contains 'SBS Command Center setup') { throw 'the one-time setup task was not removed' }
+  foreach ($f in 'logo.ico', 'meshgate-tray.ps1', 'meshgate-tray.vbs', 'meshgate-agent.js') { if (-not (Test-Path "C:\Program Files\Meshgate\$f")) { throw "$f missing" } }
+  Write-Output ('status.json: ' + (Get-Content 'C:\Program Files\Meshgate\status.json' -Raw))
+  Get-NetAdapter | Where-Object Name -like 'meshgate*' | Format-Table Name, Status | Out-String | Write-Output
+
+  Write-Output '==> Uninstalling'
+  $p = Start-Process msiexec.exe -ArgumentList '/x', 'ci-installer.msi', '/qn', '/l*v', "$logs\msi-uninstall.log" -Wait -PassThru
+  Write-Output "msiexec exit code: $($p.ExitCode)"
+  if ($p.ExitCode -ne 0) { throw 'msiexec /x failed' }
+  Start-Sleep 5
+  $left = @(Get-ScheduledTask | Where-Object TaskName -like 'SBS Command Center*')
+  if ($left.Count) { $left | Format-Table TaskName | Out-String | Write-Output; throw 'tasks left behind' }
+  if (Test-Path 'C:\Program Files\SBS Command Center\install.ps1') { throw 'installer files left behind' }
+  $m = @(Machines)
+  Write-Output "machines after uninstall: $($m.Count)"
+  if ($m.Count -ne 0) { throw 'the PC is still registered' }
+  Write-Output '==> All checks passed'
+} finally {
+  Copy-Item "$env:ProgramData\Meshgate\*.log" $logs -ErrorAction SilentlyContinue
+  Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+}
