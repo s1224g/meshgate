@@ -115,6 +115,18 @@ Windows machines report drives (C:, D:, …), memory, CPU, uptime and services l
 
 Not yet: macOS agents, checks for network equipment (ping, ports, HTTP, SNMP), and email or Slack notifications.
 
+## Screen sharing
+
+Screen sharing works like RemotePC: you see and control the screen of the person signed in to a Windows machine, from your browser. It needs nothing on the computer beyond the Meshgate agent (Node.js 22+), and it works on Windows Home.
+
+- **How it connects.** The agent runs as SYSTEM, so for each session it starts a small helper inside the signed-in user's session. The helper captures the screen and sends only the 128×128 tiles that changed, as JPEG, at up to about 10 frames per second. It also types and clicks for the viewer. Everything goes through the agent's outbound connection; nothing listens on the network.
+- **Consent.** By default the person at the computer gets an **Allow / Deny** prompt (it declines by itself after 30 s). Admins can switch the organization to **unattended**. Either way, a red "Your screen is being shared with …" bar with a **Stop sharing** button stays on screen for the whole session. The bar is hidden from the capture itself.
+- **Who can view.** Admins can view every machine. People can view their own (untagged) machines. Sessions are logged and audited.
+- **Keyboard.** Keys are sent as PC scan codes, so the remote keyboard layout applies. **Type text** sends a whole string.
+- **Not yet supported:** the lock screen and UAC prompts (Windows shows them on a protected desktop), multiple monitors (only the primary one is shared), Ctrl+Alt+Del, clipboard sync, file transfer, and macOS/Linux screens.
+
+If something fails on the computer, the reason appears in the viewer window. The helper also logs to `%TEMP%\meshgate-screen.log` for the signed-in user.
+
 ## Remote desktop
 
 Remote desktop works like RemotePC, but over your own mesh. Users click **Connect** in the console, and the computer's screen opens in a new browser tab.

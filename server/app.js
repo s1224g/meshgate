@@ -752,7 +752,13 @@ function createApp(opts = {}) {
     route, db, cfg, requireRole, ROLE_RANK, HttpError, bad, audit, bump, nodeAuth, bus, clientIp, U,
   });
   hooks.extraAcls = rd.extraAcls;
-  server.on('upgrade', rd.onUpgrade);
+
+  // ---- screen sharing (agent captures the signed-in user's screen)
+  const screen = require('./screen').install({ route, db, requireRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, bus, clientIp, U });
+  server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => socket.destroy());
+    if (!screen.onUpgrade(req, socket)) rd.onUpgrade(req, socket, head);
+  });
 
   // ---- monitoring (machine health from agent reports, alerts)
   const monitor = require('./monitoring').install({ route, db, requireRole, HttpError, bad, audit, U, ONLINE_MS });
@@ -772,7 +778,7 @@ function createApp(opts = {}) {
   };
   const sweeper = setInterval(sweep, 60_000);
   sweeper.unref();
-  server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); });
+  server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); });
 
   return { server, db, cfg, sweep, monitor };
 }

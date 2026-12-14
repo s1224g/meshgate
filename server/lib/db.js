@@ -196,6 +196,28 @@ CREATE TABLE IF NOT EXISTS mon_alerts (
   acked_by TEXT
 );
 CREATE INDEX IF NOT EXISTS mon_alerts_open ON mon_alerts(tenant_id, resolved_at);
+
+-- ---- Screen sharing (agent captures the signed-in user's screen) ----
+CREATE TABLE IF NOT EXISTS screen_settings (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  mode TEXT NOT NULL DEFAULT 'ask' CHECK (mode IN ('ask','unattended')),
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS screen_sessions (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  node_id TEXT,
+  node_name TEXT NOT NULL,
+  user_id TEXT,
+  user_email TEXT NOT NULL,
+  client_ip TEXT,
+  requested_at INTEGER NOT NULL,
+  connected_at INTEGER,
+  ended_at INTEGER,
+  end_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS screen_sessions_tenant ON screen_sessions(tenant_id, requested_at);
 `;
 
 function open(file) {

@@ -25,6 +25,7 @@ const path = require('node:path');
 const net = require('node:net');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
+// (screen sharing also uses node:net and node:crypto, required above)
 
 const VERSION = '1.0.0';
 
@@ -418,6 +419,544 @@ function rdTunnel(server, job, host, port) {
   sock.onclose = () => close();
 }
 
+// ---------- screen sharing (Windows) ----------
+// For each session the agent opens a WebSocket back to the control plane and a
+// one-time localhost socket for a helper that runs in the signed-in user's
+// session (the agent itself runs as SYSTEM, which cannot see the desktop). The
+// helper captures the screen, asks the person for permission when required,
+// shows a "being shared" bar, and injects mouse/keyboard input.
+// Agent <-> helper frames: [uint32 length][type][payload]; 1 = screen tile,
+// 2 = JSON text, 3 = the one-time secret (first frame).
+const SCREEN = !args['no-screen'] && !args.once && !!(args['screen-helper-cmd'] || (WIN && !DRY));
+
+function frame(type, payload) {
+  const b = Buffer.alloc(5 + payload.length);
+  b.writeUInt32BE(payload.length + 1, 0);
+  b[4] = type;
+  payload.copy(b, 5);
+  return b;
+}
+function frameReader(onFrame) {
+  let buf = Buffer.alloc(0);
+  return (chunk) => {
+    buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+    while (buf.length >= 4) {
+      const len = buf.readUInt32BE(0);
+      if (len < 1 || len > 32 * 1024 * 1024) throw new Error('bad frame from screen helper');
+      if (buf.length < 4 + len) break;
+      onFrame(buf[4], Buffer.from(buf.subarray(5, 4 + len)));
+      buf = buf.subarray(4 + len);
+    }
+  };
+}
+
+async function screenLoop(state, server) {
+  if (typeof WebSocket !== 'function') { log('screen sharing needs Node.js 22 or newer (built-in WebSocket); not available'); return; }
+  log('screen sharing available');
+  let backoff = 2000;
+  for (;;) {
+    try {
+      const r = await api(server, '/api/agent/v1/screen/poll', { token: state.nodeToken, body: {}, timeout: 40_000 });
+      backoff = 2000;
+      for (const job of r.jobs || []) screenSession(server, job);
+    } catch (e) {
+      if (e.status === 401) return;
+      await new Promise((res) => setTimeout(res, backoff));
+      backoff = Math.min(backoff * 2, 60_000);
+    }
+  }
+}
+
+function screenSession(server, job) {
+  log(`screen session ${job.sessionId} requested by ${job.viewer}${job.ask ? ' (asking the person at the computer)' : ''}`);
+  const secret = crypto.randomBytes(24).toString('hex');
+  const tunnel = new WebSocket(`${server.replace(/^http/, 'ws')}/api/agent/v1/screen/tunnel?token=${encodeURIComponent(job.tunnelToken)}`);
+  tunnel.binaryType = 'arraybuffer';
+  let sock = null, child = null, helperPid = null, closed = false, timer = null;
+  const status = (o) => { if (tunnel.readyState === 1) tunnel.send(JSON.stringify(o)); };
+  const srv = net.createServer((c) => {
+    if (sock) { c.destroy(); return; }
+    let authed = false;
+    const read = frameReader((type, payload) => {
+      if (!authed) {
+        const ok = type === 3 && payload.length === secret.length && crypto.timingSafeEqual(payload, Buffer.from(secret));
+        if (!ok) { c.destroy(); return; }
+        authed = true; sock = c; clearTimeout(timer); srv.close();
+        return;
+      }
+      if (tunnel.readyState !== 1) return;
+      if (type === 1) tunnel.send(payload);
+      else if (type === 2) tunnel.send(payload.toString('utf8'));
+    });
+    c.on('data', (d) => { try { read(d); } catch (e) { c.destroy(); close(e.message); } });
+    c.on('error', () => {});
+    c.on('close', () => { if (c === sock) close('helper exited'); });
+  });
+  function close(why) {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer);
+    if (why) log(`screen session ${job.sessionId}: ${why}`);
+    try { tunnel.close(); } catch { /* already closed */ }
+    sock?.destroy();
+    srv.close();
+    if (child && child.exitCode === null) child.kill();
+    if (helperPid) sh('taskkill.exe', ['/PID', String(helperPid), '/T', '/F'], { ignore: true });
+  }
+  tunnel.onmessage = (ev) => { if (typeof ev.data === 'string' && sock) sock.write(frame(2, Buffer.from(ev.data, 'utf8'))); };
+  tunnel.onclose = () => close();
+  tunnel.onerror = () => close('tunnel error');
+  tunnel.onopen = () => {
+    status({ t: 'status', s: 'starting', message: 'Starting screen capture on the computer...' });
+    srv.listen(0, '127.0.0.1', () => {
+      try { launchScreenHelper(srv.address().port, secret, job, (c) => { child = c; }, (pid) => { helperPid = pid; }); }
+      catch (e) { status({ t: 'error', message: `Could not start screen sharing: ${e.message}` }); close(e.message); return; }
+      timer = setTimeout(() => {
+        status({ t: 'error', message: 'Screen sharing did not start on the computer. Details: %TEMP%\\meshgate-screen.log on that computer.' });
+        close('helper did not connect');
+      }, 45_000);
+    });
+  };
+}
+
+function launchScreenHelper(port, secret, job, setChild, setPid) {
+  const viewer = Buffer.from(String(job.viewer || 'An administrator'), 'utf8').toString('base64');
+  const ask = job.ask ? '1' : '0';
+  if (args['screen-helper-cmd']) { // tests: a stand-in helper on any OS
+    setChild(require('node:child_process').spawn(process.execPath, [String(args['screen-helper-cmd']), '--port', String(port), '--secret', secret, '--viewer', viewer, '--ask', ask], { stdio: 'ignore' }));
+    return;
+  }
+  const dir = P.dirname(P.resolve(process.argv[1]));
+  const helper = writeIfChanged(P.join(dir, 'meshgate-screen.ps1'), SCREEN_HELPER_PS1);
+  const psExe = P.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const argv = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', helper, '-Port', String(port), '-Secret', secret, '-Viewer', viewer, '-Ask', ask];
+  const user = (os.userInfo().username || '').toUpperCase();
+  if (user === 'SYSTEM' || String(process.env.USERNAME || '').endsWith('$')) {
+    // Running as the startup task: start the helper inside the signed-in user's session.
+    const launcher = writeIfChanged(P.join(dir, 'meshgate-screen-launch.ps1'), SCREEN_LAUNCH_PS1);
+    const out = String(sh(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher,
+      '-Helper', helper, '-Port', String(port), '-Secret', secret, '-Viewer', viewer, '-Ask', ask]) || '').trim();
+    const m = /PID:(\d+)/.exec(out);
+    if (!m) throw new Error((/ERR:(.*)/.exec(out) || [null, out || 'no output'])[1]);
+    setPid(+m[1]);
+  } else {
+    setChild(require('node:child_process').spawn(psExe, argv, { stdio: 'ignore', windowsHide: true }));
+  }
+}
+
+function writeIfChanged(file, text) {
+  const body = `\ufeff${text}`; // BOM: Windows PowerShell 5.1 reads BOM-less scripts as ANSI
+  if (readFile(file) !== body) fs.writeFileSync(file, body);
+  return file;
+}
+
+// Starts a process in the active console session (called as SYSTEM).
+const SCREEN_LAUNCH_PS1 = String.raw`param([string]$Helper, [int]$Port, [string]$Secret, [string]$Viewer, [int]$Ask)
+$ErrorActionPreference = 'Stop'
+$ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$commandLine = '"' + $ps + '" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $Helper + '" -Port ' + $Port + ' -Secret ' + $Secret + ' -Viewer ' + $Viewer + ' -Ask ' + $Ask
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class MeshgateLaunch {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct STARTUPINFO {
+    public int cb; public string lpReserved; public string lpDesktop; public string lpTitle;
+    public int dwX; public int dwY; public int dwXSize; public int dwYSize; public int dwXCountChars; public int dwYCountChars;
+    public int dwFillAttribute; public int dwFlags; public short wShowWindow; public short cbReserved2;
+    public IntPtr lpReserved2; public IntPtr hStdInput; public IntPtr hStdOutput; public IntPtr hStdError;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct PROCESS_INFORMATION { public IntPtr hProcess; public IntPtr hThread; public int dwProcessId; public int dwThreadId; }
+  [DllImport("kernel32.dll")] static extern uint WTSGetActiveConsoleSessionId();
+  [DllImport("wtsapi32.dll", SetLastError = true)] static extern bool WTSQueryUserToken(uint session, out IntPtr token);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool DuplicateTokenEx(IntPtr token, uint access, IntPtr attrs, int level, int type, out IntPtr newToken);
+  [DllImport("userenv.dll", SetLastError = true)] static extern bool CreateEnvironmentBlock(out IntPtr env, IntPtr token, bool inherit);
+  [DllImport("userenv.dll")] static extern bool DestroyEnvironmentBlock(IntPtr env);
+  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern bool CreateProcessAsUser(IntPtr token, string app, StringBuilder cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string dir, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+
+  public static string Start(string commandLine) {
+    uint session = WTSGetActiveConsoleSessionId();
+    if (session == 0xFFFFFFFF) return "ERR:Nobody is signed in to this computer.";
+    IntPtr token;
+    if (!WTSQueryUserToken(session, out token)) return "ERR:Nobody is signed in to this computer (code " + Marshal.GetLastWin32Error() + ").";
+    try {
+      IntPtr primary;
+      if (!DuplicateTokenEx(token, 0x02000000, IntPtr.Zero, 2, 1, out primary)) return "ERR:DuplicateTokenEx failed (" + Marshal.GetLastWin32Error() + ")";
+      try {
+        IntPtr env = IntPtr.Zero;
+        CreateEnvironmentBlock(out env, primary, false);
+        STARTUPINFO si = new STARTUPINFO();
+        si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+        si.lpDesktop = "winsta0\\default";
+        PROCESS_INFORMATION pi;
+        bool ok = CreateProcessAsUser(primary, null, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, false, 0x00000400 | 0x08000000, env, null, ref si, out pi);
+        int err = Marshal.GetLastWin32Error();
+        if (env != IntPtr.Zero) DestroyEnvironmentBlock(env);
+        if (!ok) return "ERR:CreateProcessAsUser failed (" + err + ")";
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return "PID:" + pi.dwProcessId;
+      } finally { CloseHandle(primary); }
+    } finally { CloseHandle(token); }
+  }
+}
+'@
+[MeshgateLaunch]::Start($commandLine)
+`;
+
+// Runs as the signed-in user: consent prompt, capture, "being shared" bar, input.
+const SCREEN_HELPER_PS1 = String.raw`param([int]$Port, [string]$Secret, [string]$Viewer, [int]$Ask)
+$log = Join-Path $env:TEMP 'meshgate-screen.log'
+function Write-Frame($stream, [byte]$type, [string]$text) {
+  $bytes = [System.Text.Encoding]::UTF8.GetBytes($text)
+  $len = [System.BitConverter]::GetBytes([System.Net.IPAddress]::HostToNetworkOrder([int]($bytes.Length + 1)))
+  $stream.Write($len, 0, 4); $stream.WriteByte($type); $stream.Write($bytes, 0, $bytes.Length)
+}
+function Send-Error([string]$msg) {
+  try {
+    Add-Content -Path $log -Value ((Get-Date).ToString('s') + ' ' + $msg)
+    $client = New-Object System.Net.Sockets.TcpClient('127.0.0.1', $Port)
+    $stream = $client.GetStream()
+    $json = '{"t":"error","message":' + (ConvertTo-Json $msg) + '}'
+    Write-Frame $stream 3 $Secret
+    Write-Frame $stream 2 $json
+    $stream.Flush(); Start-Sleep -Milliseconds 300; $client.Close()
+  } catch { }
+}
+$source = @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace MeshgateScreen {
+  public static class Helper {
+    [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Explicit)] struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+    [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION u; }
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int x; public int y; }
+    [StructLayout(LayoutKind.Sequential)] struct CURSORINFO { public int cbSize; public int flags; public IntPtr hCursor; public POINT pt; }
+    [StructLayout(LayoutKind.Sequential)] struct ICONINFO { public bool fIcon; public int xHotspot; public int yHotspot; public IntPtr hbmMask; public IntPtr hbmColor; }
+
+    [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, INPUT[] inputs, int size);
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSORINFO info);
+    [DllImport("user32.dll")] static extern bool GetIconInfo(IntPtr icon, out ICONINFO info);
+    [DllImport("user32.dll")] static extern bool DrawIcon(IntPtr hdc, int x, int y, IntPtr icon);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] internal static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+    [DllImport("msvcrt.dll", CallingConvention = CallingConvention.Cdecl)] static extern int memcmp(IntPtr a, IntPtr b, UIntPtr count);
+
+    const int TILE = 128;
+    static NetworkStream stream;
+    static readonly object writeLock = new object();
+    static volatile bool running = true;
+    static volatile bool fullRefresh = true;
+    static Rectangle bounds;
+    static SharingBar bar;
+
+    public static void Run(int port, string secret, string viewer, bool ask) {
+      SetProcessDPIAware();
+      TcpClient client = new TcpClient();
+      client.NoDelay = true;
+      client.Connect("127.0.0.1", port);
+      stream = client.GetStream();
+      Send(3, Encoding.UTF8.GetBytes(secret));
+      Application.EnableVisualStyles();
+      if (ask) {
+        SendJson("{\"t\":\"status\",\"s\":\"asking\",\"message\":\"Waiting for the person at the computer to allow access...\"}");
+        if (!AskConsent(viewer)) {
+          SendJson("{\"t\":\"denied\",\"message\":\"The person at the computer declined.\"}");
+          Thread.Sleep(300);
+          client.Close();
+          return;
+        }
+      }
+      bounds = Screen.PrimaryScreen.Bounds;
+      SendJson("{\"t\":\"ready\"}");
+      bar = new SharingBar(viewer);
+      Thread reader = new Thread(ReadLoop); reader.IsBackground = true; reader.Start();
+      Thread capture = new Thread(CaptureLoop); capture.IsBackground = true; capture.Start();
+      Application.Run(bar);
+      running = false;
+      try { client.Close(); } catch { }
+    }
+
+    // ---- messages ----
+    static void Send(byte type, byte[] payload) {
+      byte[] len = BitConverter.GetBytes(System.Net.IPAddress.HostToNetworkOrder(payload.Length + 1));
+      try {
+        lock (writeLock) { stream.Write(len, 0, 4); stream.WriteByte(type); stream.Write(payload, 0, payload.Length); stream.Flush(); }
+      } catch (Exception) { Stop(); }
+    }
+    static void SendJson(string json) { Send(2, Encoding.UTF8.GetBytes(json)); }
+    static void Stop() {
+      running = false;
+      SharingBar b = bar;
+      if (b != null && b.IsHandleCreated) { try { b.BeginInvoke(new Action(b.Close)); } catch { } }
+    }
+
+    // ---- consent ----
+    static bool AskConsent(string viewer) {
+      using (Form f = new Form()) {
+        f.Text = "Meshgate - remote access request";
+        f.TopMost = true; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.MaximizeBox = false; f.MinimizeBox = false;
+        f.StartPosition = FormStartPosition.CenterScreen; f.ClientSize = new Size(460, 150); f.Font = new Font("Segoe UI", 9.5f);
+        Label text = new Label(); text.Left = 16; text.Top = 16; text.Width = 428; text.Height = 56;
+        text.Text = viewer + " wants to view and control this computer." + Environment.NewLine + "Do you want to allow it?";
+        Label countdown = new Label(); countdown.Left = 16; countdown.Top = 80; countdown.Width = 260; countdown.ForeColor = Color.Gray;
+        Button allow = new Button(); allow.Text = "Allow"; allow.Left = 268; allow.Top = 106; allow.Width = 85; allow.DialogResult = DialogResult.Yes;
+        Button deny = new Button(); deny.Text = "Deny"; deny.Left = 359; deny.Top = 106; deny.Width = 85; deny.DialogResult = DialogResult.No;
+        f.Controls.Add(text); f.Controls.Add(countdown); f.Controls.Add(allow); f.Controls.Add(deny);
+        f.AcceptButton = deny; f.CancelButton = deny;
+        int left = 30;
+        countdown.Text = "Declines automatically in 30 seconds";
+        System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer(); timer.Interval = 1000;
+        timer.Tick += delegate {
+          left--;
+          countdown.Text = "Declines automatically in " + left + " seconds";
+          if (left <= 0) { timer.Stop(); f.DialogResult = DialogResult.No; f.Close(); }
+        };
+        f.Shown += delegate { f.Activate(); timer.Start(); };
+        DialogResult r = f.ShowDialog();
+        timer.Dispose();
+        return r == DialogResult.Yes;
+      }
+    }
+
+    // ---- capture: send only the 128x128 tiles that changed ----
+    static void CaptureLoop() {
+      ImageCodecInfo jpeg = null;
+      foreach (ImageCodecInfo c in ImageCodecInfo.GetImageEncoders()) if (c.FormatID == ImageFormat.Jpeg.Guid) jpeg = c;
+      EncoderParameters ep = new EncoderParameters(1);
+      ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 70L);
+      byte[] prev = null;
+      int w = 0, h = 0;
+      bool locked = false;
+      while (running) {
+        DateTime started = DateTime.UtcNow;
+        try {
+          Rectangle b = Screen.PrimaryScreen.Bounds;
+          if (b.Width != w || b.Height != h) {
+            w = b.Width; h = b.Height; prev = null;
+            SendJson("{\"t\":\"size\",\"w\":" + w + ",\"h\":" + h + "}");
+          }
+          bounds = b;
+          using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppRgb)) {
+            using (Graphics g = Graphics.FromImage(bmp)) {
+              g.CopyFromScreen(b.Left, b.Top, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+              DrawCursor(g, b);
+            }
+            BitmapData data = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            int stride = data.Stride;
+            byte[] cur = new byte[stride * h];
+            Marshal.Copy(data.Scan0, cur, 0, cur.Length);
+            bmp.UnlockBits(data);
+            bool full = prev == null || fullRefresh;
+            fullRefresh = false;
+            List<Rectangle> dirty = new List<Rectangle>();
+            GCHandle ha = GCHandle.Alloc(cur, GCHandleType.Pinned);
+            GCHandle hb = full ? ha : GCHandle.Alloc(prev, GCHandleType.Pinned);
+            try {
+              IntPtr pa = ha.AddrOfPinnedObject(), pb = hb.AddrOfPinnedObject();
+              for (int ty = 0; ty < h; ty += TILE) {
+                for (int tx = 0; tx < w; tx += TILE) {
+                  int tw = Math.Min(TILE, w - tx), th = Math.Min(TILE, h - ty);
+                  if (full || Changed(pa, pb, stride, tx, ty, tw, th)) dirty.Add(new Rectangle(tx, ty, tw, th));
+                }
+              }
+            } finally { ha.Free(); if (!full) hb.Free(); }
+            foreach (Rectangle r in dirty) { if (!running) break; SendTile(bmp, r, jpeg, ep); }
+            prev = cur;
+          }
+          if (locked) { locked = false; SendJson("{\"t\":\"status\",\"s\":\"active\"}"); }
+        } catch (Exception) {
+          if (!running) break;
+          // The lock screen and UAC prompts run on a secure desktop that cannot be captured.
+          if (!locked) { locked = true; SendJson("{\"t\":\"status\",\"s\":\"locked\",\"message\":\"The computer is showing the lock screen or a security prompt.\"}"); }
+          prev = null;
+          Thread.Sleep(1000);
+          continue;
+        }
+        int spent = (int)(DateTime.UtcNow - started).TotalMilliseconds;
+        Thread.Sleep(Math.Max(15, 100 - spent));
+      }
+    }
+
+    static bool Changed(IntPtr a, IntPtr b, int stride, int x, int y, int w, int h) {
+      UIntPtr n = (UIntPtr)(uint)(w * 4);
+      for (int row = 0; row < h; row++) {
+        int off = (y + row) * stride + x * 4;
+        if (memcmp(IntPtr.Add(a, off), IntPtr.Add(b, off), n) != 0) return true;
+      }
+      return false;
+    }
+
+    static void SendTile(Bitmap bmp, Rectangle r, ImageCodecInfo jpeg, EncoderParameters ep) {
+      using (Bitmap tile = bmp.Clone(r, PixelFormat.Format24bppRgb))
+      using (MemoryStream ms = new MemoryStream()) {
+        ms.Write(new byte[8], 0, 8);
+        tile.Save(ms, jpeg, ep);
+        byte[] buf = ms.ToArray();
+        buf[0] = (byte)(r.X & 255); buf[1] = (byte)(r.X >> 8);
+        buf[2] = (byte)(r.Y & 255); buf[3] = (byte)(r.Y >> 8);
+        buf[4] = (byte)(r.Width & 255); buf[5] = (byte)(r.Width >> 8);
+        buf[6] = (byte)(r.Height & 255); buf[7] = (byte)(r.Height >> 8);
+        Send(1, buf);
+      }
+    }
+
+    static void DrawCursor(Graphics g, Rectangle b) {
+      CURSORINFO ci = new CURSORINFO();
+      ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
+      if (!GetCursorInfo(ref ci) || ci.flags != 1) return;
+      ICONINFO ii;
+      if (!GetIconInfo(ci.hCursor, out ii)) return;
+      try {
+        IntPtr hdc = g.GetHdc();
+        try { DrawIcon(hdc, ci.pt.x - b.Left - ii.xHotspot, ci.pt.y - b.Top - ii.yHotspot, ci.hCursor); }
+        finally { g.ReleaseHdc(hdc); }
+      } finally {
+        if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
+        if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+      }
+    }
+
+    // ---- input from the viewer ----
+    static void ReadLoop() {
+      System.Web.Script.Serialization.JavaScriptSerializer json = new System.Web.Script.Serialization.JavaScriptSerializer();
+      byte[] head = new byte[4];
+      try {
+        while (running) {
+          ReadExact(head, 4);
+          int len = System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(head, 0));
+          if (len < 1 || len > (1 << 20)) break;
+          byte[] body = new byte[len];
+          ReadExact(body, len);
+          if (body[0] != 2) continue;
+          Dictionary<string, object> m = json.DeserializeObject(Encoding.UTF8.GetString(body, 1, len - 1)) as Dictionary<string, object>;
+          if (m != null) { try { Handle(m); } catch (Exception) { } }
+        }
+      } catch (Exception) { }
+      Stop();
+    }
+
+    static void ReadExact(byte[] buf, int n) {
+      int off = 0;
+      while (off < n) { int r = stream.Read(buf, off, n - off); if (r <= 0) throw new IOException("closed"); off += r; }
+    }
+
+    static int Num(Dictionary<string, object> m, string k) { object v; return m.TryGetValue(k, out v) && v != null ? Convert.ToInt32(v) : 0; }
+    static bool Flag(Dictionary<string, object> m, string k) { object v; return m.TryGetValue(k, out v) && v is bool && (bool)v; }
+
+    static void Handle(Dictionary<string, object> m) {
+      object tv;
+      if (!m.TryGetValue("t", out tv)) return;
+      string t = tv as string;
+      if (t == "m") MoveMouse(Num(m, "x"), Num(m, "y"));
+      else if (t == "b") {
+        uint[] down = { 0x0002, 0x0020, 0x0008 }, up = { 0x0004, 0x0040, 0x0010 }; // left, middle, right
+        int b = Num(m, "b");
+        if (b < 0 || b > 2) return;
+        if (m.ContainsKey("x")) MoveMouse(Num(m, "x"), Num(m, "y"));
+        Mouse(Flag(m, "d") ? down[b] : up[b], 0, 0, 0);
+      }
+      else if (t == "w") Mouse(0x0800, unchecked((uint)Num(m, "d")), 0, 0);
+      else if (t == "k") Key((ushort)Num(m, "sc"), Flag(m, "e"), Flag(m, "d"));
+      else if (t == "type") TypeText(m.ContainsKey("text") ? m["text"] as string : null);
+      else if (t == "refresh") fullRefresh = true;
+    }
+
+    static void Mouse(uint flags, uint data, int dx, int dy) {
+      INPUT i = new INPUT();
+      i.type = 0;
+      i.u.mi.dx = dx; i.u.mi.dy = dy; i.u.mi.mouseData = data; i.u.mi.dwFlags = flags;
+      SendInput(1, new INPUT[] { i }, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    static void MoveMouse(int x, int y) {
+      Rectangle b = bounds;
+      int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);
+      x = Math.Max(0, Math.Min(b.Width - 1, x)); y = Math.Max(0, Math.Min(b.Height - 1, y));
+      int ax = (int)(((long)(b.Left + x - vx) * 65535) / Math.Max(vw - 1, 1));
+      int ay = (int)(((long)(b.Top + y - vy) * 65535) / Math.Max(vh - 1, 1));
+      Mouse(0x0001 | 0x8000 | 0x4000, 0, ax, ay); // move, absolute, whole virtual desktop
+    }
+
+    static void Key(ushort scan, bool extended, bool down) {
+      if (scan == 0) return;
+      INPUT i = new INPUT();
+      i.type = 1;
+      i.u.ki.wScan = scan;
+      i.u.ki.dwFlags = 0x0008u | (extended ? 0x0001u : 0u) | (down ? 0u : 0x0002u);
+      SendInput(1, new INPUT[] { i }, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    static void TypeText(string text) {
+      if (string.IsNullOrEmpty(text)) return;
+      foreach (char c in text) {
+        if (c == '\r') continue;
+        if (c == '\n') { Key(0x1C, false, true); Key(0x1C, false, false); continue; }
+        foreach (uint flags in new uint[] { 0x0004, 0x0004 | 0x0002 }) {
+          INPUT i = new INPUT();
+          i.type = 1; i.u.ki.wScan = c; i.u.ki.dwFlags = flags;
+          SendInput(1, new INPUT[] { i }, Marshal.SizeOf(typeof(INPUT)));
+        }
+      }
+    }
+  }
+
+  // The red bar shown at the top of the shared screen for the whole session.
+  public class SharingBar : Form {
+    public SharingBar(string viewer) {
+      FormBorderStyle = FormBorderStyle.None; TopMost = true; ShowInTaskbar = false;
+      BackColor = Color.FromArgb(185, 28, 28); Size = new Size(440, 34); StartPosition = FormStartPosition.Manual;
+      Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+      Location = new Point(wa.Left + (wa.Width - Width) / 2, wa.Top);
+      Label l = new Label(); l.Text = "Your screen is being shared with " + viewer; l.ForeColor = Color.White;
+      l.Left = 10; l.Top = 9; l.Width = 316; l.AutoEllipsis = true; l.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+      Button b = new Button(); b.Text = "Stop sharing"; b.Left = 334; b.Top = 5; b.Width = 98; b.Height = 24;
+      b.BackColor = Color.White; b.FlatStyle = FlatStyle.Flat;
+      b.Click += delegate { Close(); };
+      Controls.Add(l); Controls.Add(b);
+    }
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override void OnHandleCreated(EventArgs e) {
+      base.OnHandleCreated(e);
+      try { Helper.SetWindowDisplayAffinity(Handle, 0x11); } catch { } // hide the bar from the capture itself
+    }
+  }
+}
+'@
+try {
+  Add-Type -TypeDefinition $source -ReferencedAssemblies System.Drawing, System.Windows.Forms, System.Web.Extensions -ErrorAction SilentlyContinue -ErrorVariable compileErrors
+} catch { $compileErrors += $_ }
+if (-not ('MeshgateScreen.Helper' -as [type])) {
+  $details = ($compileErrors | Select-Object -First 5 | ForEach-Object { $_.ToString() }) -join ' | '
+  Send-Error ('Screen helper failed to compile: ' + $details)
+  exit 1
+}
+try {
+  $name = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Viewer))
+  [MeshgateScreen.Helper]::Run($Port, $Secret, $name, [bool]$Ask)
+} catch {
+  Send-Error ('Screen helper stopped: ' + $_.Exception.Message)
+  exit 1
+}
+`;
+
 // ---------- commands ----------
 async function register(server) {
   const kp = keypair();
@@ -449,6 +988,7 @@ async function up() {
   if (!server) throw new Error('--server is required the first time');
   if (!state || state.server !== server) state = await register(server);
   if (RD) rdLoop(state, server).catch((e) => log(`remote-desktop gateway stopped: ${e.message}`));
+  if (SCREEN) screenLoop(state, server).catch((e) => log(`screen sharing stopped: ${e.message}`));
   let hash = null;
   let backoff = 2000;
   for (;;) {
@@ -582,6 +1122,7 @@ Options:
   --monitor-services LIST    comma-separated systemd services to report (e.g. nginx,postgresql)
   --no-metrics               don't send health metrics (CPU, memory, disk, uptime)
   --log-file FILE            append output to FILE (the Windows startup task logs to <state-dir>\\meshgate0.log)
+  --no-screen                Windows: don't offer screen sharing on this machine
   --once                     sync once and exit
   --dry-run                  print what would be done instead of changing the system
   --state-dir DIR            where keys/state live (default /var/lib/meshgate, or %ProgramData%\\Meshgate on Windows)

@@ -708,10 +708,38 @@ function openRemote(t, target) {
   if (!window.open(url, `rd-${target.id}`)) location.href = url; // pop-up blocked → same tab
 }
 
+function openScreen(t, n) {
+  const url = `/screen.html#t=${encodeURIComponent(t.id)}&id=${encodeURIComponent(n.id)}`;
+  if (!window.open(url, `screen-${n.id}`)) location.href = url;
+}
+
+async function screenSection(main, t, admin) {
+  const sc = await api('GET', `/api/t/${t.id}/screen`);
+  const err = h('div');
+  main.append(h('div', { class: 'row', style: 'justify-content:space-between;margin:0 0 10px' }, h('h2', { style: 'margin:0' }, 'Screen sharing'),
+    admin && h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('span', { class: 'sub' }, 'When someone connects:'),
+      h('select', { style: 'width:auto', onchange: action(async (e) => { await api('PUT', `/api/t/${t.id}/screen/settings`, { mode: e.target.value }); toast('Saved'); }, err) },
+        h('option', { value: 'ask', selected: sc.mode === 'ask' }, 'Ask the person at the computer'),
+        h('option', { value: 'unattended', selected: sc.mode === 'unattended' }, 'Connect without asking (unattended)')))));
+  main.append(err, h('p', { class: 'muted small', style: 'margin:-4px 0 12px' },
+    'See and control the screen of the person signed in to a Windows machine, through its Meshgate agent. Works on Windows Home too. ',
+    'The person sees a red "being shared" bar with a Stop button for the whole session.'));
+  const list = sc.machines.filter((m) => m.available || /windows/i.test(m.os));
+  main.append(list.length ? h('div', { class: 'rdgrid', style: 'margin-bottom:26px' }, list.map((m) => h('div', { class: 'rdcard' },
+    h('div', { class: 'name' }, h('span', { class: `dot ${m.online ? 'on' : ''}` }), m.name),
+    h('div', { class: 'sub' }, [m.os, m.mine && 'yours'].filter(Boolean).join(' · ') || '—'),
+    h('div', { class: 'sub' }, m.available ? 'Ready' : m.online ? 'Update its agent to enable screen sharing' : 'Offline'),
+    h('div', { class: 'row', style: 'margin-top:auto;padding-top:10px' },
+      h('button', { class: 'primary', style: 'flex:1;justify-content:center', disabled: !m.available, onclick: () => openScreen(t, m) }, 'View screen')))))
+    : h('div', { class: 'tablewrap', style: 'margin-bottom:26px' }, h('div', { class: 'empty' }, 'No Windows machines yet. Add one with the Windows agent (Add device → Windows).')));
+}
+
 async function remotePage(main, t, admin) {
   const [rd, nodes] = await Promise.all([api('GET', `/api/t/${t.id}/rd`), api('GET', `/api/t/${t.id}/nodes`)]);
   const gw = rd.gateway;
-  main.append(header('Remote desktop', 'Open your computers in the browser over RDP, VNC or SSH. The computer you connect from needs nothing installed.',
+  main.append(header('Remote desktop', 'Reach your computers from the browser. The computer you connect from needs nothing installed.'));
+  await screenSection(main, t, admin);
+  main.append(h('div', { class: 'row', style: 'justify-content:space-between;margin:0 0 10px' }, h('h2', { style: 'margin:0' }, 'RDP, VNC and SSH'),
     h('button', { class: 'primary', onclick: () => rdTargetModal(t, null, nodes, admin) }, '+ Add computer')));
 
   // Gateway status / setup
