@@ -169,3 +169,4 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 600; }
 .chart-svg .cross { stroke: var(--muted); stroke-width: 1; }
 .chart-svg .hoverdot { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
 .tip { position: absolute; top: 0; background: var(--ink); color: #fff; font-size: 12px; padding: 4px 8px; border-radius: 6px; pointer-events: none; white-space: nowrap; }
+.orgpick .managed { font-size: 11.5px; color: var(--side-muted); margin: 6px 4px 0; }

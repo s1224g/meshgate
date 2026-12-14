@@ -97,6 +97,16 @@ Leave SNAT on (the default) when only mesh devices need to reach the LAN. Then t
 
 **Relays:** mark one well-connected machine with a public IP (or a forwarded UDP port) as a relay on its machine page. It forwards traffic between peers that are both behind NAT.
 
+## Provider and customers (MSP)
+
+Meshgate can run as a managed service provider's platform. One organization is the **provider** (for example, your IT company), and every other organization is a **customer**.
+
+- **Turning it on.** The platform admin (the first account) opens the provider's **Settings** and clicks **Make … the provider**.
+- **Provider staff.** The provider's **admins and owners** automatically get the same role in every customer: machines, keys, rules, users, monitoring, remote desktop and screen sharing. The provider's **members** see only the provider. Removing or demoting someone at the provider ends their customer access immediately.
+- **Customer staff.** Customer staff are optional. Invite them from the customer's **Users** page; they only ever see their own company.
+- **Creating organizations.** Only provider admins can create organizations, and each one is a customer. Public sign-up turns off.
+- **Customers dashboard.** The provider's **Customers** page lists every customer's machines, online count and alerts, plus all open alerts across customers.
+
 ## Monitoring
 
 Monitoring covers machine health, in the style of an RMM tool like Atera. Every agent reports a small health snapshot with its normal check-in, so nothing extra connects or listens.
@@ -114,6 +124,18 @@ Monitoring covers machine health, in the style of an RMM tool like Atera. Every 
 Windows machines report drives (C:, D:, …), memory, CPU, uptime and services listed with `--monitor-services` (names as in `sc query`). Temperature is Linux only.
 
 Not yet: macOS agents, checks for network equipment (ping, ports, HTTP, SNMP), and email or Slack notifications.
+
+## Screen sharing
+
+Screen sharing works like RemotePC: you see and control the screen of the person signed in to a Windows machine, from your browser. It needs nothing on the computer beyond the Meshgate agent (Node.js 22+), and it works on Windows Home.
+
+- **How it connects.** The agent runs as SYSTEM, so for each session it starts a small helper inside the signed-in user's session. The helper captures the screen and sends only the 128×128 tiles that changed, as JPEG, at up to about 10 frames per second. It also types and clicks for the viewer. Everything goes through the agent's outbound connection; nothing listens on the network.
+- **Consent.** By default the person at the computer gets an **Allow / Deny** prompt (it declines by itself after 30 s). Admins can switch the organization to **unattended**. Either way, a red "Your screen is being shared with …" bar with a **Stop sharing** button stays on screen for the whole session. The bar is hidden from the capture itself.
+- **Who can view.** Admins can view every machine. People can view their own (untagged) machines. Sessions are logged and audited.
+- **Keyboard.** Keys are sent as PC scan codes, so the remote keyboard layout applies. **Type text** sends a whole string.
+- **Not yet supported:** the lock screen and UAC prompts (Windows shows them on a protected desktop), multiple monitors (only the primary one is shared), Ctrl+Alt+Del, clipboard sync, file transfer, and macOS/Linux screens.
+
+If something fails on the computer, the reason appears in the viewer window. The helper also logs to `%TEMP%\meshgate-screen.log` for the signed-in user.
 
 ## Remote desktop
 
