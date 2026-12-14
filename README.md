@@ -156,6 +156,15 @@ File backup covers Windows machines (Linux to follow). It is built on [restic](h
 - The hosting installer installs restic on the server and downloads restic for Windows, verified against the release's `SHA256SUMS`. Elsewhere, run `node scripts/fetch-restic.js`.
 - Agents download restic from the server and check its SHA-256 before using it.
 
+## Windows installer (.msi) per customer
+
+Every organization has its own Windows installer. Get it from **Customers → Download installer** or **Add device → Download .msi**. Double-click it on a PC, or deploy it silently with `msiexec /i SBS-Command-Center-<customer>.msi /qn` through Group Policy, Intune or another RMM.
+
+- It installs Node.js and WireGuard (after checking the Node.js checksum and WireGuard's signature) and the agent, then adds the startup and tray-icon tasks. The PC appears under Machines a few minutes later. Setup runs in the background, because Windows allows only one installation at a time. Its log is at `C:\ProgramData\Meshgate\install.log`.
+- It shows the SBS logo in Apps / Programs and Features. Uninstalling it disconnects the PC and removes its tasks.
+- The enrollment key inside is reusable, unique to that organization, and stored encrypted. **New installer key** revokes it: older installers stop enrolling new PCs, and PCs that are already enrolled keep working.
+- The server builds installers with `wixl` from msitools (`apt install msitools wixl`, which the hosting installer does). CI installs a real .msi on Windows, then uninstalls it.
+
 ## Network discovery
 
 **Network** lists every device on each customer site's LAN, like Atera's network scanner. Pick one machine per site as its scanner, preferably a Windows PC or server that is always on. **Scan now** then sweeps that machine's LAN (or the subnets you list, up to 4096 addresses). The sweep uses ping, the ARP table, common TCP ports, reverse DNS, NetBIOS names and SNMP v2c. For each device you get:
