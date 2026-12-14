@@ -65,9 +65,11 @@ else
   git clone -q --depth 1 --branch "$BRANCH" "$REPO" "$APP"
 fi
 echo "    version $(git -C "$APP" rev-parse --short HEAD)"
-# The browser client for RDP/VNC/SSH sessions (checksummed download from Apache's repository).
 # restic for Windows agents (file backup), verified against the release checksums.
 "$NODE" "$APP/scripts/fetch-restic.js" --if-missing || warn "could not download restic for Windows; Windows file backups won't run until it is (re-run this installer)"
+# Network page: the IEEE list of network-card manufacturers.
+"$NODE" "$APP/scripts/fetch-oui.js" || warn "could not download the MAC manufacturer list; the Network page will show devices without their maker (re-run this installer to retry)"
+# The browser client for RDP/VNC/SSH sessions (checksummed download from Apache's repository).
 "$NODE" "$APP/scripts/fetch-guacamole-client.js" || warn "could not download the remote-desktop browser client; RDP/VNC/SSH in the browser won't work until it is (screen sharing is not affected)"
 
 say "Writing settings ($ENVF)"

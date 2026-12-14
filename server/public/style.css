@@ -74,7 +74,7 @@ tr.click:hover td { background: #fafbfc; }
 label { display: block; font-weight: 600; font-size: 12.5px; margin: 0 0 5px; }
 .field { margin-bottom: 14px; }
 .field .hint { font-weight: 400; color: var(--muted); font-size: 12px; margin-top: 4px; }
-input[type=text], input[type=email], input[type=password], input[type=number], select, textarea {
+input[type=text], input[type=email], input[type=password], input[type=number], input[type=search], select, textarea {
   width: 100%; font: inherit; color: inherit; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px;
 }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
@@ -170,3 +170,9 @@ details summary { cursor: pointer; color: var(--accent); font-weight: 600; }
 .chart-svg .hoverdot { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
 .tip { position: absolute; top: 0; background: var(--ink); color: #fff; font-size: 12px; padding: 4px 8px; border-radius: 6px; pointer-events: none; white-space: nowrap; }
 .orgpick .managed { font-size: 11.5px; color: var(--side-muted); margin: 6px 4px 0; }
+
+/* network discovery: device details */
+dl.kv { display: grid; grid-template-columns: 130px 1fr; gap: 6px 14px; margin: 0 0 12px; font-size: 13.5px; }
+dl.kv dt { color: var(--muted); }
+dl.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+details > summary { cursor: pointer; }

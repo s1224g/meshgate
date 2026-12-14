@@ -109,7 +109,7 @@ async function render() {
   if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)/.exec(hash))) {
     const page = m[2] || 'machines';
-    const pages = { customers: customersPage, machines: machinesPage, monitoring: monitoringPage, protect: protectPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { customers: customersPage, machines: machinesPage, monitoring: monitoringPage, protect: protectPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/machines`);
     return shell(m[1], page, pages[page]);
   }
@@ -178,6 +178,7 @@ async function shell(tid, page, fn) {
         link('machines', 'Machines'),
         link('monitoring', 'Monitoring', t.stats.openAlerts),
         link('protect', 'Protect'),
+        admin && link('network', 'Network'),
         link('remote', 'Remote desktop'),
         admin && link('backup', 'Backup'),
         link('add', 'Add device'),
@@ -314,6 +315,9 @@ async function addPage(main, t, admin) {
       const exe = '"C:\\Program Files\\Meshgate\\meshgate-agent.js"';
       res1.replaceChildren(
         h('div', { class: 'secret' }, 'This auth key is shown only once. ', reusable.checked ? 'It can enroll many machines.' : 'It can enroll one machine.'),
+        h('h3', {}, 'One step: paste into PowerShell (as Administrator)'),
+        codeBlock(`& ([scriptblock]::Create((irm ${origin}/agent/install.ps1))) -Server ${origin} -AuthKey ${k.key}`),
+        h('p', { class: 'muted small' }, 'Installs Node.js and WireGuard if needed (checking their checksums and signatures), then the agent and its startup task. Or do it step by step:'),
         h('h3', {}, '1 · Install Node.js LTS and WireGuard'),
         h('p', { class: 'small' }, 'From ', h('a', { href: 'https://nodejs.org', target: '_blank', rel: 'noopener' }, 'nodejs.org'), ' and ', h('a', { href: 'https://www.wireguard.com/install/', target: '_blank', rel: 'noopener' }, 'wireguard.com/install'), '. Then open PowerShell as Administrator (right-click → Run as administrator).'),
         h('h3', {}, '2 · Download the agent'),
@@ -981,6 +985,203 @@ async function backupStorageCard(main) {
 
 // ---------- remote desktop ----------
 const RD_PORTS = { rdp: 3389, vnc: 5900, ssh: 22 };
+
+// ---------- network discovery ----------
+const NET_TYPES = {
+  windows: 'Windows PC', mac: 'Mac', linux: 'Linux / Unix', server: 'Server or VM', printer: 'Printer', network: 'Switch / router', firewall: 'Firewall',
+  wifi: 'Wi-Fi access point', nas: 'NAS / storage', camera: 'Camera', phone: 'VoIP phone', mobile: 'Phone or tablet', tv: 'TV / media', iot: 'Smart device', unknown: 'Unknown',
+};
+const PORT_NAMES = { 21: 'FTP', 22: 'SSH', 23: 'Telnet', 25: 'SMTP', 53: 'DNS', 80: 'HTTP', 135: 'RPC', 139: 'NetBIOS', 443: 'HTTPS', 445: 'SMB', 515: 'LPD', 548: 'AFP', 554: 'RTSP', 631: 'IPP', 3389: 'RDP', 5000: '5000', 5001: '5001', 5900: 'VNC', 8080: 'HTTP-alt', 8443: 'HTTPS-alt', 9100: 'Printing' };
+const portChip = (p) => h('span', { class: 'chip', title: `TCP ${p}` }, PORT_NAMES[p] || p);
+const scanRunning = (sc) => sc.lastScan && ['queued', 'running'].includes(sc.lastScan.status);
+const netState = { site: '', type: '', q: '', only: '' };
+
+async function networkPage(main, t, admin) {
+  if (!admin) { main.append(header('Network'), h('div', { class: 'empty' }, 'Only admins can see the network inventory.')); return; }
+  const d = await api('GET', `/api/t/${t.id}/network`);
+  main.append(header('Network', 'Find every device on each site\'s LAN: computers, printers, switches, cameras and anything new that shows up.',
+    h('button', { class: 'primary', onclick: () => scannerModal(t, null, d) }, '+ Add scanner')));
+  if (!d.vendorsLoaded) main.append(h('p', { class: 'muted small', style: 'margin:-6px 0 12px' }, 'Device makers are not shown yet: the server has not downloaded the manufacturer list (the hosting installer does this).'));
+
+  // Sites (one scanner each)
+  if (!d.scanners.length) {
+    main.append(h('div', { class: 'tablewrap' }, h('div', { class: 'empty' },
+      h('p', {}, 'No scanner yet. Pick a computer that is always on at the customer\'s site (a server or front-desk PC with the Meshgate agent). It scans the LAN it is connected to.'),
+      h('button', { class: 'primary', onclick: () => scannerModal(t, null, d) }, 'Add a scanner'))));
+    return;
+  }
+  main.append(h('div', { class: 'rdgrid', style: 'margin-bottom:22px' }, d.scanners.map((sc) => {
+    const last = sc.lastScan;
+    const subnets = sc.subnets.length ? sc.subnets : sc.autoSubnets;
+    return h('div', { class: 'rdcard' },
+      h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:nowrap' }, h('div', { class: 'name' }, h('span', { class: `dot ${sc.online ? 'on' : ''}` }), sc.site || sc.machine),
+        h('span', { class: 'chip' }, `${d.devices.filter((x) => x.scannerId === sc.nodeId).length} devices`)),
+      h('div', { class: 'sub' }, `Scanner: ${sc.machine}`),
+      h('div', { class: 'sub mono' }, subnets.join(', ') || 'no subnet yet', !sc.subnets.length && subnets.length ? h('span', { class: 'sub' }, ' (automatic)') : null),
+      h('div', { class: 'sub' }, !last ? 'Not scanned yet'
+        : scanRunning(sc) ? h('b', {}, 'Scanning… this takes a minute or two')
+          : last.status === 'failed' ? h('span', { style: 'color:var(--bad)' }, `Last scan failed: ${last.message}`)
+            : `Scanned ${ago(last.at)}: ${last.found} found${last.newCount ? `, ${last.newCount} new` : ''}`),
+      h('div', { class: 'row', style: 'margin-top:auto;padding-top:10px' },
+        h('button', { class: 'primary', disabled: !sc.available || scanRunning(sc), title: sc.available ? '' : sc.online ? 'Update this machine\'s agent to scan' : 'The scanner is offline',
+          onclick: action(async () => { await api('POST', `/api/t/${t.id}/network/scanners/${sc.nodeId}/scan`); toast('Scan started'); render(); }) }, scanRunning(sc) ? 'Scanning…' : 'Scan now'),
+        h('button', { onclick: () => scannerModal(t, sc, d) }, 'Settings')));
+  })));
+
+  // Device inventory
+  const sites = d.scanners.length > 1;
+  const newCount = d.devices.filter((x) => !x.known).length;
+  const down = d.devices.filter((x) => x.status === 'down').length;
+  const table = h('div', { class: 'tablewrap' });
+  const draw = () => {
+    const q = netState.q.toLowerCase();
+    const list = d.devices.filter((x) => (!netState.site || x.scannerId === netState.site) && (!netState.type || x.type === netState.type)
+      && (netState.only !== 'new' || !x.known) && (netState.only !== 'watched' || x.monitor) && (netState.only !== 'noagent' || (!x.agent && ['windows', 'mac', 'linux', 'server'].includes(x.type)))
+      && (!q || [x.name, x.ip, x.mac, x.vendor, x.hostname, x.netbios, x.label, x.snmp?.model].some((v) => v && String(v).toLowerCase().includes(q))));
+    table.replaceChildren(list.length ? h('table', {},
+      h('thead', {}, h('tr', {}, ['Device', 'IP address', 'Maker', 'Type', 'Open ports', 'Status', 'Last seen'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, list.map((x) => h('tr', { class: 'click', onclick: () => deviceModal(t, x, d) },
+        h('td', {}, h('div', { class: 'name' }, x.name, !x.known && h('span', { class: 'chip warn', style: 'margin-left:8px' }, 'new')),
+          h('div', { class: 'sub' }, [x.label && (x.netbios || x.hostname), x.snmp?.model, sites && x.site].filter(Boolean).join(' · '))),
+        h('td', { class: 'mono' }, x.ip),
+        h('td', {}, h('div', {}, x.vendor || '—'), x.mac && h('div', { class: 'sub mono' }, x.mac)),
+        h('td', {}, NET_TYPES[x.type] || x.type),
+        h('td', {}, x.ports.length ? x.ports.slice(0, 5).map(portChip) : h('span', { class: 'sub' }, '—'), x.ports.length > 5 && h('span', { class: 'sub' }, ` +${x.ports.length - 5}`)),
+        h('td', {}, x.agent ? h('span', { class: 'chip ok', title: `Meshgate machine ${x.agent.name}` }, 'Agent') : x.push && x.push.status !== 'failed' ? h('span', { class: 'chip accent' }, x.push.status === 'installed' ? 'Agent installed' : 'Installing…') : null,
+          x.monitor && (x.status === 'up' ? h('span', { class: 'chip ok' }, `Up${x.latencyMs != null ? ` · ${x.latencyMs} ms` : ''}`) : x.status === 'down' ? h('span', { class: 'chip bad' }, `Down ${ago(x.statusSince)}`) : h('span', { class: 'chip' }, 'Watching'))),
+        h('td', { class: 'sub', title: fmtDate(x.lastSeen) }, x.inLastScan || (x.monitor && x.status === 'up') ? ago(x.lastSeen) : h('span', { title: 'Not found in the latest scan' }, `${ago(x.lastSeen)} · missing`))))))
+      : h('div', { class: 'empty' }, d.devices.length ? 'No devices match.' : 'No devices yet. Click Scan now.'));
+  };
+  const search = h('input', { type: 'search', placeholder: 'Search name, IP, MAC, maker…', value: netState.q, style: 'flex:1;min-width:200px', oninput: (e) => { netState.q = e.target.value; draw(); } });
+  const sel = (key, opts) => h('select', { style: 'width:auto', onchange: (e) => { netState[key] = e.target.value; draw(); } }, opts.map(([v, l]) => h('option', { value: v, selected: netState[key] === v }, l)));
+  main.append(h('div', { class: 'row', style: 'justify-content:space-between;margin:0 0 10px' }, h('h2', { style: 'margin:0' }, 'Devices'),
+    newCount > 0 && h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('span', { class: 'sub' }, `${newCount} new since the first scan`),
+      h('button', { class: 'sm', onclick: action(async () => { for (const sc of d.scanners) await api('POST', `/api/t/${t.id}/network/scanners/${sc.nodeId}/known`); toast('All devices marked as known'); render(); }) }, 'Mark all as known'))),
+  h('div', { class: 'row', style: 'margin-bottom:10px' }, search,
+    sites && sel('site', [['', 'All sites'], ...d.scanners.map((sc) => [sc.nodeId, sc.site || sc.machine])]),
+    sel('type', [['', 'All types'], ...Object.entries(NET_TYPES).filter(([k]) => d.devices.some((x) => x.type === k))]),
+    sel('only', [['', 'All devices'], ['new', `New (${newCount})`], ['watched', `Watched${down ? ` (${down} down)` : ''}`], ['noagent', 'Computers without the agent']])),
+  table);
+  draw();
+  state.timer = setInterval(() => { if (!modal.open) render(); }, d.scanners.some(scanRunning) ? 3000 : 20_000);
+}
+
+function scannerModal(t, sc, d) {
+  const err = h('div');
+  const taken = new Set(d.scanners.map((x) => x.nodeId));
+  const machine = h('select', { disabled: !!sc }, (sc ? d.machines.filter((m) => m.id === sc.nodeId) : d.machines.filter((m) => !taken.has(m.id)))
+    .map((m) => h('option', { value: m.id }, `${m.name}${m.windows ? ' (Windows)' : ''}${m.online ? '' : ' (offline)'}`)));
+  const site = h('input', { type: 'text', value: sc?.site || '', placeholder: 'Main office' });
+  const subnets = h('textarea', { rows: 2, placeholder: sc?.autoSubnets.length ? `automatic: ${sc.autoSubnets.join(', ')}` : 'automatic: the LAN the scanner is on' }, (sc?.subnets || []).join('\n'));
+  const comm = h('textarea', { rows: 2, autocomplete: 'off', placeholder: sc ? `${sc.communities} saved; leave blank to keep` : 'public' });
+  const alertNew = h('input', { type: 'checkbox', checked: sc ? sc.alertNew : true });
+  const save = action(async () => {
+    const body = { site: site.value, subnets: subnets.value, alertNew: alertNew.checked };
+    if (comm.value.trim() || !sc) body.communities = comm.value.trim() || 'public';
+    await api('PUT', `/api/t/${t.id}/network/scanners/${sc ? sc.nodeId : machine.value}`, body);
+    toast('Scanner saved'); closeModal(); render();
+  }, err);
+  if (!sc && !machine.options.length) return openModal('Add a scanner', h('p', {}, 'Every machine with the agent is already a scanner, or there are none yet. Add a machine first (Add device).'));
+  openModal(sc ? `${sc.site || sc.machine}: scanner settings` : 'Add a scanner', err,
+    h('div', { class: 'field' }, h('label', {}, 'Scanner machine'), machine,
+      h('div', { class: 'hint' }, 'A computer at the site that is usually on. To install the agent on other PCs from the Network page, choose a Windows machine.')),
+    h('div', { class: 'field' }, h('label', {}, 'Site name'), site),
+    h('div', { class: 'field' }, h('label', {}, 'Subnets to scan'), subnets, h('div', { class: 'hint' }, 'Leave blank to scan the network the scanner is connected to. Or list subnets, one per line (each /20 or smaller, 4096 addresses in total).')),
+    h('div', { class: 'field' }, h('label', {}, 'SNMP community strings'), comm,
+      h('div', { class: 'hint' }, 'Read-only SNMP v2c communities, one per line. Printers, switches and firewalls that answer report their model, serial number, ports and toner. Stored encrypted.')),
+    h('label', { class: 'check' }, alertNew, h('span', {}, 'Alert when a scan finds devices that were not there before')),
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary', onclick: save }, 'Save'),
+      sc && h('button', { class: 'danger', onclick: action(async () => {
+        if (!confirm(`Remove the scanner for ${sc.site || sc.machine}? Its device list, labels and notes are deleted too.`)) return;
+        await api('DELETE', `/api/t/${t.id}/network/scanners/${sc.nodeId}`); toast('Scanner removed'); closeModal(); render();
+      }, err) }, 'Remove scanner')));
+}
+
+function deviceModal(t, x, d) {
+  const err = h('div');
+  const sc = d.scanners.find((s) => s.nodeId === x.scannerId);
+  const s = x.snmp;
+  const label = h('input', { type: 'text', value: x.label, placeholder: x.netbios || x.hostname || x.snmp?.sysName || 'e.g. Reception printer' });
+  const type = h('select', {}, h('option', { value: '' }, `Automatic (${NET_TYPES[x.typeGuess]})`), Object.entries(NET_TYPES).map(([k, v]) => h('option', { value: k, selected: x.typeSet && x.type === k }, v)));
+  const notes = h('textarea', { rows: 2, placeholder: 'Location, owner, warranty…' }, x.notes);
+  const known = h('input', { type: 'checkbox', checked: x.known });
+  const watch = h('input', { type: 'checkbox', checked: x.monitor });
+  const kv = (k, v) => v || v === 0 ? [h('dt', {}, k), h('dd', {}, v)] : null;
+  const save = action(async () => {
+    await api('PATCH', `/api/t/${t.id}/network/devices/${x.id}`, { label: label.value, type: type.value, notes: notes.value, known: known.checked, monitor: watch.checked });
+    toast('Saved'); closeModal(); render();
+  }, err);
+
+  // Remote desktop: a machine with the agent, or a LAN address behind an approved site route.
+  const rdProto = x.ports.includes(3389) ? 'rdp' : x.ports.includes(5900) ? 'vnc' : x.ports.includes(22) ? 'ssh' : null;
+  let rd = null;
+  if (x.agent) {
+    rd = h('p', { class: 'small' }, 'This device runs the Meshgate agent as ', h('b', {}, x.agent.name), '. ', h('a', { href: `#/t/${t.id}/remote` }, 'Open Remote desktop'), ' to connect or share its screen.');
+  } else if (x.rdAddress && rdProto) {
+    rd = h('div', { class: 'row' }, h('span', { class: 'small' }, `${rdProto.toUpperCase()} is open on this device.`),
+      h('button', { class: 'sm', onclick: action(async () => {
+        await api('POST', `/api/t/${t.id}/rd/targets`, { address: x.ip, name: x.name, protocol: rdProto, port: RD_PORTS[rdProto] });
+        toast('Added to Remote desktop'); closeModal(); go(`#/t/${t.id}/remote`);
+      }, err) }, 'Add to Remote desktop'));
+  } else if (rdProto) {
+    rd = h('p', { class: 'small muted' }, `${rdProto.toUpperCase()} is open, but this LAN is not reachable for remote desktop yet. Install the agent on this computer, or share the subnet through a Linux site gateway (Sites & routes).`);
+  }
+
+  // Push the agent (Windows PCs, through a Windows scanner).
+  let push = null;
+  const pcLike = !x.agent && (x.type === 'windows' || x.ports.includes(445) || x.ports.includes(135));
+  if (pcLike) {
+    const user = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Administrator' });
+    const pw = h('input', { type: 'password', autocomplete: 'new-password' });
+    const dom = h('input', { type: 'text', autocomplete: 'off', placeholder: x.workgroup && x.workgroup !== 'WORKGROUP' ? x.workgroup : 'optional' });
+    const status = x.push && h('div', { class: x.push.status === 'failed' ? 'err' : 'secret', style: 'margin:0 0 10px' },
+      { queued: 'Waiting for the scanner…', running: 'Connecting to the PC…', started: 'The installer is running on the PC. It appears under Machines in a few minutes.', installed: 'Installed: the PC registered with Meshgate.', failed: `Install failed: ${x.push.message}` }[x.push.status]);
+    push = sc?.windows ? h('details', { open: !!x.push && x.push.status !== 'installed' },
+      h('summary', {}, h('b', {}, 'Install the Meshgate agent on this PC')),
+      h('div', { style: 'margin-top:10px' }, status,
+        h('p', { class: 'small muted' }, `${sc.machine} connects to the PC with an administrator account (Windows remote management, WMI or WinRM), installs Node.js, WireGuard and the agent, and registers it with a one-time key. The password is used once and not stored.`),
+        h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Admin username'), user), h('div', { class: 'field' }, h('label', {}, 'Domain'), dom)),
+        h('div', { class: 'field' }, h('label', {}, 'Password'), pw),
+        h('button', { onclick: action(async () => {
+          await api('POST', `/api/t/${t.id}/network/devices/${x.id}/push`, { username: user.value, password: pw.value, domain: dom.value });
+          pw.value = ''; toast('Install started'); closeModal(); render();
+        }, err) }, 'Install agent')))
+      : h('p', { class: 'small muted' }, 'To install the agent on this PC from here, make a Windows machine this site\'s scanner. Or install it on the PC itself: Add device → Windows.');
+  }
+
+  openModal(x.name, err,
+    h('dl', { class: 'kv' },
+      kv('IP address', h('span', { class: 'mono' }, x.ip)),
+      kv('MAC address', x.mac && h('span', { class: 'mono' }, x.mac)),
+      kv('Maker', x.vendor),
+      kv('Host name', x.hostname),
+      kv('Windows name', x.netbios && `${x.netbios}${x.workgroup ? ` (${x.workgroup})` : ''}`),
+      kv('Open ports', x.ports.length ? h('span', {}, x.ports.map(portChip)) : null),
+      kv('Site', x.site),
+      kv('First seen', fmtDate(x.firstSeen)),
+      kv('Last seen', fmtDate(x.lastSeen)),
+      x.monitor && kv('Status', x.status === 'up' ? `Up since ${fmtDate(x.statusSince)}` : x.status === 'down' ? `Down since ${fmtDate(x.statusSince)}` : 'Checking…')),
+    s && h('div', {}, h('h3', {}, 'SNMP'),
+      h('dl', { class: 'kv' },
+        kv('Model', s.model), kv('Serial number', s.serial && h('span', { class: 'mono' }, s.serial)), kv('Name', s.sysName), kv('Location', s.sysLocation),
+        kv('Contact', s.sysContact), kv('Uptime', s.uptimeS != null && fmtUptime(s.uptimeS)), kv('Description', s.sysDescr && h('span', { class: 'small' }, s.sysDescr))),
+      s.supplies.length > 0 && h('div', { style: 'margin:8px 0' }, s.supplies.map((u) => h('div', { class: 'row', style: 'flex-wrap:nowrap;margin-bottom:4px' },
+        h('span', { class: 'small', style: 'width:220px' }, u.name), u.percent == null ? h('span', { class: 'sub' }, 'level unknown') : usage(u.percent, null, null)))),
+      s.interfaces.length > 0 && h('details', {}, h('summary', { class: 'small' }, `${s.interfaces.length} network interfaces (${s.interfaces.filter((i) => i.up).length} up)`),
+        h('table', { style: 'margin-top:6px' }, h('tbody', {}, s.interfaces.map((i) => h('tr', {},
+          h('td', {}, h('span', { class: `dot ${i.up ? 'on' : ''}` }), i.name), h('td', { class: 'sub' }, i.speedMbps ? (i.speedMbps >= 1000 ? `${i.speedMbps / 1000} Gb/s` : `${i.speedMbps} Mb/s`) : ''), h('td', { class: 'sub mono' }, i.mac || ''))))))),
+    ...[rd && h('div', { style: 'margin:12px 0' }, h('h3', {}, 'Remote desktop'), rd), push && h('div', { style: 'margin:12px 0' }, push)].filter(Boolean),
+    h('h3', { style: 'margin-top:14px' }, 'Details'),
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Name'), label), h('div', { class: 'field' }, h('label', {}, 'Type'), type)),
+    h('div', { class: 'field' }, h('label', {}, 'Notes'), notes),
+    h('label', { class: 'check' }, watch, h('span', {}, 'Watch this device: check it every minute and alert when it stops responding')),
+    h('label', { class: 'check' }, known, h('span', {}, 'Known device (not new)')),
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary', onclick: save }, 'Save'),
+      h('button', { class: 'danger', onclick: action(async () => {
+        if (!confirm(`Remove ${x.name} from the inventory? It comes back as a new device if a later scan finds it.`)) return;
+        await api('DELETE', `/api/t/${t.id}/network/devices/${x.id}`); toast('Removed'); closeModal(); render();
+      }, err) }, 'Remove')));
+}
 
 function openRemote(t, target) {
   const url = `/rd.html#t=${encodeURIComponent(t.id)}&id=${encodeURIComponent(target.id)}`;

@@ -653,6 +653,397 @@ async function backupLoop(state, server) {
   }
 }
 
+// ---------- network discovery (site scanner) ----------
+// When an admin makes this machine its site's scanner, "Scan now" sweeps the
+// LAN: ping, the ARP table, a short list of TCP ports, reverse DNS, NetBIOS
+// names and SNMP v2c. Watched devices are pinged every minute. A Windows
+// scanner can also install the agent on other Windows PCs (WMI, then WinRM).
+const NETSCAN = !args['no-network-scan'] && !args.once;
+const SCAN_PORTS = args['scan-ports'] ? String(args['scan-ports']).split(',').map(Number).filter((p) => p > 0 && p < 65536)
+  : [21, 22, 23, 25, 53, 80, 135, 139, 443, 445, 515, 548, 554, 631, 3389, 5000, 5001, 5900, 8080, 8443, 9100];
+const ALIVE_PORTS = args['scan-ports'] ? SCAN_PORTS : [445, 80, 443, 22, 3389, 9100];
+const SNMP_PORT = +args['snmp-port'] || 161;
+const NBNS_PORT = +args['netbios-port'] || 137;
+const VIRTUAL_IF = /vethernet|virtualbox|vmware|vmnet|hyper-v|docker|^br-|^veth|^virbr|^wg|^tailscale|^zt|^utun|loopback|^lo$|wireguard|meshgate|npcap/i;
+const ip2n = (ip) => ip.split('.').reduce((n, o) => n * 256 + +o, 0) >>> 0;
+const n2ip = (n) => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.');
+
+function autoSubnets() {
+  const out = new Set();
+  for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
+    if (name === IFACE || VIRTUAL_IF.test(name)) continue;
+    for (const a of addrs || []) {
+      if (a.family !== 'IPv4' || a.internal) continue;
+      const [o1, o2] = a.address.split('.').map(Number);
+      if ((o1 === 100 && o2 >= 64 && o2 < 128) || (o1 === 169 && o2 === 254)) continue;
+      let bits = +String(a.cidr || '').split('/')[1] || 24;
+      if (bits < 22 || bits > 30) bits = 24; // big networks: just the /24 this machine is in
+      const mask = (0xffffffff << (32 - bits)) >>> 0;
+      out.add(`${n2ip((ip2n(a.address) & mask) >>> 0)}/${bits}`);
+    }
+  }
+  return [...out].slice(0, 8);
+}
+
+function hostsOf(cidr) {
+  const [ip, b] = cidr.split('/');
+  const bits = +b;
+  const start = (ip2n(ip) & ((0xffffffff << (32 - bits)) >>> 0)) >>> 0;
+  const size = 2 ** (32 - bits);
+  const list = [];
+  for (let i = size > 2 ? 1 : 0; i < (size > 2 ? size - 1 : size); i++) list.push(n2ip(start + i));
+  return list;
+}
+
+async function pool(items, limit, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (i < items.length) { const k = i++; out[k] = await fn(items[k]); }
+  }));
+  return out;
+}
+
+function runCmd(bin, argv, { timeout = 10_000, env } = {}) {
+  return new Promise((resolve) => {
+    require('node:child_process').execFile(bin, argv, { timeout, windowsHide: true, encoding: 'utf8', maxBuffer: 4e6, env: env ? { ...process.env, ...env } : process.env },
+      (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : -1) : 0, out: String(stdout || ''), err: String(stderr || (err && !stdout ? err.message : '')) }));
+  });
+}
+
+async function ping(ip) {
+  const custom = args['scan-ping-cmd'];
+  const [bin, argv] = custom ? [process.execPath, [String(custom), ip]] : WIN ? ['ping', ['-n', '1', '-w', '1000', ip]] : ['ping', ['-n', '-c', '1', '-W', '1', ip]];
+  const t0 = Date.now();
+  const r = await runCmd(bin, argv, { timeout: 4000 });
+  const ttl = /ttl[=:]\s*(\d+)/i.exec(r.out);
+  // Windows ping exits 0 for "destination host unreachable" replies too: require a TTL.
+  const up = WIN && !custom ? !!ttl : r.code === 0;
+  const ms = /(?:time|zeit|temps|tiempo|tempo)[=<]\s*([\d.,]+)\s*ms/i.exec(r.out);
+  return { up, ttl: ttl ? +ttl[1] : null, ms: ms ? Math.round(+ms[1].replace(',', '.')) : (up ? Date.now() - t0 : null) };
+}
+
+function tcpProbe(ip, port, timeout = 700) {
+  return new Promise((resolve) => {
+    const s = net.connect({ host: ip, port });
+    const done = (v) => { s.destroy(); resolve(v); };
+    s.setTimeout(timeout, () => done(null));
+    s.on('connect', () => done('open'));
+    s.on('error', (e) => done(e.code === 'ECONNREFUSED' ? 'closed' : null)); // refused: something answered, but not a service
+  });
+}
+
+async function readArp() {
+  const map = new Map();
+  if (WIN) {
+    const r = await runCmd('arp', ['-a'], { timeout: 15_000 });
+    for (const m of r.out.matchAll(/(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{2}(?:-[0-9a-f]{2}){5})/gi)) {
+      const mac = m[2].toLowerCase().replace(/-/g, ':');
+      if (mac !== 'ff:ff:ff:ff:ff:ff' && !mac.startsWith('01:00:5e')) map.set(m[1], mac);
+    }
+  } else {
+    for (const line of (readFile('/proc/net/arp') || '').split('\n').slice(1)) {
+      const [ip, , flags, mac] = line.trim().split(/\s+/);
+      if (ip && mac && flags !== '0x0' && mac !== '00:00:00:00:00:00') map.set(ip, mac.toLowerCase());
+    }
+  }
+  return map;
+}
+
+function reverseDns(ip) {
+  const dns = require('node:dns').promises;
+  return Promise.race([dns.reverse(ip).then((n) => n[0] || '').catch(() => ''), new Promise((r) => setTimeout(() => r(''), 1500))]);
+}
+
+// NetBIOS node status (what "nbtstat -A" does): the computer and workgroup names.
+function netbiosStatus(ip, timeout = 1000) {
+  return new Promise((resolve) => {
+    const sock = require('node:dgram').createSocket('udp4');
+    const done = (v) => { clearTimeout(timer); try { sock.close(); } catch { /* closed */ } resolve(v); };
+    const timer = setTimeout(() => done(null), timeout);
+    sock.on('error', () => done(null));
+    sock.on('message', (msg) => {
+      try {
+        let o = 12;
+        while (msg[o] !== 0) { if ((msg[o] & 0xc0) === 0xc0) { o += 1; break; } o += msg[o] + 1; }
+        o += 1 + 2 + 2 + 4 + 2; // end of name, type, class, ttl, rdlength
+        const count = msg[o++];
+        let name = '', group = '';
+        for (let i = 0; i < count; i++, o += 18) {
+          const nm = msg.subarray(o, o + 15).toString('latin1').trim();
+          const suffix = msg[o + 15], isGroup = (msg.readUInt16BE(o + 16) & 0x8000) !== 0;
+          if (suffix === 0 && !isGroup && !name) name = nm;
+          if (suffix === 0 && isGroup && !group) group = nm;
+        }
+        const mac = [...msg.subarray(o, o + 6)].map((b) => b.toString(16).padStart(2, '0')).join(':');
+        done({ name, group, mac: mac === '00:00:00:00:00:00' ? null : mac });
+      } catch { done(null); }
+    });
+    const q = Buffer.alloc(50);
+    crypto.randomBytes(2).copy(q, 0);
+    q.writeUInt16BE(1, 4); // one question
+    q[12] = 32;
+    const star = Buffer.alloc(16); star[0] = 0x2a; // "*"
+    for (let i = 0; i < 16; i++) { q[13 + 2 * i] = 0x41 + (star[i] >> 4); q[14 + 2 * i] = 0x41 + (star[i] & 15); }
+    q.writeUInt16BE(0x21, 46); q.writeUInt16BE(1, 48); // NBSTAT, IN
+    sock.send(q, NBNS_PORT, ip, (e) => e && done(null));
+  });
+}
+
+// ----- SNMP v2c (BER encoding by hand: GET and GETNEXT are all we need) -----
+function berLen(n) {
+  if (n < 128) return Buffer.from([n]);
+  const b = []; while (n > 0) { b.unshift(n & 255); n >>>= 8; }
+  return Buffer.from([0x80 | b.length, ...b]);
+}
+const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), berLen(body.length), body]);
+function berInt(n) {
+  const b = []; let v = n;
+  do { b.unshift(v & 255); v = Math.floor(v / 256); } while (v > 0);
+  if (b[0] & 0x80) b.unshift(0);
+  return tlv(0x02, Buffer.from(b));
+}
+function berOid(oid) {
+  const p = oid.split('.').map(Number);
+  const out = [40 * p[0] + p[1]];
+  for (const n of p.slice(2)) {
+    const b = [n & 127]; let v = Math.floor(n / 128);
+    while (v > 0) { b.unshift(128 | (v & 127)); v = Math.floor(v / 128); }
+    out.push(...b);
+  }
+  return tlv(0x06, Buffer.from(out));
+}
+function berRead(buf, o) {
+  const tag = buf[o];
+  let len = buf[o + 1], h = 2;
+  if (len & 0x80) { const k = len & 127; len = 0; for (let i = 0; i < k; i++) len = len * 256 + buf[o + 2 + i]; h += k; }
+  return { tag, start: o + h, end: o + h + len };
+}
+function berChildren(buf, start, end) {
+  const out = [];
+  for (let o = start; o < end;) { const t = berRead(buf, o); out.push(t); o = t.end; }
+  return out;
+}
+function berValue(buf, t) {
+  const b = buf.subarray(t.start, t.end);
+  switch (t.tag) {
+    case 0x02: case 0x41: case 0x42: case 0x43: case 0x46: { let v = 0; for (const x of b) v = v * 256 + x; if (t.tag === 0x02 && b[0] & 0x80) v -= 2 ** (8 * b.length); return v; }
+    case 0x04: return b;
+    case 0x06: {
+      const p = [Math.floor(b[0] / 40), b[0] % 40]; let v = 0;
+      for (const x of b.subarray(1)) { v = v * 128 + (x & 127); if (!(x & 128)) { p.push(v); v = 0; } }
+      return p.join('.');
+    }
+    case 0x40: return [...b].join('.');
+    default: return null; // NULL, noSuchObject, noSuchInstance, endOfMibView
+  }
+}
+
+function snmpRequest(ip, community, pdu, oids, timeout = 900) {
+  const reqId = crypto.randomInt(1, 2 ** 30);
+  const vbs = tlv(0x30, Buffer.concat(oids.map((o) => tlv(0x30, Buffer.concat([berOid(o), Buffer.from([0x05, 0x00])])))));
+  const msg = tlv(0x30, Buffer.concat([berInt(1), tlv(0x04, Buffer.from(community)), tlv(pdu, Buffer.concat([berInt(reqId), berInt(0), berInt(0), vbs]))]));
+  return new Promise((resolve) => {
+    const sock = require('node:dgram').createSocket('udp4');
+    let tries = 0;
+    const done = (v) => { clearTimeout(timer); try { sock.close(); } catch { /* closed */ } resolve(v); };
+    let timer;
+    const send = () => { tries++; sock.send(msg, SNMP_PORT, ip, (e) => e && done(null)); timer = setTimeout(() => (tries < 2 ? send() : done(null)), timeout); };
+    sock.on('error', () => done(null));
+    sock.on('message', (buf) => {
+      try {
+        const top = berRead(buf, 0);
+        const [, , p] = berChildren(buf, top.start, top.end);
+        if (p.tag !== 0xa2) return;
+        const [id, status, , list] = berChildren(buf, p.start, p.end);
+        if (berValue(buf, id) !== reqId) return;
+        if (berValue(buf, status) !== 0) return done([]);
+        done(berChildren(buf, list.start, list.end).map((vb) => {
+          const [o, v] = berChildren(buf, vb.start, vb.end);
+          return { oid: berValue(buf, o), tag: v.tag, value: berValue(buf, v) };
+        }));
+      } catch { done(null); }
+    });
+    send();
+  });
+}
+const snmpText = (v) => (Buffer.isBuffer(v) ? v.toString('utf8').replace(/\0+$/, '').trim() : v == null ? '' : String(v));
+async function snmpWalk(ip, community, base, limit = 64) {
+  const rows = [];
+  let oid = base;
+  while (rows.length < limit) {
+    const r = await snmpRequest(ip, community, 0xa1, [oid]);
+    const vb = r?.[0];
+    if (!vb || vb.tag >= 0x80 || !String(vb.oid).startsWith(`${base}.`)) break;
+    rows.push({ index: vb.oid.slice(base.length + 1), value: vb.value });
+    oid = vb.oid;
+  }
+  return rows;
+}
+async function snmpInfo(ip, communities) {
+  for (const c of communities) {
+    const sys = await snmpRequest(ip, c, 0xa0, ['1.3.6.1.2.1.1.1.0', '1.3.6.1.2.1.1.2.0', '1.3.6.1.2.1.1.3.0', '1.3.6.1.2.1.1.4.0', '1.3.6.1.2.1.1.5.0', '1.3.6.1.2.1.1.6.0']);
+    if (!sys || !sys.length) continue;
+    const [descr, objId, up, contact, name, location] = sys.map((v) => (v.tag >= 0x80 ? null : v.value));
+    const first = async (base) => (await snmpWalk(ip, c, base, 8)).map((r) => snmpText(r.value)).find(Boolean) || '';
+    const model = await first('1.3.6.1.2.1.47.1.1.1.1.13') || await first('1.3.6.1.2.1.25.3.2.1.3');
+    const serial = await first('1.3.6.1.2.1.47.1.1.1.1.11') || await first('1.3.6.1.2.1.43.5.1.1.17');
+    const col = async (n) => new Map((await snmpWalk(ip, c, `1.3.6.1.2.1.2.2.1.${n}`, 64)).map((r) => [r.index, r.value]));
+    const [names, speeds, macs, status] = [await col(2), await col(5), await col(6), await col(8)];
+    const interfaces = [...names].map(([i, v]) => ({
+      name: snmpText(v), up: status.get(i) === 1, speedMbps: speeds.has(i) ? Math.round(speeds.get(i) / 1e6) : null,
+      mac: Buffer.isBuffer(macs.get(i)) && macs.get(i).length === 6 ? [...macs.get(i)].map((b) => b.toString(16).padStart(2, '0')).join(':') : null,
+    }));
+    const sd = new Map((await snmpWalk(ip, c, '1.3.6.1.2.1.43.11.1.1.6.1', 16)).map((r) => [r.index, snmpText(r.value)]));
+    const smax = new Map((await snmpWalk(ip, c, '1.3.6.1.2.1.43.11.1.1.8.1', 16)).map((r) => [r.index, r.value]));
+    const slvl = new Map((await snmpWalk(ip, c, '1.3.6.1.2.1.43.11.1.1.9.1', 16)).map((r) => [r.index, r.value]));
+    const supplies = [...sd].map(([i, nm]) => ({ name: nm, percent: smax.get(i) > 0 && slvl.get(i) >= 0 ? Math.round((100 * slvl.get(i)) / smax.get(i)) : null }));
+    return {
+      sysDescr: snmpText(descr), sysObjectID: objId || '', uptimeS: typeof up === 'number' ? Math.round(up / 100) : null,
+      sysContact: snmpText(contact), sysName: snmpText(name), sysLocation: snmpText(location), model, serial, interfaces, supplies,
+    };
+  }
+  return null;
+}
+
+async function scanNetwork(subnets, communities) {
+  const hosts = [...new Set(subnets.flatMap(hostsOf))].slice(0, 4096);
+  log(`network scan: ${hosts.length} addresses in ${subnets.join(', ')}`);
+  const pings = new Map();
+  await pool(hosts, 64, async (ip) => { const r = await ping(ip); if (r.up) pings.set(ip, r); });
+  const arp = await readArp();
+  const alive = new Set([...pings.keys(), ...[...arp.keys()].filter((ip) => hosts.includes(ip))]);
+  // Hosts that ignore ping (Windows Firewall does by default) still answer on a port.
+  await pool(hosts.filter((ip) => !alive.has(ip)), 128, async (ip) => {
+    for (const port of ALIVE_PORTS) if (await tcpProbe(ip, port, 400) === 'open') { alive.add(ip); return; }
+  });
+  const arp2 = await readArp();
+  const devices = await pool([...alive], 24, async (ip) => {
+    const states = await Promise.all(SCAN_PORTS.map((p) => tcpProbe(ip, p)));
+    const ports = SCAN_PORTS.filter((p, i) => states[i] === 'open');
+    const [hostname, nb, snmp] = await Promise.all([reverseDns(ip), netbiosStatus(ip), communities.length ? snmpInfo(ip, communities) : null]);
+    return { ip, mac: arp2.get(ip) || arp.get(ip) || nb?.mac || null, ttl: pings.get(ip)?.ttl ?? null, ports, hostname, netbios: nb?.name || '', workgroup: nb?.group || '', snmp };
+  });
+  log(`network scan: found ${devices.length} devices`);
+  return devices;
+}
+
+// Install the agent on another Windows PC from this (Windows) scanner.
+async function pushAgent(server, job) {
+  if (args['push-cmd']) {
+    const r = await runCmd(process.execPath, [String(args['push-cmd']), job.ip], { timeout: 60_000, env: { MG_USER: job.username, MG_PW: job.password, MG_KEY: job.authKey, MG_SERVER: server } });
+    return { ok: r.code === 0, message: (r.out || r.err).trim().slice(-400) };
+  }
+  if (!WIN) return { ok: false, message: 'installing the agent remotely needs a Windows scanner' };
+  const remote = [
+    "$ErrorActionPreference = 'Stop'",
+    '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12',
+    "New-Item -ItemType Directory -Force (Join-Path $env:ProgramData 'Meshgate') | Out-Null",
+    `$s = (New-Object Net.WebClient).DownloadString(${psQuote(`${server}/agent/install.ps1`)})`,
+    `& ([scriptblock]::Create($s)) -Server ${psQuote(server)} -AuthKey ${psQuote(job.authKey)} *> (Join-Path $env:ProgramData 'Meshgate\\install.log')`,
+  ].join('\n');
+  const cmdLine = `powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(remote, 'utf16le').toString('base64')}`;
+  const who = job.domain ? `${job.domain}\\${job.username}` : job.names[0] && !/[.\s]/.test(job.names[0]) ? `${job.names[0]}\\${job.username}` : job.username;
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    `$cred = New-Object System.Management.Automation.PSCredential(${psQuote(who)}, (ConvertTo-SecureString $env:MG_PW -AsPlainText -Force))`,
+    `$cmd = ${psQuote(cmdLine)}`,
+    '$errs = @()',
+    `foreach ($t in @(${[job.ip, ...job.names].map(psQuote).join(', ')})) {`,
+    '  try {',
+    '    $cs = New-CimSession -ComputerName $t -Credential $cred -SessionOption (New-CimSessionOption -Protocol Dcom) -OperationTimeoutSec 30',
+    "    $r = Invoke-CimMethod -CimSession $cs -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }",
+    '    Remove-CimSession $cs',
+    "    if ($r.ReturnValue -eq 0) { Write-Output \"installer started on $t (WMI)\"; exit 0 }",
+    "    $errs += \"WMI on ${t}: Win32_Process.Create returned $($r.ReturnValue)\"",
+    "  } catch { $errs += \"WMI on ${t}: $($_.Exception.Message)\" }",
+    '  try {',
+    "    $rv = Invoke-Command -ComputerName $t -Credential $cred -ErrorAction Stop -ScriptBlock { param($c) (Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $c }).ReturnValue } -ArgumentList $cmd",
+    "    if ($rv -eq 0) { Write-Output \"installer started on $t (WinRM)\"; exit 0 }",
+    "    $errs += \"WinRM on ${t}: Win32_Process.Create returned $rv\"",
+    "  } catch { $errs += \"WinRM on ${t}: $($_.Exception.Message)\" }",
+    '}',
+    "Write-Output ($errs -join ' | ')",
+    'exit 1',
+  ].join('\n');
+  const r = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+    { timeout: 180_000, env: { MG_PW: job.password } });
+  return { ok: r.code === 0, message: (r.out || r.err).trim().replace(/\s+/g, ' ').slice(-480) };
+}
+
+async function netLoop(state, server) {
+  let config = null, hash = null, backoff = 2000, scanning = false, pushing = 0;
+  const post = (p, body) => api(server, p, { token: state.nodeToken, body }).catch((e) => log(`network: ${p} failed: ${e.message}`));
+  async function doScan(job) {
+    scanning = true;
+    try {
+      await post('/api/agent/v1/net/scan/start', { scanId: job.scanId });
+      const devices = await scanNetwork(job.subnets, config?.communities || []);
+      await api(server, '/api/agent/v1/net/scan/finish', { token: state.nodeToken, body: { scanId: job.scanId, ok: true, devices }, timeout: 120_000 });
+    } catch (e) {
+      log(`network scan failed: ${e.message}`);
+      await post('/api/agent/v1/net/scan/finish', { scanId: job.scanId, ok: false, message: e.message });
+    }
+    scanning = false;
+  }
+  async function doPush(job) {
+    pushing++;
+    log(`installing the agent on ${job.ip}`);
+    await post('/api/agent/v1/net/push/finish', { pushId: job.pushId, status: 'running' });
+    let r;
+    try { r = await pushAgent(server, job); } catch (e) { r = { ok: false, message: e.message }; }
+    log(`agent install on ${job.ip}: ${r.ok ? 'started' : 'failed'} ${r.message}`);
+    await post('/api/agent/v1/net/push/finish', { pushId: job.pushId, ok: r.ok, message: r.message });
+    pushing--;
+  }
+  let watching = false;
+  async function watch() {
+    if (watching || !config?.scanner || !config.monitor?.length) return;
+    watching = true;
+    try {
+      const results = await pool(config.monitor, 16, async (d) => {
+        const p = await ping(d.ip);
+        if (p.up) return { id: d.id, up: true, ms: p.ms };
+        const t0 = Date.now();
+        if (d.port && await tcpProbe(d.ip, d.port, 1500) === 'open') return { id: d.id, up: true, ms: Date.now() - t0 };
+        return { id: d.id, up: false };
+      });
+      await post('/api/agent/v1/net/monitor', { results });
+    } finally { watching = false; }
+  }
+  let watchTimer = null, watchEvery = 0;
+  const schedule = () => {
+    const every = (config?.monitorEvery || 60) * 1000 / (+args['net-monitor-speedup'] || 1);
+    if (every === watchEvery && watchTimer) return;
+    clearInterval(watchTimer);
+    watchEvery = every;
+    watchTimer = setInterval(() => watch().catch((e) => log(`network watch: ${e.message}`)), every);
+    watchTimer.unref?.();
+  };
+  for (;;) {
+    try {
+      const r = await api(server, '/api/agent/v1/net/poll', { token: state.nodeToken, body: { hash, autoSubnets: autoSubnets() }, timeout: 40_000 });
+      backoff = 2000;
+      if (r.config) {
+        const first = !config?.scanner && r.config.scanner;
+        config = r.config; hash = r.hash;
+        if (first) log('this machine is now its site\'s network scanner');
+        schedule();
+        if (config.monitor?.length) watch().catch(() => {});
+      }
+      for (const job of r.jobs || []) {
+        if (job.kind === 'scan' && !scanning) doScan(job);
+        else if (job.kind === 'push' && pushing < 3) doPush(job);
+      }
+    } catch (e) {
+      if (e.status === 401) return;
+      if (e.status === 404) { log('network discovery: the server does not support it yet'); return; }
+      await new Promise((res) => setTimeout(res, backoff));
+      backoff = Math.min(backoff * 2, 60_000);
+    }
+  }
+}
+
 // ---------- screen sharing (Windows) ----------
 // For each session the agent opens a WebSocket back to the control plane and a
 // one-time localhost socket for a helper that runs in the signed-in user's
@@ -1225,6 +1616,7 @@ async function up() {
   if (SCREEN) screenLoop(state, server).catch((e) => log(`screen sharing stopped: ${e.message}`));
   if (BACKUP) backupLoop(state, server).catch((e) => log(`file backup stopped: ${e.message}`));
   if (PROTECT) await startProtection();
+  if (NETSCAN) netLoop(state, server).catch((e) => log(`network discovery stopped: ${e.message}`));
   let hash = null;
   let backoff = 2000;
   for (;;) {
@@ -1361,6 +1753,7 @@ Options:
   --no-screen                Windows: don't offer screen sharing on this machine
   --no-backup                Windows: don't run file backups on this machine
   --no-protect               Windows: don't report Microsoft Defender status (Meshgate Protect)
+  --no-network-scan          never act as a site's network scanner
   --once                     sync once and exit
   --dry-run                  print what would be done instead of changing the system
   --state-dir DIR            where keys/state live (default /var/lib/meshgate, or %ProgramData%\\Meshgate on Windows)
