@@ -1815,7 +1815,14 @@ WantedBy=multi-user.target
 
 function uninstallService() {
   if (WIN) {
-    for (const name of [TASK(), OLD_TASK(), TRAY_TASK]) powershell(`Unregister-ScheduledTask -TaskName ${psQuote(name)} -Confirm:$false -ErrorAction SilentlyContinue`);
+    const out = powershell([
+      ...[TASK(), OLD_TASK(), TRAY_TASK].flatMap((name) => [
+        `Stop-ScheduledTask -TaskName ${psQuote(name)} -ErrorAction SilentlyContinue`,
+        `Unregister-ScheduledTask -TaskName ${psQuote(name)} -Confirm:$false -ErrorAction SilentlyContinue`]),
+      `$left = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { @(${[TASK(), OLD_TASK(), TRAY_TASK].map(psQuote).join(', ')}) -contains $_.TaskName })`,
+      "if ($left.Count) { Write-Output ('could not remove: ' + (($left | ForEach-Object TaskName) -join ', ')) }",
+    ].join('\n'));
+    if (String(out || '').trim()) log(String(out).trim());
     if (!DRY) fs.rmSync(STATUS_FILE, { force: true }); // tray icons close within a minute
     return log(`removed the "${TASK()}" startup task (run "down" to remove the tunnel)`);
   }
