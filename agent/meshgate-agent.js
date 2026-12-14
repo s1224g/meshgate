@@ -1892,9 +1892,12 @@ async function maybeUpdate(server, info) {
     if (!res.ok) throw new Error(`download failed (HTTP ${res.status})`);
     const buf = Buffer.from(await res.arrayBuffer());
     if (crypto.createHash('sha256').update(buf).digest('hex') !== info.sha256) throw new Error('the download does not match the server\'s fingerprint');
-    const tmp = `${SELF_FILE}.new`;
+    const tmp = `${SELF_FILE}.new.js`; // node --check wants a .js name
     fs.writeFileSync(tmp, buf);
-    try { execFileSync(process.execPath, ['--check', tmp], { stdio: 'ignore', windowsHide: true }); } catch { fs.rmSync(tmp, { force: true }); throw new Error('the new agent does not parse'); }
+    try { execFileSync(process.execPath, ['--check', tmp], { stdio: 'pipe', windowsHide: true }); } catch (e) {
+      fs.rmSync(tmp, { force: true });
+      throw new Error(`the new agent does not parse: ${String(e.stderr || e.message).trim().split('\n').slice(0, 3).join(' ')}`);
+    }
     fs.copyFileSync(SELF_FILE, `${SELF_FILE}.old`);
     fs.renameSync(tmp, SELF_FILE);
     log(`agent updated (${SELF_HASH.slice(0, 8)} -> ${info.sha256.slice(0, 8)}); restarting`);
