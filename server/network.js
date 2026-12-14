@@ -125,7 +125,7 @@ function validSubnets(list) {
     if (!ipu.isCidr(s)) throw new Error(`"${s}" is not a subnet like 192.168.1.0/24`);
     const c = ipu.normCidr(s.includes('/') ? s : `${s}/32`);
     if (ipu.parseCidr(c).bits < 20) throw new Error(`${c} is too large (use /20 or smaller)`);
-    if (ipu.overlaps(c, MESH)) throw new Error(`${c} overlaps the Meshgate network`);
+    if (ipu.overlaps(c, MESH)) throw new Error(`${c} overlaps the Command Center network`);
     total += 2 ** (32 - ipu.parseCidr(c).bits);
     out.push(c);
   }

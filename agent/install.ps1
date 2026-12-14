@@ -1,4 +1,4 @@
-# Meshgate agent installer for Windows.
+# SBS Command Center agent installer for Windows (Meshgate).
 #
 # Installs Node.js LTS and WireGuard for Windows if they are missing, downloads
 # the Meshgate agent from your server, registers this PC with a one-time auth
@@ -69,7 +69,7 @@ $dir = Join-Path $env:ProgramFiles 'Meshgate'
 New-Item -ItemType Directory -Force $dir | Out-Null
 $agent = Join-Path $dir 'meshgate-agent.js'
 Invoke-WebRequest "$Server/agent/meshgate-agent.js" -OutFile $agent -UseBasicParsing
-Say 'registering with Meshgate'
+Say 'registering with SBS Command Center'
 # Native programs: judge them by exit code (in Windows PowerShell 5.1, redirected stderr would otherwise stop the script).
 $ErrorActionPreference = 'Continue'
 $upArgs = @($agent, 'up', '--server', $Server, '--auth-key', $AuthKey, '--once')
@@ -80,4 +80,4 @@ if ($LASTEXITCODE -ne 0) { throw "registration failed (exit code $LASTEXITCODE)"
 if ($LASTEXITCODE -ne 0) { throw "could not add the startup task (exit code $LASTEXITCODE)" }
 $ErrorActionPreference = 'Stop'
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
-Say 'done: this PC is connected to Meshgate'
+Say 'done: this PC is connected to SBS Command Center'

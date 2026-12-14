@@ -43,7 +43,7 @@ function rescale() {
 async function start() {
   if (!G) {
     const box = document.createElement('div');
-    box.innerHTML = 'The remote desktop client is not installed on this server.<br><br>An administrator can add it by running<br><code>node scripts/fetch-guacamole-client.js</code><br>in the Meshgate folder.';
+    box.innerHTML = 'The remote desktop client is not installed on this server.<br><br>An administrator can add it by running<br><code>node scripts/fetch-guacamole-client.js</code><br>in the server's app folder.';
     $('status-text').replaceChildren(box);
     return;
   }
@@ -51,7 +51,7 @@ async function start() {
 
   let info;
   try { info = await getToken(); } catch (e) { return status(e.message, again); }
-  document.title = `${info.name} — Meshgate`;
+  document.title = `${info.name} — SBS Command Center`;
   $('title').textContent = info.name;
   status(`Connecting to ${info.name}…`);
 

@@ -145,7 +145,7 @@ function install(deps) {
     if (id) {
       const n = db.get('SELECT id, name, managed FROM nodes WHERE id = ? AND tenant_id = ?', id, p.tid);
       if (!n) throw new HttpError(404, 'machine not found');
-      if (!n.managed) throw bad('the gateway must run the Meshgate agent (not a static config)');
+      if (!n.managed) throw bad('the gateway must run the Command Center agent (not a static config)');
       id = n.id;
     }
     db.run(`INSERT INTO rd_settings (tenant_id, gateway_node_id, updated_at) VALUES (?,?,?)

@@ -269,6 +269,16 @@ test('removing devices and scanners', async () => {
   assert.equal(after.devices.length, 0, 'its inventory goes with it');
 });
 
+test('the logo is served (tray icon, browser icon, console)', async () => {
+  for (const [p, type] of [['/agent/logo.ico', 'image/x-icon'], ['/favicon.ico', 'image/x-icon'], ['/logo.png', 'image/png'], ['/logo-64.png', 'image/png']]) {
+    const r = await fetch(base + p);
+    assert.equal(r.status, 200, p);
+    assert.equal(r.headers.get('content-type'), type, p);
+    const b = Buffer.from(await r.arrayBuffer());
+    assert.ok(type === 'image/png' ? b.subarray(1, 4).toString() === 'PNG' : b.readUInt16LE(2) === 1, `${p} is a real ${type}`);
+  }
+});
+
 test('the Windows installer script is served', async () => {
   const r = await fetch(`${base}/agent/install.ps1`);
   assert.equal(r.status, 200);

@@ -9,7 +9,7 @@ const port = rt.portArg(8080);
 const host = process.env.HOST || '0.0.0.0';
 const { server, cfg } = createApp();
 rt.listenOrExplain(server, port, host, () => {
-  console.log(`Meshgate control plane is running — open http://localhost:${port} in your browser`);
+  console.log(`SBS Command Center is running — open http://localhost:${port} in your browser`);
   console.log(`  database: ${cfg.dbPath}`);
   if (!cfg.publicUrl) console.log('  tip: set MESHGATE_PUBLIC_URL=https://vpn.example.com so device login links use your public address');
 });

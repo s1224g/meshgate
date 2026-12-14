@@ -1,6 +1,6 @@
-# Hosting Meshgate
+# Hosting SBS Command Center
 
-This puts Meshgate on its own server at a web address like `https://meshgate.sbsva.com`, so customers, technicians and agents can reach it from anywhere. It takes about 20 minutes.
+This puts SBS Command Center on its own server at a web address like `https://command.sbsva.com`, so customers, technicians and agents can reach it from anywhere. It takes about 20 minutes.
 
 You need:
 - a cloud server running **Ubuntu 24.04** (the smallest plan is enough to start)
@@ -8,7 +8,7 @@ You need:
 
 ## 1. Create the server (Hetzner example)
 
-1. Sign up at https://www.hetzner.com/cloud and open the **Cloud Console**. Create a project, for example "Meshgate".
+1. Sign up at https://www.hetzner.com/cloud and open the **Cloud Console**. Create a project, for example "SBS".
 2. Click **Add Server** and choose:
    - **Location:** Ashburn, VA (or Hillsboro, OR)
    - **Image:** Ubuntu 24.04
@@ -23,9 +23,9 @@ Wherever your domain's DNS is managed (GoDaddy, Cloudflare, Network Solutions, M
 
 | Type | Name | Value | TTL |
 |---|---|---|---|
-| A | `meshgate` | the server's IPv4 address | 300 (or the lowest allowed) |
+| A | `command` | the server's IPv4 address | 300 (or the lowest allowed) |
 
-That makes `meshgate.sbsva.com` point to the server. It usually takes effect within minutes.
+That makes `command.sbsva.com` point to the server. It usually takes effect within minutes.
 
 ## 3. Run the installer
 
@@ -40,12 +40,12 @@ Type `yes` to trust the server, then enter the root password. On the first login
 Then paste, replacing the email with yours. The email is only used for HTTPS certificate notices.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/s1224g/meshgate/main/deploy/install.sh | bash -s -- meshgate.sbsva.com you@sbsva.com
+curl -fsSL https://raw.githubusercontent.com/s1224g/meshgate/main/deploy/install.sh | bash -s -- command.sbsva.com you@sbsva.com
 ```
 
 It installs and configures everything, then prints:
 
-- the address to open: `https://meshgate.sbsva.com`
+- the address to open: `https://command.sbsva.com`
 - a one-time **setup code**
 
 ## 4. First sign-in
@@ -61,7 +61,7 @@ Public sign-up is off. Everyone else joins by invitation.
 
 | | |
 |---|---|
-| **Meshgate service** | `systemctl status meshgate`. Restarts automatically, runs as an unprivileged user, and listens on 127.0.0.1 only. |
+| **Service** | `systemctl status meshgate`. Restarts automatically, runs as an unprivileged user, and listens on 127.0.0.1 only. |
 | **HTTPS** | Caddy, with an automatic Let's Encrypt certificate and HSTS. |
 | **Firewall** | ufw: only SSH (22), HTTP (80, for the certificate) and HTTPS (443) are open. |
 | **Backups** | Daily at `/var/backups/meshgate`, kept 14 days: the database plus its `secret.key`, which encrypts saved remote-desktop passwords. **Copy these off the server now and then.** |
@@ -74,11 +74,11 @@ Customer backups should go to object storage, not the server's disk. With **Back
 
 1. Create a **private** bucket, e.g. `sbs-meshgate-backups`.
 2. Create an **application key** limited to that bucket, with read and write access.
-3. In Meshgate, open **Settings → Backup storage (platform)** and enter:
+3. In SBS Command Center, open **Settings → Backup storage (platform)** and enter:
    - **Endpoint:** the bucket's S3 endpoint, e.g. `https://s3.us-east-005.backblazeb2.com`
    - **Region:** the region part, e.g. `us-east-005`
    - **Bucket**, plus the key ID and key
-4. Click **Save & test**. Meshgate writes, reads and deletes a test file before saving.
+4. Click **Save & test**. It writes, reads and deletes a test file before saving.
 
 Wasabi and Hetzner Object Storage work the same way with their own endpoints.
 

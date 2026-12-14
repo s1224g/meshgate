@@ -14,7 +14,7 @@ function ensureSqlite() {
     const r = spawnSync(process.execPath, ['--experimental-sqlite', ...process.execArgv, ...process.argv.slice(1)], { stdio: 'inherit' });
     process.exit(r.status ?? 1);
   }
-  console.error(`\nMeshgate needs Node.js 22.5 or newer (you have ${process.version}).`);
+  console.error(`\nSBS Command Center needs Node.js 22.5 or newer (you have ${process.version}).`);
   console.error('Install the current LTS from https://nodejs.org, open a NEW terminal, and run "node --version" to confirm.\n');
   process.exit(1);
 }
