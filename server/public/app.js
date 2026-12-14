@@ -68,6 +68,19 @@ async function api(method, path, body) {
   return data;
 }
 
+// Download the organization's Windows installer (.msi). Built on the server the first time (a few seconds).
+async function downloadInstaller(tid) {
+  toast('Preparing the installer…');
+  const res = await fetch(`/api/t/${tid}/installer/windows.msi`);
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `download failed (${res.status})`);
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '')?.[1] || 'SBS-Command-Center.msi';
+  const url = URL.createObjectURL(await res.blob());
+  const a = h('a', { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  toast(`Downloaded ${name}`);
+}
+
 // Wraps a form submit / button action, showing errors in `errEl`.
 function action(fn, errEl) {
   return async (ev) => {
@@ -291,10 +304,31 @@ function machineModal(t, n, admin, refresh) {
 }
 
 // ---------- add device ----------
+async function installerCard(t) {
+  const err = h('div');
+  const info = await api('GET', `/api/t/${t.id}/installer`).catch(() => null);
+  const k = info?.key;
+  return h('div', { class: 'card', style: 'margin-bottom:22px' },
+    h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:nowrap;align-items:flex-start' },
+      h('div', { class: 'row', style: 'flex-wrap:nowrap;align-items:flex-start;gap:14px' }, h('img', { src: '/logo-64.png', alt: '', style: 'width:40px;height:40px;margin-top:2px' }),
+        h('div', {}, h('h2', { style: 'margin:0 0 4px' }, `Windows installer for ${t.name}`),
+          h('p', { class: 'muted small', style: 'margin:0' }, 'A ready-made .msi for this organization. Double-click it on any Windows 10/11 PC or server (as an administrator), or deploy it with Group Policy, Intune or another RMM. ',
+            'It installs Node.js, WireGuard and the agent, adds the tray icon, and the PC appears under Machines a few minutes later. For silent installs: ', h('code', {}, 'msiexec /i <file>.msi /qn')))),
+      h('button', { class: 'primary', disabled: info && !info.available, title: info && !info.available ? 'The server needs msitools (re-run the hosting installer)' : '', onclick: action(() => downloadInstaller(t.id), err) }, 'Download .msi')),
+    err,
+    info && !info.available && h('div', { class: 'secret', style: 'margin-top:12px' }, 'This server cannot build installers yet. On the server, run ', h('code', {}, 'bash /opt/meshgate/deploy/install.sh'), ' (it adds msitools).'),
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('span', { class: 'sub' }, k ? `Installer key ${k.prefix}… made ${fmtDate(k.createdAt)} by ${k.createdBy}; it has enrolled ${k.enrolled} PC${k.enrolled === 1 ? '' : 's'}.` : 'The installer key is created with the first download.'),
+      k && h('button', { class: 'sm', onclick: action(async () => {
+        if (!confirm(`Make a new installer key for ${t.name}? Installers downloaded before stop enrolling new PCs. PCs already enrolled keep working.`)) return;
+        await api('POST', `/api/t/${t.id}/installer/rotate`); toast('New installer key: download the installer again'); render();
+      }, err) }, 'New installer key')));
+}
+
 async function addPage(main, t, admin) {
   const origin = location.origin;
   const install = `sudo curl -fsSL ${origin}/agent/meshgate-agent.js -o /usr/local/bin/meshgate-agent\nsudo chmod +x /usr/local/bin/meshgate-agent`;
   main.append(header('Add a device', 'Connect laptops, servers, cloud VMs, phones, or a whole office network.'));
+  if (admin) main.append(await installerCard(t));
 
   // Agent with auth key
   const err1 = h('div'), res1 = h('div');
@@ -1355,13 +1389,14 @@ async function customersPage(main, t) {
       ['Online', d.customers.reduce((a, c) => a + c.online, 0)], ['Critical alerts', crit, crit ? 'bad' : '']]
       .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
   main.append(h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, d.customers.length ? h('table', {},
-    h('thead', {}, h('tr', {}, ['Customer', 'Machines', 'Alerts', 'Users', 'Added'].map((x) => h('th', {}, x)))),
+    h('thead', {}, h('tr', {}, ['Customer', 'Machines', 'Alerts', 'Users', 'Added', ''].map((x) => h('th', {}, x)))),
     h('tbody', {}, d.customers.map((c) => h('tr', { class: 'click', onclick: () => go(`#/t/${c.id}/machines`) },
       h('td', {}, h('div', { class: 'name' }, c.name), h('div', { class: 'sub mono' }, c.slug)),
       h('td', {}, `${c.online} online of ${c.machines}`),
       h('td', {}, c.critical ? sevChip('critical') : null, c.critical ? ` ${c.critical}` : '', c.warning ? h('span', { style: 'margin-left:6px' }, sevChip('warning'), ` ${c.warning}`) : null, !c.critical && !c.warning ? h('span', { class: 'chip ok' }, 'healthy') : null),
       h('td', {}, c.users),
-      h('td', { class: 'sub' }, fmtDate(c.createdAt))))))
+      h('td', { class: 'sub' }, fmtDate(c.createdAt)),
+      h('td', { style: 'text-align:right' }, h('button', { class: 'sm', title: `Windows installer (.msi) for ${c.name}`, onclick: (e) => { e.stopPropagation(); action(() => downloadInstaller(c.id))(); } }, 'Download installer'))))))
     : h('div', { class: 'empty' }, h('p', {}, 'No customers yet.'), h('button', { class: 'primary', onclick: () => go('#/new-org') }, 'Add your first customer'))));
   main.append(h('h2', { style: 'margin:0 0 10px' }, 'Open alerts across customers'), h('div', { class: 'tablewrap' }, d.alerts.length ? h('table', {},
     h('thead', {}, h('tr', {}, ['Severity', 'Customer', 'Machine', 'Problem', 'Since'].map((x) => h('th', {}, x)))),

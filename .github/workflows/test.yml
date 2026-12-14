@@ -8,4 +8,87 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: msitools (builds the per-customer Windows installers)
+        run: sudo apt-get update -q && sudo apt-get install -y -q msitools
       - run: npm test
+      - name: Build a test installer for the Windows job
+        run: node scripts/ci-msi.js build ci-installer.msi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-installer
+          path: ci-installer.msi
+
+  # Installs that .msi on a real Windows machine against a server running there:
+  # Node.js and WireGuard get installed, the PC registers, the startup and tray
+  # tasks exist; then uninstalling removes them again.
+  windows-installer:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-installer
+      - name: Start the server
+        shell: pwsh
+        run: |
+          $env:MESHGATE_DB = "$env:RUNNER_TEMP\ci.db"
+          $env:PORT = '8080'
+          Start-Process -FilePath node -ArgumentList 'server/server.js' -RedirectStandardOutput "$env:RUNNER_TEMP\server.log" -RedirectStandardError "$env:RUNNER_TEMP\server.err.log" -WindowStyle Hidden
+          for ($i = 0; $i -lt 30; $i++) { try { Invoke-RestMethod http://127.0.0.1:8080/api/config | Out-Null; break } catch { Start-Sleep 1 } }
+          node scripts/ci-msi.js seed "$env:RUNNER_TEMP\ci.db"
+      - name: Install the .msi (silently, as an RMM or Group Policy would)
+        shell: pwsh
+        run: |
+          $p = Start-Process msiexec.exe -ArgumentList '/i', 'ci-installer.msi', '/qn', '/l*v', "$env:RUNNER_TEMP\msi-install.log" -Wait -PassThru
+          "msiexec exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit 1 }
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -like 'SBS Command Center*' | Select-Object DisplayName, DisplayVersion, Publisher, DisplayIcon | Format-List
+          Get-ChildItem 'C:\Program Files\SBS Command Center'
+      - name: Wait for the PC to register (setup runs in the background)
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 90; $i++) {
+            $m = node scripts/ci-msi.js machines | ConvertFrom-Json
+            if ($m.Count -ge 1 -and $m[0].online) { "registered: $($m | ConvertTo-Json -Compress)"; break }
+            Start-Sleep 10
+          }
+          Get-Content "$env:ProgramData\Meshgate\install.log" -ErrorAction SilentlyContinue
+          if (-not ($m.Count -ge 1 -and $m[0].online)) { throw 'the PC did not register within 15 minutes' }
+      - name: Startup task, tray task, tray files, tunnel
+        shell: pwsh
+        run: |
+          $tasks = Get-ScheduledTask | Where-Object TaskName -like 'SBS Command Center*'
+          $tasks | Select-Object TaskName, State | Format-Table
+          if (-not ($tasks.TaskName -contains 'SBS Command Center (meshgate0)')) { throw 'startup task missing' }
+          if (-not ($tasks.TaskName -contains 'SBS Command Center tray')) { throw 'tray task missing' }
+          if ($tasks.TaskName -contains 'SBS Command Center setup') { throw 'the one-time setup task was not removed' }
+          foreach ($f in 'logo.ico', 'meshgate-tray.ps1', 'meshgate-tray.vbs', 'meshgate-agent.js') { if (-not (Test-Path "C:\Program Files\Meshgate\$f")) { throw "$f missing" } }
+          Start-Sleep 30
+          Get-Content 'C:\Program Files\Meshgate\status.json'
+          Get-NetAdapter | Where-Object Name -like 'meshgate*' | Format-Table Name, Status
+      - name: Uninstall removes it again
+        shell: pwsh
+        run: |
+          $p = Start-Process msiexec.exe -ArgumentList '/x', 'ci-installer.msi', '/qn', '/l*v', "$env:RUNNER_TEMP\msi-uninstall.log" -Wait -PassThru
+          "msiexec exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit 1 }
+          Start-Sleep 5
+          $left = Get-ScheduledTask | Where-Object TaskName -like 'SBS Command Center*'
+          if ($left) { $left | Format-Table TaskName; throw 'tasks left behind' }
+          if (Test-Path 'C:\Program Files\SBS Command Center\install.ps1') { throw 'installer files left behind' }
+          $m = node scripts/ci-msi.js machines | ConvertFrom-Json
+          "machines after uninstall: $($m.Count)"
+          if ($m.Count -ne 0) { throw 'the PC is still registered' }
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-logs
+          path: |
+            ${{ runner.temp }}/*.log
+            C:/ProgramData/Meshgate/*.log

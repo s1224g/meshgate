@@ -40,7 +40,7 @@ export DEBIAN_FRONTEND=noninteractive
 
 say "Installing system packages"
 apt-get update -q
-apt-get install -y -q ca-certificates curl git sqlite3 ufw caddy restic
+apt-get install -y -q ca-certificates curl git sqlite3 ufw caddy restic msitools
 
 say "Checking Node.js (22.5 or newer)"
 node_ok() { command -v node >/dev/null 2>&1 && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=5)?0:1)'; }
