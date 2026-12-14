@@ -57,7 +57,7 @@ id meshgate >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr/
 install -d -o meshgate -g meshgate -m 700 "$DATA"
 install -d -o root -g root -m 700 "$BACKUPS"
 
-say "Fetching Meshgate ($BRANCH)"
+say "Fetching SBS Command Center ($BRANCH)"
 if [ -d "$APP/.git" ]; then
   git -C "$APP" fetch -q --depth 1 origin "$BRANCH"
   git -C "$APP" reset -q --hard FETCH_HEAD
@@ -98,7 +98,7 @@ SETUP_CODE="$(sed -n 's/^MESHGATE_SETUP_TOKEN=//p' "$ENVF" | head -n1)"
 say "Installing the meshgate service"
 cat > /etc/systemd/system/meshgate.service <<EOF
 [Unit]
-Description=Meshgate control plane
+Description=SBS Command Center
 After=network-online.target
 Wants=network-online.target
 
@@ -178,7 +178,7 @@ else
 fi
 
 FIRST_ACCOUNT="$(curl -fsS http://127.0.0.1:8080/api/config 2>/dev/null | grep -o '"needsSetup":true' || true)"
-printf '\n\033[1;32mMeshgate is installed.\033[0m\n\n'
+printf '\n\033[1;32mSBS Command Center is installed.\033[0m\n\n'
 echo "  Open:            https://$DOMAIN"
 if [ -n "$FIRST_ACCOUNT" ]; then
   echo "  Setup code:      $SETUP_CODE   (needed once, for the first account)"

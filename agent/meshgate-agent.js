@@ -516,7 +516,7 @@ async function ensureRestic(server, sha256) {
   const exe = resticExePath();
   const hashOf = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
   if (fs.existsSync(exe) && (!sha256 || hashOf(exe) === sha256)) return;
-  if (!sha256) throw new Error('the Meshgate server has no restic for Windows yet (run scripts/fetch-restic.js on the server)');
+  if (!sha256) throw new Error('the server has no restic for Windows yet (run scripts/fetch-restic.js on the server)');
   log('downloading restic from the control plane');
   const res = await fetch(`${server}/agent/restic.exe`, { signal: AbortSignal.timeout(300_000) });
   if (!res.ok) throw new Error(`restic download failed (HTTP ${res.status})`);
@@ -1336,7 +1336,7 @@ namespace MeshgateScreen {
     // ---- consent ----
     static bool AskConsent(string viewer) {
       using (Form f = new Form()) {
-        f.Text = "Meshgate - remote access request";
+        f.Text = "SBS Command Center - remote access request";
         f.TopMost = true; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.MaximizeBox = false; f.MinimizeBox = false;
         f.StartPosition = FormStartPosition.CenterScreen; f.ClientSize = new Size(460, 150); f.Font = new Font("Segoe UI", 9.5f);
         Label text = new Label(); text.Left = 16; text.Top = 16; text.Width = 428; text.Height = 56;
@@ -1640,7 +1640,8 @@ async function up() {
   }
 }
 
-const TASK = () => `Meshgate (${IFACE})`;
+const TASK = () => `SBS Command Center (${IFACE})`;
+const OLD_TASK = () => `Meshgate (${IFACE})`; // the name before the rename: removed on install
 
 function installService() {
   const self = P.resolve(process.argv[1]);
@@ -1655,8 +1656,9 @@ function installService() {
     return powershell([
       "$ErrorActionPreference = 'Stop'",
       // Replace any earlier copy cleanly (a stale instance can leave the task stuck as "Queued").
-      `Stop-ScheduledTask -TaskName ${psQuote(TASK())} -ErrorAction SilentlyContinue`,
-      `Unregister-ScheduledTask -TaskName ${psQuote(TASK())} -Confirm:$false -ErrorAction SilentlyContinue`,
+      ...[TASK(), OLD_TASK()].flatMap((name) => [
+        `Stop-ScheduledTask -TaskName ${psQuote(name)} -ErrorAction SilentlyContinue`,
+        `Unregister-ScheduledTask -TaskName ${psQuote(name)} -Confirm:$false -ErrorAction SilentlyContinue`]),
       `$a = New-ScheduledTaskAction -Execute ${psQuote(process.execPath)} -Argument ${psQuote(argLine)}`,
       '$t = New-ScheduledTaskTrigger -AtStartup',
       "$p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest",
@@ -1674,7 +1676,7 @@ function installService() {
   }
   const pass = passList.map((x) => x.join(' ')).join(' ');
   const unit = `[Unit]
-Description=Meshgate VPN agent (${IFACE})
+Description=SBS Command Center agent (${IFACE})
 After=network-online.target
 Wants=network-online.target
 
@@ -1697,7 +1699,7 @@ WantedBy=multi-user.target
 
 function uninstallService() {
   if (WIN) {
-    powershell(`Unregister-ScheduledTask -TaskName ${psQuote(TASK())} -Confirm:$false -ErrorAction SilentlyContinue`);
+    for (const name of [TASK(), OLD_TASK()]) powershell(`Unregister-ScheduledTask -TaskName ${psQuote(name)} -Confirm:$false -ErrorAction SilentlyContinue`);
     return log(`removed the "${TASK()}" startup task (run "down" to remove the tunnel)`);
   }
   sh('systemctl', ['disable', '--now', `meshgate-${IFACE}.service`], { ignore: true });
@@ -1752,7 +1754,7 @@ Options:
   --log-file FILE            append output to FILE (the Windows startup task logs to <state-dir>\\meshgate0.log)
   --no-screen                Windows: don't offer screen sharing on this machine
   --no-backup                Windows: don't run file backups on this machine
-  --no-protect               Windows: don't report Microsoft Defender status (Meshgate Protect)
+  --no-protect               Windows: don't report Microsoft Defender status (Protect)
   --no-network-scan          never act as a site's network scanner
   --once                     sync once and exit
   --dry-run                  print what would be done instead of changing the system

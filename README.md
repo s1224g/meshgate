@@ -1,4 +1,6 @@
-# Meshgate
+# SBS Command Center
+
+Small Business Solutions' remote management platform. It is built on **Meshgate** (the name you will still see in file names, folders and settings).
 
 A self-hosted, multi-tenant WireGuard mesh VPN, in the spirit of Tailscale. One control plane serves many organizations (companies or customers). Each one gets its own private network, with:
 

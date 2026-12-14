@@ -141,8 +141,8 @@ function authPage(mode) {
     h('div', { class: 'hint' }, 'Each organization is a separate private network with its own machines, users and rules.')),
   h('button', { class: 'primary', type: 'submit', style: 'width:100%;justify-content:center' }, signup ? 'Create account' : 'Sign in'));
   $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' },
-    h('div', { class: 'brand' }, h('img', { src: '/favicon.svg', alt: '' }), 'Meshgate'),
-    h('h1', { style: 'margin-bottom:4px' }, signup ? (state.config.needsSetup ? 'Set up Meshgate' : 'Create your network') : 'Sign in'),
+    h('div', { class: 'brand' }, h('img', { src: '/favicon.svg', alt: '' }), 'SBS Command Center'),
+    h('h1', { style: 'margin-bottom:4px' }, signup ? (state.config.needsSetup ? 'Set up SBS Command Center' : 'Create your network') : 'Sign in'),
     h('p', { class: 'muted' }, signup && state.config.needsSetup ? 'The first account becomes the platform administrator.' : 'Private networks for devices and sites.'),
     form,
     h('p', { class: 'muted small', style: 'margin-top:16px;text-align:center' },
@@ -171,7 +171,7 @@ async function shell(tid, page, fn) {
   const main = h('main');
   $app.replaceChildren(h('div', { class: 'shell' },
     h('aside', { class: 'side' },
-      h('div', { class: 'brand' }, h('img', { src: '/favicon.svg', alt: '' }), 'Meshgate'),
+      h('div', { class: 'brand' }, h('img', { src: '/favicon.svg', alt: '' }), 'SBS Command Center'),
       h('div', { class: 'orgpick' }, picker, t?.managedBy && h('div', { class: 'managed' }, `Customer of ${t.managedBy}`)),
       tid && h('nav', { class: 'nav' },
         t.isProvider && state.me.provider?.staff && link('customers', 'Customers'),
@@ -393,7 +393,7 @@ async function authorizePage(code) {
         body.replaceChildren(h('div', { class: 'okbox' }, `${r.node.name} joined with address ${r.node.ip}. You can close this page.`), h('a', { href: `#/t/${sel.value}/machines` }, 'Go to machines →'));
       }, err) }, 'Authorize device'));
   } else if (req) body.append(h('div', { class: 'okbox' }, 'This device has already been handled.'));
-  $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' }, h('div', { class: 'brand' }, h('img', { src: '/favicon.svg', alt: '' }), 'Meshgate'), h('h1', { style: 'margin-bottom:12px' }, 'Authorize device'), body)));
+  $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' }, h('div', { class: 'brand' }, h('img', { src: '/favicon.svg', alt: '' }), 'SBS Command Center'), h('h1', { style: 'margin-bottom:12px' }, 'Authorize device'), body)));
 }
 
 // ---------- sites ----------
@@ -558,7 +558,7 @@ async function monitoringPage(main, t, admin) {
   const s = data.settings;
   const reporting = data.machines.filter((m) => m.health);
   const crit = data.alerts.filter((a) => a.severity === 'critical').length;
-  main.append(header('Monitoring', 'Health reported by the Meshgate agent on each machine, and alerts when something needs attention.',
+  main.append(header('Monitoring', 'Health reported by the Command Center agent on each machine, and alerts when something needs attention.',
     admin && h('button', { onclick: () => monitorSettingsModal(t, s) }, 'Alert rules')));
   main.append(h('div', { class: 'stats' },
     [['Machines reporting', `${reporting.length} / ${data.machines.length}`], ['Online', data.machines.filter((m) => m.online).length],
@@ -703,7 +703,7 @@ function monitorSettingsModal(t, s) {
     line('Disk warning at', f.dw, '%, critical at', f.dc, '%'),
     line('Temperature at or above', f.temp, '°C'),
     h('label', { class: 'check' }, f.svc, h('span', {}, 'Alert when a reported service stops', h('div', { class: 'hint' }, 'Choose services per machine with the agent option --monitor-services nginx,postgresql'))),
-    h('h3', {}, 'Antivirus (Meshgate Protect)'),
+    h('h3', {}, 'Antivirus (Protect)'),
     h('label', { class: 'check' }, f.av, h('span', {}, 'Alert on antivirus problems and threats', h('div', { class: 'hint' }, 'Windows machines: real-time protection off, no antivirus running, and every threat Microsoft Defender finds'))),
     line('Warn when virus definitions are', f.sig, 'days old'),
     line('Warn when no scan has run for', f.scan, 'days'),
@@ -755,7 +755,7 @@ async function protectPage(main, t, admin) {
         h('td', { class: 'sub' }, own ? daysAgo(p.lastScan) : '—'),
         h('td', {}, m.threats ? h('span', { class: 'chip warn' }, m.threats) : h('span', { class: 'sub' }, '0')),
         h('td', { class: 'sub' }, p.checkedAt ? ago(p.checkedAt) : '—'));
-    }))) : h('div', { class: 'empty' }, 'No Windows machines yet. Protect covers Windows machines running the Meshgate agent.')));
+    }))) : h('div', { class: 'empty' }, 'No Windows machines yet. Protect covers Windows machines running the Command Center agent.')));
 
   main.append(h('h2', { style: 'margin:0 0 10px' }, 'Threats found'), h('div', { class: 'tablewrap' }, data.threats.length ? threatTable(data.threats, true)
     : h('div', { class: 'empty' }, `No threats found in the last ${data.days} days.`)));
@@ -780,8 +780,8 @@ function protectModal(t, m, threats) {
   openModal(m.name,
     h('div', { class: 'row', style: 'margin-bottom:10px' }, avChip(p.state), h('span', {}, p.provider || ''), h('span', { class: 'sub' }, p.checkedAt ? `checked ${ago(p.checkedAt)}` : '')),
     p.problems?.length ? h('div', { class: 'field' }, p.problems.map((x) => h('div', {}, sevChip(x.severity), ' ', x.message))) : null,
-    p.state === 'waiting' ? h('p', { class: 'muted' }, 'This machine has not sent antivirus status yet. Update its Meshgate agent to the latest version.') : null,
-    p.state === 'other' ? h('p', { class: 'muted' }, `${p.provider} protects this machine, so Microsoft Defender is standing by. Meshgate Protect reports Defender only.`) : null,
+    p.state === 'waiting' ? h('p', { class: 'muted' }, 'This machine has not sent antivirus status yet. Update its Command Center agent to the latest version.') : null,
+    p.state === 'other' ? h('p', { class: 'muted' }, `${p.provider} protects this machine, so Microsoft Defender is standing by. Protect reports Defender only.`) : null,
     p.state !== 'waiting' ? h('div', { class: 'field' },
       row('Real-time protection', p.realtime == null ? null : p.realtime ? 'On' : 'Off'),
       row('Tamper protection', p.tamper == null ? null : p.tamper ? 'On' : 'Off'),
@@ -1006,7 +1006,7 @@ async function networkPage(main, t, admin) {
   // Sites (one scanner each)
   if (!d.scanners.length) {
     main.append(h('div', { class: 'tablewrap' }, h('div', { class: 'empty' },
-      h('p', {}, 'No scanner yet. Pick a computer that is always on at the customer\'s site (a server or front-desk PC with the Meshgate agent). It scans the LAN it is connected to.'),
+      h('p', {}, 'No scanner yet. Pick a computer that is always on at the customer\'s site (a server or front-desk PC with the Command Center agent). It scans the LAN it is connected to.'),
       h('button', { class: 'primary', onclick: () => scannerModal(t, null, d) }, 'Add a scanner'))));
     return;
   }
@@ -1047,7 +1047,7 @@ async function networkPage(main, t, admin) {
         h('td', {}, h('div', {}, x.vendor || '—'), x.mac && h('div', { class: 'sub mono' }, x.mac)),
         h('td', {}, NET_TYPES[x.type] || x.type),
         h('td', {}, x.ports.length ? x.ports.slice(0, 5).map(portChip) : h('span', { class: 'sub' }, '—'), x.ports.length > 5 && h('span', { class: 'sub' }, ` +${x.ports.length - 5}`)),
-        h('td', {}, x.agent ? h('span', { class: 'chip ok', title: `Meshgate machine ${x.agent.name}` }, 'Agent') : x.push && x.push.status !== 'failed' ? h('span', { class: 'chip accent' }, x.push.status === 'installed' ? 'Agent installed' : 'Installing…') : null,
+        h('td', {}, x.agent ? h('span', { class: 'chip ok', title: `Command Center machine ${x.agent.name}` }, 'Agent') : x.push && x.push.status !== 'failed' ? h('span', { class: 'chip accent' }, x.push.status === 'installed' ? 'Agent installed' : 'Installing…') : null,
           x.monitor && (x.status === 'up' ? h('span', { class: 'chip ok' }, `Up${x.latencyMs != null ? ` · ${x.latencyMs} ms` : ''}`) : x.status === 'down' ? h('span', { class: 'chip bad' }, `Down ${ago(x.statusSince)}`) : h('span', { class: 'chip' }, 'Watching'))),
         h('td', { class: 'sub', title: fmtDate(x.lastSeen) }, x.inLastScan || (x.monitor && x.status === 'up') ? ago(x.lastSeen) : h('span', { title: 'Not found in the latest scan' }, `${ago(x.lastSeen)} · missing`))))))
       : h('div', { class: 'empty' }, d.devices.length ? 'No devices match.' : 'No devices yet. Click Scan now.'));
@@ -1116,7 +1116,7 @@ function deviceModal(t, x, d) {
   const rdProto = x.ports.includes(3389) ? 'rdp' : x.ports.includes(5900) ? 'vnc' : x.ports.includes(22) ? 'ssh' : null;
   let rd = null;
   if (x.agent) {
-    rd = h('p', { class: 'small' }, 'This device runs the Meshgate agent as ', h('b', {}, x.agent.name), '. ', h('a', { href: `#/t/${t.id}/remote` }, 'Open Remote desktop'), ' to connect or share its screen.');
+    rd = h('p', { class: 'small' }, 'This device runs the Command Center agent as ', h('b', {}, x.agent.name), '. ', h('a', { href: `#/t/${t.id}/remote` }, 'Open Remote desktop'), ' to connect or share its screen.');
   } else if (x.rdAddress && rdProto) {
     rd = h('div', { class: 'row' }, h('span', { class: 'small' }, `${rdProto.toUpperCase()} is open on this device.`),
       h('button', { class: 'sm', onclick: action(async () => {
@@ -1135,9 +1135,9 @@ function deviceModal(t, x, d) {
     const pw = h('input', { type: 'password', autocomplete: 'new-password' });
     const dom = h('input', { type: 'text', autocomplete: 'off', placeholder: x.workgroup && x.workgroup !== 'WORKGROUP' ? x.workgroup : 'optional' });
     const status = x.push && h('div', { class: x.push.status === 'failed' ? 'err' : 'secret', style: 'margin:0 0 10px' },
-      { queued: 'Waiting for the scanner…', running: 'Connecting to the PC…', started: 'The installer is running on the PC. It appears under Machines in a few minutes.', installed: 'Installed: the PC registered with Meshgate.', failed: `Install failed: ${x.push.message}` }[x.push.status]);
+      { queued: 'Waiting for the scanner…', running: 'Connecting to the PC…', started: 'The installer is running on the PC. It appears under Machines in a few minutes.', installed: 'Installed: the PC registered with Command Center.', failed: `Install failed: ${x.push.message}` }[x.push.status]);
     push = sc?.windows ? h('details', { open: !!x.push && x.push.status !== 'installed' },
-      h('summary', {}, h('b', {}, 'Install the Meshgate agent on this PC')),
+      h('summary', {}, h('b', {}, 'Install the Command Center agent on this PC')),
       h('div', { style: 'margin-top:10px' }, status,
         h('p', { class: 'small muted' }, `${sc.machine} connects to the PC with an administrator account (Windows remote management, WMI or WinRM), installs Node.js, WireGuard and the agent, and registers it with a one-time key. The password is used once and not stored.`),
         h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Admin username'), user), h('div', { class: 'field' }, h('label', {}, 'Domain'), dom)),
@@ -1202,7 +1202,7 @@ async function screenSection(main, t, admin) {
         h('option', { value: 'ask', selected: sc.mode === 'ask' }, 'Ask the person at the computer'),
         h('option', { value: 'unattended', selected: sc.mode === 'unattended' }, 'Connect without asking (unattended)')))));
   main.append(err, h('p', { class: 'muted small', style: 'margin:-4px 0 12px' },
-    'See and control the screen of the person signed in to a Windows machine, through its Meshgate agent. Works on Windows Home too. ',
+    'See and control the screen of the person signed in to a Windows machine, through its Command Center agent. Works on Windows Home too. ',
     'The person sees a red "being shared" bar with a Stop button for the whole session.'));
   const list = sc.machines.filter((m) => m.available || /windows/i.test(m.os));
   main.append(list.length ? h('div', { class: 'rdgrid', style: 'margin-bottom:26px' }, list.map((m) => h('div', { class: 'rdcard' },
@@ -1233,8 +1233,8 @@ async function remotePage(main, t, admin) {
     main.append(h('div', { class: 'card' },
       h('div', { class: 'row', style: 'justify-content:space-between' }, h('h2', { style: 'margin:0' }, 'Gateway'), status),
       h('p', { class: 'muted small', style: 'margin-top:8px' },
-        'One Linux machine in this organization runs the remote-desktop service (guacd) and connects out to Meshgate. ',
-        'It only reaches the computers you enable below, on their remote-desktop port: Meshgate adds those access rules for you.'),
+        'One Linux machine in this organization runs the remote-desktop service (guacd) and connects out to Command Center. ',
+        'It only reaches the computers you enable below, on their remote-desktop port: Command Center adds those access rules for you.'),
       err,
       h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:240px' }, pick),
         h('button', { onclick: action(async () => { await api('PUT', `/api/t/${t.id}/rd/gateway`, { nodeId: pick.value || null }); toast('Gateway saved'); render(); }, err) }, 'Save')),

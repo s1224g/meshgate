@@ -86,10 +86,12 @@ test('install-service registers a SYSTEM startup task without the auth key', asy
   assert.match(svc, /Unregister-ScheduledTask .*\n.*Register-ScheduledTask|Stop-ScheduledTask/);
   assert.match(svc, /--log-file .*meshgate0\.log/);
   assert.match(svc, /\$task\.Settings\.DisallowStartIfOnBatteries = \$false[\s\S]*Set-ScheduledTask -InputObject \$task/, 'battery flags set on the saved task');
-  assert.match(svc, /Register-ScheduledTask -TaskName 'Meshgate \(meshgate0\)'/);
+  assert.match(svc, /Register-ScheduledTask -TaskName 'SBS Command Center \(meshgate0\)'/);
+  assert.match(svc, /Unregister-ScheduledTask -TaskName 'Meshgate \(meshgate0\)'/, 'the task from before the rename is removed');
   assert.match(svc, new RegExp(`up --server ${base.replace(/[./:]/g, '\\$&')} --state-dir .* --monitor-services Spooler`));
   assert.doesNotMatch(svc, /auth-key|--platform|--dry-run/);
   const un = await run(['uninstall-service', '--platform', 'win32', '--dry-run']);
+  assert.match(un, /Unregister-ScheduledTask -TaskName 'SBS Command Center \(meshgate0\)' -Confirm:\$false/);
   assert.match(un, /Unregister-ScheduledTask -TaskName 'Meshgate \(meshgate0\)' -Confirm:\$false/);
 });
 
