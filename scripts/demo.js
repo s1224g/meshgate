@@ -160,7 +160,8 @@ rt.listenOrExplain(server, port, undefined, async () => {
   const alerts = (await call('GET', `/api/t/${acme}/monitoring`)).alerts.filter((a) => a.severity === 'critical');
   if (alerts[0]) await call('POST', `/api/t/${acme}/alerts/${alerts[0].id}/ticket`, {});
   // Prices, with DriveStrike as one of your own add-ons.
-  const pr = await call('PUT', '/api/billing/prices', { prices: { vpn: 2, remote: 3, backup: 4, storage: 0.05, network: 15 }, addons: [{ name: 'DriveStrike', price: 2.5, unit: 'seat' }] });
-  await call('PUT', `/api/billing/customers/${globex}`, { overrides: { [pr.addons[0].id]: { quantity: 2 }, remote: { price: 2.5 } } });
+  const pr = await call('PUT', '/api/billing/prices', { prices: { vpn: 2, remote: 3, backup: 4, storage: 0.05, network: 3 }, addons: [{ name: 'DriveStrike', price: 2.5, unit: 'device' }] });
+  await call('PUT', `/api/billing/customers/${globex}`, { overrides: { remote: { price: 2.5 } } });
+  await call('PUT', `/api/t/${globex}/features`, { [pr.addons[0].id]: true }); // DriveStrike on for all of Globex's devices
   console.log(`\nDemo is running — open http://localhost:${port} in your browser\nSign in as admin@acme.com / demo-password   (Ctrl+C to stop)\n`);
 });

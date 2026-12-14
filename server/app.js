@@ -76,7 +76,7 @@ function createApp(opts = {}) {
     const t = db.get('SELECT * FROM tenants WHERE id = ?', tid);
     if (!t) throw new HttpError(404, 'organization not found');
     // Only devices with VPN on (for the customer and the device) are in the network.
-    const nodes = tenantFeatures(tid).vpn ? db.all(`${NODE_SQL} JOIN node_features f ON f.node_id = n.id AND f.vpn = 1 WHERE n.tenant_id = ? AND n.disabled = 0`, tid).map(parseNode) : [];
+    const nodes = db.all(`${NODE_SQL} JOIN node_features f ON f.node_id = n.id AND f.vpn = 1 WHERE n.tenant_id = ? AND n.disabled = 0`, tid).map(parseNode);
     const policy = pol.validate(t.policy);
     policy.acls.push(...hooks.extraAcls(tid));
     const ctx = { nodes, policy, tenantCidr: t.cidr };
@@ -95,7 +95,7 @@ function createApp(opts = {}) {
       advertisedRoutes: n.advertised_routes, approvedRoutes: n.approved_routes,
       ephemeral: n.ephemeral, disabled: n.disabled, agentVersion: n.agent_version,
       lastSeen: n.last_seen, online: !!n.last_seen && U.now() - n.last_seen < ONLINE_MS, createdAt: n.created_at,
-      features: deviceFeatures(n.id), active: features(n.id, n.tenant_id),
+      features: deviceFeatures(n.id), active: deviceFeatures(n.id),
     };
   }
 
@@ -139,8 +139,11 @@ function createApp(opts = {}) {
     return { ...node, nodeToken };
   }
 
-  // ---------- on/off switches: VPN, Remote, Backup (customer level x device level) ----------
-  const FEATURES = ['vpn', 'remote', 'backup'];
+  // ---------- services: VPN, Remote, Backup, Network scan and your own add-ons (e.g. DriveStrike) ----------
+  // Each device has its own on/off switch per service; that is what it gets and what is billed.
+  // A customer's icons switch a service on or off for all of its devices at once (and for devices added later).
+  const FEATURES = ['vpn', 'remote', 'backup']; // stored in node_features / tenant_features
+  const AGENT_ONLY = ['remote', 'backup', 'network'];
   if (!db.get("SELECT 1 FROM platform_settings WHERE key = 'features_v1'")) {
     // Devices from before the switches existed keep everything they had.
     db.tx(() => {
@@ -148,20 +151,75 @@ function createApp(opts = {}) {
       db.run("INSERT INTO platform_settings (key, value) VALUES ('features_v1', '1')");
     });
   }
-  const asFlags = (r, dflt) => Object.fromEntries(FEATURES.map((f) => [f, r ? !!r[f] : dflt]));
-  const tenantFeatures = (tid) => asFlags(db.get('SELECT * FROM tenant_features WHERE tenant_id = ?', tid), true);
-  const deviceFeatures = (nid) => asFlags(db.get('SELECT * FROM node_features WHERE node_id = ?', nid), false);
-  // What a device actually gets: on for the customer AND on for the device.
-  function features(nid, tid) {
-    const t = tenantFeatures(tid || db.get('SELECT tenant_id FROM nodes WHERE id = ?', nid)?.tenant_id);
-    const d = deviceFeatures(nid);
-    return Object.fromEntries(FEATURES.map((f) => [f, t[f] && d[f]]));
+  if (!db.get("SELECT 1 FROM platform_settings WHERE key = 'services_v2'")) {
+    // Devices that already scan their site keep doing so.
+    db.tx(() => {
+      db.run("INSERT OR IGNORE INTO node_services (node_id, service) SELECT node_id, 'network' FROM net_scanners");
+      db.run("INSERT INTO platform_settings (key, value) VALUES ('services_v2', '1')");
+    });
   }
-  const cleanFeatures = (list) => FEATURES.filter((f) => Array.isArray(list) && list.includes(f));
+  const addons = () => { try { return JSON.parse(db.get("SELECT value FROM platform_settings WHERE key = 'billing'")?.value || '{}').addons || []; } catch { return []; } };
+  const services = () => [
+    { key: 'vpn', label: 'VPN' }, { key: 'remote', label: 'Remote' }, { key: 'backup', label: 'Backup' }, { key: 'network', label: 'Network scan' },
+    ...addons().map((a) => ({ key: a.id, label: a.name, addon: true })),
+  ];
+  const serviceKeys = () => services().map((x) => x.key);
+  function tenantFeatures(tid) {
+    const r = db.get('SELECT * FROM tenant_features WHERE tenant_id = ?', tid);
+    const out = Object.fromEntries(FEATURES.map((f) => [f, r ? !!r[f] : true]));
+    const more = new Map(db.all('SELECT service, enabled FROM tenant_services WHERE tenant_id = ?', tid).map((x) => [x.service, !!x.enabled]));
+    for (const k of serviceKeys()) if (!FEATURES.includes(k)) out[k] = more.get(k) ?? false;
+    return out;
+  }
+  function deviceFeatures(nid) {
+    const r = db.get('SELECT * FROM node_features WHERE node_id = ?', nid);
+    const out = Object.fromEntries(FEATURES.map((f) => [f, r ? !!r[f] : false]));
+    const more = new Set(db.all('SELECT service FROM node_services WHERE node_id = ?', nid).map((x) => x.service));
+    for (const k of serviceKeys()) if (!FEATURES.includes(k)) out[k] = more.has(k);
+    return out;
+  }
+  // What a device gets: its own switches.
+  const features = (nid) => deviceFeatures(nid);
+  const cleanFeatures = (list) => serviceKeys().filter((f) => Array.isArray(list) && list.includes(f));
   function setDeviceFeatures(nid, on) {
     const v = Object.fromEntries(FEATURES.map((f) => [f, on.includes(f) ? 1 : 0]));
     db.run(`INSERT INTO node_features (node_id, vpn, remote, backup) VALUES (?,?,?,?)
       ON CONFLICT (node_id) DO UPDATE SET vpn = excluded.vpn, remote = excluded.remote, backup = excluded.backup`, nid, v.vpn, v.remote, v.backup);
+    for (const k of serviceKeys()) {
+      if (FEATURES.includes(k)) continue;
+      if (on.includes(k)) db.run('INSERT OR IGNORE INTO node_services (node_id, service) VALUES (?,?)', nid, k);
+      else db.run('DELETE FROM node_services WHERE node_id = ? AND service = ?', nid, k);
+    }
+    bus.emit('services', nid); // e.g. Network scan: the device becomes its site's scanner
+  }
+  function setTenantDefault(tid, key, on) {
+    if (FEATURES.includes(key)) {
+      const cur = tenantFeatures(tid);
+      cur[key] = on;
+      db.run(`INSERT INTO tenant_features (tenant_id, vpn, remote, backup) VALUES (?,?,?,?)
+        ON CONFLICT (tenant_id) DO UPDATE SET vpn = excluded.vpn, remote = excluded.remote, backup = excluded.backup`, tid, +cur.vpn, +cur.remote, +cur.backup);
+    } else db.run('INSERT INTO tenant_services (tenant_id, service, enabled) VALUES (?,?,?) ON CONFLICT (tenant_id, service) DO UPDATE SET enabled = excluded.enabled', tid, key, on ? 1 : 0);
+  }
+  // How many of a customer's devices have each service on.
+  function serviceCounts(tid) {
+    const nodes = db.all('SELECT id, managed FROM nodes WHERE tenant_id = ? AND disabled = 0', tid);
+    const out = Object.fromEntries(serviceKeys().map((k) => [k, { on: 0, total: 0 }]));
+    for (const n of nodes) {
+      const f = deviceFeatures(n.id);
+      for (const k of Object.keys(out)) {
+        if (!n.managed && AGENT_ONLY.includes(k)) continue; // a phone with a static config cannot have it
+        out[k].total++;
+        if (f[k]) out[k].on++;
+      }
+    }
+    return out;
+  }
+  // With a provider, only its admins (technicians) switch services: they drive billing.
+  function canChangeServices(user, tid) {
+    if (user.is_superadmin) return true;
+    const prov = providerId();
+    if (prov) return !!providerRole(user);
+    return ROLE_RANK[roleIn(user, tid)] >= ROLE_RANK.admin;
   }
   // Agents long-poll for backup plans: tell them at once when a switch changes.
   const wakeAgents = (tid, nid) => { for (const r of nid ? [{ id: nid }] : db.all('SELECT id FROM nodes WHERE tenant_id = ?', tid)) bus.emit(`backup:${r.id}`); };
@@ -408,13 +466,14 @@ function createApp(opts = {}) {
         critical: alerts.filter((a) => a.severity === 'critical').length, warning: alerts.filter((a) => a.severity === 'warning').length,
         users: db.get('SELECT COUNT(*) AS c FROM memberships WHERE tenant_id = ?', t.id).c,
         features: tenantFeatures(t.id),
+        services: serviceCounts(t.id),
         openTickets: db.get("SELECT COUNT(*) AS c FROM tickets WHERE tenant_id = ? AND status IN ('open','in_progress','waiting')", t.id).c,
       };
     });
     const alerts = db.all(`SELECT a.id, a.tenant_id AS tenantId, t.name AS customer, a.node_name AS machine, a.severity, a.message, a.opened_at AS openedAt, a.acked_by AS ackedBy
       FROM mon_alerts a JOIN tenants t ON t.id = a.tenant_id WHERE a.resolved_at IS NULL AND a.tenant_id != ?
       ORDER BY (a.severity = 'critical') DESC, a.opened_at DESC LIMIT 200`, prov);
-    return { customers, alerts };
+    return { customers, alerts, services: services() };
   });
 
   route('GET', '/api/t/:tid', ({ req, p }) => {
@@ -436,6 +495,8 @@ function createApp(opts = {}) {
       },
       tech: tickets.isTech(req.user, p.tid),
       features: tenantFeatures(p.tid),
+      services: services(),
+      canChangeServices: canChangeServices(req.user, p.tid),
     };
   });
 
@@ -523,33 +584,42 @@ function createApp(opts = {}) {
     return { ok: true };
   });
 
-  // Customer-level switches. With a provider, only the provider's admins change a customer's (it is what the customer gets).
+  // A customer's service icons: how many devices have each, and switching a service for all of them.
   route('GET', '/api/t/:tid/features', ({ req, p }) => {
     requireRole(req, p.tid, 'member');
-    const prov = providerId();
-    return { ...tenantFeatures(p.tid), canChange: !prov || p.tid === prov ? ROLE_RANK[roleIn(req.user, p.tid)] >= ROLE_RANK.admin : !!providerRole(req.user) || !!req.user.is_superadmin };
+    return { ...tenantFeatures(p.tid), services: services(), counts: serviceCounts(p.tid), canChange: canChangeServices(req.user, p.tid) };
   });
   route('PUT', '/api/t/:tid/features', ({ req, p, body }) => {
-    requireRole(req, p.tid, 'admin');
-    const prov = providerId();
-    if (prov && p.tid !== prov && !providerRole(req.user) && !req.user.is_superadmin) throw new HttpError(403, 'only the provider changes what a customer has');
-    const cur = tenantFeatures(p.tid);
-    const v = Object.fromEntries(FEATURES.map((f) => [f, body[f] === undefined ? cur[f] : !!body[f]]));
-    db.run(`INSERT INTO tenant_features (tenant_id, vpn, remote, backup) VALUES (?,?,?,?)
-      ON CONFLICT (tenant_id) DO UPDATE SET vpn = excluded.vpn, remote = excluded.remote, backup = excluded.backup`, p.tid, +v.vpn, +v.remote, +v.backup);
-    audit(p.tid, req.user.email, 'features.customer', FEATURES.filter((f) => v[f]).join(', ') || 'none', v);
+    requireRole(req, p.tid, 'member');
+    if (!canChangeServices(req.user, p.tid)) throw new HttpError(403, 'only technicians switch services (they are billed)');
+    const keys = serviceKeys().filter((k) => body[k] !== undefined);
+    if (!keys.length) throw bad('which service?');
+    db.tx(() => {
+      for (const k of keys) {
+        const on = !!body[k];
+        setTenantDefault(p.tid, k, on);
+        for (const n of db.all('SELECT id, managed FROM nodes WHERE tenant_id = ? AND disabled = 0', p.tid)) {
+          if (!n.managed && AGENT_ONLY.includes(k)) continue;
+          const cur = deviceFeatures(n.id);
+          if (cur[k] === on) continue;
+          setDeviceFeatures(n.id, Object.keys(cur).filter((x) => (x === k ? on : cur[x])));
+        }
+      }
+    });
+    audit(p.tid, req.user.email, 'features.customer', keys.map((k) => `${services().find((x) => x.key === k).label} ${body[k] ? 'on' : 'off'} for all devices`).join(', '));
     bump(p.tid); wakeAgents(p.tid);
-    return v;
+    return { ...tenantFeatures(p.tid), counts: serviceCounts(p.tid) };
   });
-  // Device-level switches (admins of the organization).
+  // One device's switches.
   route('PUT', '/api/t/:tid/nodes/:nid/features', ({ req, p, body }) => {
-    requireRole(req, p.tid, 'admin');
+    requireRole(req, p.tid, 'member');
+    if (!canChangeServices(req.user, p.tid)) throw new HttpError(403, 'only technicians switch services (they are billed)');
     const n = getNode(p.tid, p.nid);
     const cur = deviceFeatures(n.id);
-    if (!n.managed && (body.remote || body.backup)) throw bad('remote and backup need the agent; this device has a static WireGuard config');
-    const on = FEATURES.filter((f) => (body[f] === undefined ? cur[f] : !!body[f]));
+    if (!n.managed && AGENT_ONLY.some((k) => body[k])) throw bad('Remote, Backup and Network scan need the agent; this device has a static WireGuard config');
+    const on = serviceKeys().filter((f) => (body[f] === undefined ? cur[f] : !!body[f]));
     setDeviceFeatures(n.id, on);
-    audit(p.tid, req.user.email, 'features.device', n.name, Object.fromEntries(FEATURES.map((f) => [f, on.includes(f)])));
+    audit(p.tid, req.user.email, 'features.device', n.name, Object.fromEntries(serviceKeys().filter((k) => body[k] !== undefined).map((k) => [k, !!body[k]])));
     bump(p.tid); wakeAgents(p.tid, n.id);
     return publicNode(getNode(p.tid, n.id));
   });
@@ -579,7 +649,6 @@ function createApp(opts = {}) {
     const role = requireRole(req, p.tid, 'member');
     const tags = normTags(body.tags || []);
     if (tags.length && ROLE_RANK[role] < ROLE_RANK.admin) throw new HttpError(403, 'only admins can create tagged devices');
-    if (!tenantFeatures(p.tid).vpn) throw new HttpError(409, 'VPN is turned off for this organization');
     const kp = U.wgKeypair();
     const node = createNode(p.tid, { publicKey: kp.publicKey, hostname: body.name || 'phone', os: body.os || 'manual', userId: req.user.id, tags, managed: false, features: ['vpn'] });
     audit(p.tid, req.user.email, 'machine.create_manual', node.name);
@@ -626,7 +695,8 @@ function createApp(opts = {}) {
       VALUES (?,?,?,?,?,?,?,?,?,?,?)`, row.id, p.tid, U.sha256(key), row.prefix, String(body.description || '').slice(0, 120),
     body.reusable ? 1 : 0, body.ephemeral ? 1 : 0, JSON.stringify(tags), req.user.id, U.now() + days * 86400_000, U.now());
     // Switches the key turns on for the devices it enrolls (members may only ask for VPN).
-    const on = body.features === undefined ? keyFeatures(row.id) : cleanFeatures(body.features).filter((f) => f === 'vpn' || ROLE_RANK[role] >= ROLE_RANK.admin);
+    // Paid services only from technicians; anyone may ask for VPN on their own device.
+    const on = body.features === undefined ? keyFeatures(row.id) : cleanFeatures(body.features).filter((f) => f === 'vpn' || canChangeServices(req.user, p.tid));
     if (body.features !== undefined) setKeyFeatures(row.id, on);
     audit(p.tid, req.user.email, 'authkey.create', row.prefix, { reusable: !!body.reusable, ephemeral: !!body.ephemeral, tags, features: on });
     return { ...row, key, features: on };
@@ -954,10 +1024,10 @@ function createApp(opts = {}) {
   require('./email').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, bus, tickets });
 
   // ---- per-customer Windows installer (.msi)
-  require('./installer').install({ route, db, cfg, requireRole, HttpError, audit, U, setKeyFeatures, keyFeatures, cleanFeatures });
+  require('./installer').install({ route, db, cfg, requireRole, HttpError, audit, U, setKeyFeatures, keyFeatures, cleanFeatures, canChangeServices });
 
   // ---- network discovery (per-site scanners, device inventory, device up/down)
-  const network = require('./network').install({ route, db, cfg, requireRole, HttpError, bad, audit, nodeAuth, bus, U });
+  const network = require('./network').install({ route, db, cfg, requireRole, HttpError, bad, audit, nodeAuth, bus, U, features, deviceFeatures, setDeviceFeatures });
 
   // ---- add-on pricing and the monthly billing report
   const billing = require('./billing').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, features, backup });

@@ -158,23 +158,26 @@ File backup covers Windows machines (Linux to follow). It is built on [restic](h
 
 ## Billing (add-on pricing)
 
-**Billing** (provider admins) prices each customer's add-ons per month:
+**Billing** (provider admins) prices each customer's services per month. Every service has an icon on each device, and each device is billed for the icons switched on for it:
 
-| Add-on | Billed per | Counted from |
+| Item | Billed per | Counted from |
 |---|---|---|
-| VPN, Remote Access, Backup | device | devices with that service on (for the customer and the device) |
+| VPN, Remote Access, Backup, Network scan | device | devices with that icon on |
+| Your own add-ons (e.g. DriveStrike) | device | devices with that add-on's icon on |
 | Backup storage | GB | everything stored in that customer's backups |
-| Network Discovery | site | network scanners |
-| Your own add-ons (e.g. DriveStrike) | seat (or your unit) | the seats you enter per customer |
 
-**Prices** sets the default price list. **Special prices & seats** sets a customer's own prices and their seats for your own add-ons. Usage is recorded every hour, and each month is billed on its busiest day. **Export CSV** gives one line per customer and item, ready for invoicing. The provider's own organization is never billed.
+**Prices** sets the default price list and your own add-ons (each add-on becomes an icon). **Special prices** sets a customer's own prices. Usage is recorded every hour, and each month is billed on its busiest day, so switching a service off part-way through a month takes effect on next month's bill. **Export CSV** gives one line per customer and item, ready for invoicing. The provider's own organization is never billed.
 
-## Services: VPN, Remote and Backup switches
+## Service icons: VPN, Remote, Backup, Network scan and add-ons
 
-Each service can be turned on or off per customer (**Customers** page, or the customer's **Settings → Services**) and per device (**Devices → All devices**). A device gets a service only when it is on for both.
+Each device has an icon per service (**Devices → All devices**, and the device's details). Click one to switch that service on or off for that device.
 
-- Customers start with every service on. With a provider set, only the provider's admins change a customer's services.
-- New devices start with every service off. Choose what they get when you create the install command (Add device) or in the customer's installer (.msi) card. Devices that existed before the switches were added keep everything on.
+Each customer row on **Customers** (and the customer's **Settings → Services**) shows the same icons with how many devices have each one. Clicking switches it on for all of that customer's devices, or off for all of them when every device already has it. It also becomes the default for that customer's new devices.
+
+- Only the provider's technicians switch services, because they drive billing. Customers see the icons read-only (their own staff may still turn VPN on for a device they add).
+- New devices start with what's ticked when you create the install command (Add device) or in the customer's installer (.msi) card.
+- Remote, Backup and Network scan need the agent; devices added by hand (routers, phones with a config file) can only have VPN and add-ons.
+- **Network scan on:** the device becomes its site's scanner (Network Discovery). Off: it stops scanning.
 - **VPN off:** no WireGuard tunnel, and the device is nobody's peer. The agent keeps running for health, antivirus, screen sharing, backup and tickets.
 - **Remote off:** no screen sharing or remote desktop sessions to that device.
 - **Backup off:** no scheduled or manual backups run. Existing backups can still be browsed and restored.
