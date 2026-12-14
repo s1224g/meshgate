@@ -109,7 +109,7 @@ async function render() {
   if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)/.exec(hash))) {
     const page = m[2] || 'machines';
-    const pages = { customers: customersPage, machines: machinesPage, monitoring: monitoringPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { customers: customersPage, machines: machinesPage, monitoring: monitoringPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/machines`);
     return shell(m[1], page, pages[page]);
   }
@@ -135,6 +135,8 @@ function authPage(mode) {
   h('div', { class: 'field' }, h('label', {}, 'Email'), h('input', { type: 'email', name: 'email', required: true, autocomplete: 'email' })),
   h('div', { class: 'field' }, h('label', {}, 'Password'), h('input', { type: 'password', name: 'password', required: true, minlength: signup ? 10 : null, autocomplete: signup ? 'new-password' : 'current-password' }),
     signup && h('div', { class: 'hint' }, 'At least 10 characters.')),
+  signup && state.config.setupCodeRequired && h('div', { class: 'field' }, h('label', {}, 'Setup code'), h('input', { type: 'text', name: 'setupCode', required: true, autocomplete: 'off', spellcheck: 'false' }),
+    h('div', { class: 'hint' }, 'Printed by the installer when this server was set up. Only needed for the first account.')),
   signup && h('div', { class: 'field' }, h('label', {}, 'Organization name'), h('input', { type: 'text', name: 'orgName', required: true, placeholder: 'Acme Inc.' }),
     h('div', { class: 'hint' }, 'Each organization is a separate private network with its own machines, users and rules.')),
   h('button', { class: 'primary', type: 'submit', style: 'width:100%;justify-content:center' }, signup ? 'Create account' : 'Sign in'));
@@ -176,6 +178,7 @@ async function shell(tid, page, fn) {
         link('machines', 'Machines'),
         link('monitoring', 'Monitoring', t.stats.openAlerts),
         link('remote', 'Remote desktop'),
+        admin && link('backup', 'Backup'),
         link('add', 'Add device'),
         link('sites', 'Sites & routes', t.stats.pendingRoutes),
         link('access', 'Access rules'),
@@ -704,6 +707,189 @@ function monitorSettingsModal(t, s) {
     }, err) }, 'Save')));
 }
 
+// ---------- backup ----------
+const fmtSchedule = (s) => (s.type === 'hours' ? `every ${s.every} h` : `daily at ${s.at}`);
+const fmtRetention = (r) => [r.daily && `${r.daily} daily`, r.weekly && `${r.weekly} weekly`, r.monthly && `${r.monthly} monthly`].filter(Boolean).join(', ');
+// restic keeps Windows paths as /C/Users/...; show them as C:\Users\...
+const showPath = (p) => (/^\/[A-Za-z](\/|$)/.test(p) ? `${p[1]}:\\${p.slice(3).replace(/\//g, '\\')}` : p);
+const runChip = (st) => h('span', { class: `chip ${st === 'success' ? 'ok' : st === 'warning' ? 'warn' : st === 'failed' ? 'bad' : ''}` }, st);
+
+async function backupPage(main, t, admin) {
+  if (!admin) { main.append(header('Backup'), h('div', { class: 'empty' }, 'Only admins can manage backups.')); return; }
+  const d = await api('GET', `/api/t/${t.id}/backup`);
+  const nodes = (await api('GET', `/api/t/${t.id}/nodes`)).filter((n) => n.managed);
+  main.append(header('Backup', 'File-level backup of Windows machines: encrypted, deduplicated, versioned. Machines can add backups but never delete them.',
+    h('button', { class: 'primary', onclick: () => planModal(t, null, nodes) }, '+ New plan')));
+  if (!d.storage) main.append(h('div', { class: 'err' }, 'Backup storage is not set up. The platform admin can connect S3-compatible storage under Settings.'));
+  else if (d.storage.kind === 'disk') main.append(h('div', { class: 'secret' }, 'Backups are stored on this server\'s disk. For real use, the platform admin should connect S3-compatible storage (Backblaze B2, Wasabi, Hetzner Object Storage…) under Settings.'));
+  if (!d.resticOnServer) main.append(h('div', { class: 'secret' }, 'restic is not installed on this server, so browsing, downloads and old-backup cleanup are unavailable. The hosting installer adds it.'));
+
+  // Plans
+  main.append(h('h2', { style: 'margin:6px 0 10px' }, 'Plans'));
+  main.append(d.plans.length ? h('div', { class: 'rdgrid', style: 'margin-bottom:22px' }, d.plans.map((p) => h('div', { class: 'rdcard' },
+    h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:nowrap' }, h('div', { class: 'name' }, p.name), !p.enabled && h('span', { class: 'chip' }, 'paused')),
+    h('div', { class: 'sub mono', style: 'white-space:pre-line' }, p.paths.join('\n')),
+    h('div', { class: 'sub' }, `${fmtSchedule(p.schedule)} · keep ${fmtRetention(p.retention)}`),
+    h('div', { class: 'sub' }, `${p.nodeIds.length} machine${p.nodeIds.length === 1 ? '' : 's'}`),
+    h('div', { class: 'row', style: 'margin-top:auto;padding-top:10px' }, h('button', { onclick: () => planModal(t, p, nodes) }, 'Edit')))))
+    : h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, h('div', { class: 'empty' }, h('p', {}, 'No backup plans yet. A plan says which folders to back up, how often, how long to keep backups, and on which machines.'),
+      h('button', { class: 'primary', onclick: () => planModal(t, null, nodes) }, 'Create a plan'))));
+
+  // Machines
+  const planName = Object.fromEntries(d.plans.map((p) => [p.id, p.name]));
+  main.append(h('h2', { style: 'margin:0 0 10px' }, 'Machines'), h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, h('table', {},
+    h('thead', {}, h('tr', {}, ['Machine', 'Plans', 'Last backup', 'Last success', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.machines.filter((m) => m.plans.length || m.hasBackups).map((m) => h('tr', {},
+      h('td', {}, h('div', { class: 'name' }, !m.removed && h('span', { class: `dot ${m.online ? 'on' : ''}` }), m.name), h('div', { class: 'sub' }, m.removed ? 'machine removed; backups kept' : m.os || '')),
+      h('td', {}, m.plans.map((id) => h('span', { class: 'chip' }, planName[id]))),
+      h('td', {}, m.last ? [runChip(m.last.status), h('span', { class: 'sub', style: 'margin-left:6px' }, ago(m.last.at)),
+        m.last.bytesAdded != null && h('div', { class: 'sub' }, `${fmtBytes(m.last.bytesAdded)} new of ${fmtBytes(m.last.bytesTotal)}`),
+        m.last.status === 'failed' && h('div', { class: 'sub', style: 'color:var(--bad)' }, m.last.message)] : h('span', { class: 'sub' }, m.plans.length ? 'waiting for first backup' : '—')),
+      h('td', { class: 'sub' }, m.lastSuccessAt ? fmtDate(m.lastSuccessAt) : '—'),
+      h('td', {}, h('div', { class: 'row', style: 'flex-wrap:nowrap' },
+        m.plans.length > 0 && h('button', { class: 'sm', disabled: !m.available, title: m.available ? '' : 'Machine offline or agent too old', onclick: action(async () => { await api('POST', `/api/t/${t.id}/backup/machines/${m.id}/run`, { planId: m.plans[0] }); toast('Backup started'); setTimeout(render, 1500); }) }, 'Back up now'),
+        m.hasBackups && h('button', { class: 'sm', disabled: !d.resticOnServer, onclick: () => browseModal(t, m, d.machines) }, 'Browse & restore'))))))),
+    !d.machines.some((m) => m.plans.length || m.hasBackups) && h('div', { class: 'empty' }, 'No machines in a plan yet.')));
+
+  // Activity
+  main.append(h('h2', { style: 'margin:0 0 10px' }, 'Recent activity'), h('div', { class: 'tablewrap' }, d.runs.length ? h('table', {},
+    h('thead', {}, h('tr', {}, ['When', 'Machine', 'What', 'Status', 'Details'].map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.runs.map((r) => h('tr', {},
+      h('td', { class: 'sub', style: 'white-space:nowrap' }, fmtDate(r.startedAt || r.createdAt)),
+      h('td', {}, r.machine),
+      h('td', {}, r.kind === 'backup' ? `Backup · ${r.plan}` : `Restore ${showPath(r.item || '')} → ${r.target}${r.targetMachine && r.targetMachine !== r.machine ? ` on ${r.targetMachine}` : ''}`,
+        r.requestedBy && r.requestedBy !== 'schedule' && h('div', { class: 'sub' }, `by ${r.requestedBy}`)),
+      h('td', {}, runChip(r.status)),
+      h('td', { class: 'sub' }, r.message || (r.kind === 'backup' && r.filesTotal != null ? `${r.filesTotal} files, ${fmtBytes(r.bytesAdded)} new` : r.filesRestored != null ? `${r.filesRestored} files restored` : ''))))))
+    : h('div', { class: 'empty' }, 'Nothing yet.')));
+  state.timer = setInterval(() => { if (!modal.open) render(); }, 20_000);
+}
+
+function planModal(t, p, nodes) {
+  const err = h('div');
+  const name = h('input', { type: 'text', value: p?.name || '', placeholder: 'Documents and desktop' });
+  const paths = h('textarea', { rows: 4, placeholder: 'C:\\Users\nD:\\Shares\\Accounting' }, (p?.paths || []).join('\n'));
+  const excludes = h('textarea', { rows: 3, placeholder: '*.tmp\nC:\\Users\\*\\AppData' }, (p?.excludes || ['*.tmp', '**\\AppData\\Local\\Temp']).join('\n'));
+  const sch = p?.schedule || { type: 'daily', at: '02:00' };
+  const kind = h('select', {}, h('option', { value: 'daily', selected: sch.type === 'daily' }, 'Daily at'), h('option', { value: 'hours', selected: sch.type === 'hours' }, 'Every … hours'));
+  const at = h('input', { type: 'time', value: sch.at || '02:00' });
+  const every = h('input', { type: 'number', min: 1, max: 24, value: sch.every || 4 });
+  const sync = () => { at.style.display = kind.value === 'daily' ? '' : 'none'; every.style.display = kind.value === 'hours' ? '' : 'none'; };
+  kind.addEventListener('change', sync);
+  const rt = p?.retention || { daily: 14, weekly: 8, monthly: 12 };
+  const keep = (v) => h('input', { type: 'number', min: 0, max: 366, value: v, style: 'width:80px' });
+  const kd = keep(rt.daily), kw = keep(rt.weekly), km = keep(rt.monthly);
+  const boxes = nodes.map((n) => h('input', { type: 'checkbox', value: n.id, checked: p?.nodeIds.includes(n.id) }));
+  const enabled = h('input', { type: 'checkbox', checked: p ? p.enabled : true });
+  const save = action(async () => {
+    const body = {
+      name: name.value, paths: paths.value, excludes: excludes.value, enabled: enabled.checked,
+      schedule: kind.value === 'daily' ? { type: 'daily', at: at.value } : { type: 'hours', every: +every.value },
+      retention: { daily: +kd.value, weekly: +kw.value, monthly: +km.value },
+      nodeIds: boxes.filter((b) => b.checked).map((b) => b.value),
+    };
+    if (p) await api('PATCH', `/api/t/${t.id}/backup/plans/${p.id}`, body); else await api('POST', `/api/t/${t.id}/backup/plans`, body);
+    toast('Plan saved'); closeModal(); render();
+  }, err);
+  openModal(p ? `Edit ${p.name}` : 'New backup plan', err,
+    h('div', { class: 'field' }, h('label', {}, 'Name'), name),
+    h('div', { class: 'field' }, h('label', {}, 'Folders to back up'), paths, h('div', { class: 'hint' }, 'One per line, as paths on the machine. Files that are open are included (Windows snapshots).')),
+    h('div', { class: 'field' }, h('label', {}, 'Skip'), excludes, h('div', { class: 'hint' }, 'Optional patterns, one per line.')),
+    h('div', { class: 'field' }, h('label', {}, 'When'), h('div', { class: 'row' }, h('div', { style: 'width:160px' }, kind), h('div', { style: 'width:140px' }, at, every)),
+      h('div', { class: 'hint' }, 'In each machine\'s own time zone. Machines that are off catch up when they come back.')),
+    h('div', { class: 'field' }, h('label', {}, 'Keep'), h('div', { class: 'row' }, kd, 'daily', kw, 'weekly', km, 'monthly'),
+      h('div', { class: 'hint' }, 'Older backups are removed by the server, never by the machine.')),
+    h('div', { class: 'field' }, h('label', {}, 'Machines'), nodes.length ? h('div', { style: 'max-height:180px;overflow:auto' }, nodes.map((n, i) => h('label', { class: 'check' }, boxes[i], h('span', {}, n.name, h('span', { class: 'sub' }, ` · ${n.os || ''}`))))) : h('div', { class: 'sub' }, 'No machines yet.')),
+    h('label', { class: 'check' }, enabled, h('span', {}, 'Plan is active')),
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary', onclick: save }, 'Save'),
+      p && h('button', { class: 'danger', onclick: action(async () => {
+        if (!confirm(`Delete the plan "${p.name}"? Backups already made are kept.`)) return;
+        await api('DELETE', `/api/t/${t.id}/backup/plans/${p.id}`); toast('Plan deleted'); closeModal(); render();
+      }, err) }, 'Delete plan')));
+  sync();
+}
+
+async function browseModal(t, m, machines) {
+  const err = h('div');
+  const list = h('div', { class: 'sub' }, 'Loading backups…');
+  const crumbs = h('div', { class: 'row', style: 'gap:4px;margin:8px 0' });
+  const restoreBox = h('div');
+  openModal(`Backups of ${m.name}`, err, list);
+  let snaps;
+  try { snaps = await api('GET', `/api/t/${t.id}/backup/machines/${m.id}/snapshots`); } catch (e) { list.replaceChildren(h('div', { class: 'err' }, e.message)); return; }
+  if (!snaps.length) { list.replaceChildren(h('div', { class: 'empty' }, 'No backups yet.')); return; }
+  const pick = h('select', {}, snaps.map((s) => h('option', { value: s.id }, `${new Date(s.time).toLocaleString()}${s.plan ? ` · ${s.plan}` : ''}${s.bytes != null ? ` · ${fmtBytes(s.bytes)}` : ''}`)));
+  const table = h('div', { class: 'tablewrap', style: 'max-height:50vh;overflow:auto' });
+  let cur = '/';
+  const targets = machines.filter((x) => !x.removed && x.available);
+  function restoreForm(item) {
+    const target = h('select', {}, targets.map((x) => h('option', { value: x.id, selected: x.id === m.id }, x.name)));
+    const where = h('select', {}, h('option', { value: 'folder' }, 'To a folder'), h('option', { value: 'original' }, 'To the original location (overwrites changed files)'));
+    const folder = h('input', { type: 'text', value: 'C:\\Restored' });
+    const sync = () => {
+      const same = target.value === m.id;
+      where.querySelector('option[value=original]').disabled = !same;
+      if (!same) where.value = 'folder';
+      folder.style.display = where.value === 'folder' ? '' : 'none';
+    };
+    target.addEventListener('change', sync); where.addEventListener('change', sync);
+    restoreBox.replaceChildren(h('div', { class: 'card', style: 'margin-top:12px' },
+      h('h2', {}, `Restore ${showPath(item.path)}`),
+      targets.length ? [h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Machine'), target), h('div', { class: 'field' }, h('label', {}, 'Where'), where)),
+        h('div', { class: 'field' }, folder),
+        h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => {
+          await api('POST', `/api/t/${t.id}/backup/machines/${m.id}/restore`, { snapshotId: pick.value, path: item.path, isDir: item.type === 'dir', targetNodeId: target.value, targetDir: where.value === 'folder' ? folder.value : null });
+          toast('Restore started — see Recent activity'); closeModal(); render();
+        }, err) }, 'Start restore'), h('button', { onclick: () => restoreBox.replaceChildren() }, 'Cancel'))]
+        : h('p', { class: 'muted' }, 'No machine is online to restore to. You can still download.')));
+    sync();
+  }
+  async function show(dir) {
+    cur = dir;
+    restoreBox.replaceChildren();
+    const parts = dir.split('/').filter(Boolean);
+    crumbs.replaceChildren(h('button', { class: 'sm ghost', onclick: () => show('/') }, 'All drives'),
+      ...parts.map((p, i) => [h('span', { class: 'sub' }, '›'), h('button', { class: 'sm ghost', onclick: () => show(`/${parts.slice(0, i + 1).join('/')}`) }, i === 0 && /^[A-Za-z]$/.test(p) ? `${p}:` : p)]).flat());
+    table.replaceChildren(h('div', { class: 'sub', style: 'padding:12px' }, 'Loading…'));
+    const r = await api('GET', `/api/t/${t.id}/backup/machines/${m.id}/snapshots/${pick.value}/ls?path=${encodeURIComponent(dir)}`);
+    const dl = (it) => `/api/t/${t.id}/backup/machines/${m.id}/snapshots/${pick.value}/download?path=${encodeURIComponent(it.path)}${it.type === 'dir' ? '&dir=1' : ''}`;
+    table.replaceChildren(r.items.length ? h('table', {}, h('tbody', {}, r.items.map((it) => h('tr', {},
+      h('td', {}, it.type === 'dir' ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); show(it.path).catch((x) => toast(x.message)); } }, `📁 ${it.name}`) : `📄 ${it.name}`),
+      h('td', { class: 'sub', style: 'text-align:right' }, it.type === 'file' ? fmtBytes(it.size) : ''),
+      h('td', { style: 'text-align:right;white-space:nowrap' },
+        h('a', { class: 'btn sm', href: dl(it), download: '' }, it.type === 'dir' ? 'Download .zip' : 'Download'), ' ',
+        h('button', { class: 'sm', onclick: () => restoreForm(it) }, 'Restore…')))))) : h('div', { class: 'empty' }, 'Empty folder.'));
+  }
+  pick.addEventListener('change', () => show(cur).catch((e) => toast(e.message)));
+  list.replaceChildren(h('div', { class: 'field' }, h('label', {}, 'Backup from'), pick), crumbs, table, restoreBox);
+  await show('/').catch((e) => list.append(h('div', { class: 'err' }, e.message)));
+}
+
+async function backupStorageCard(main) {
+  const s = await api('GET', '/api/platform/backup-storage');
+  const err = h('div');
+  const f = {
+    endpoint: h('input', { type: 'text', value: s.endpoint || '', placeholder: 'https://s3.us-east-005.backblazeb2.com' }),
+    region: h('input', { type: 'text', value: s.region || '', placeholder: 'us-east-005' }),
+    bucket: h('input', { type: 'text', value: s.bucket || '', placeholder: 'sbs-meshgate-backups' }),
+    prefix: h('input', { type: 'text', value: s.prefix || '', placeholder: 'optional folder in the bucket' }),
+    key: h('input', { type: 'text', value: s.accessKeyId || '', autocomplete: 'off' }),
+    secret: h('input', { type: 'password', autocomplete: 'new-password', placeholder: s.configured ? 'saved — leave blank to keep' : '' }),
+  };
+  main.append(h('div', { class: 'card' }, h('h2', {}, 'Backup storage (platform)'),
+    h('p', { class: 'muted small' }, s.configured ? h('span', {}, h('span', { class: 'chip ok' }, 'connected'), ` ${s.endpoint} · ${s.bucket}`)
+      : 'Where every customer\'s backups are stored. Use an S3-compatible service such as Backblaze B2, Wasabi or Hetzner Object Storage. Data arrives already encrypted by each machine.'),
+    !s.resticOnServer && h('div', { class: 'secret' }, 'restic is not installed on this server (needed for browsing, downloads and cleanup). The hosting installer adds it.'),
+    err,
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Endpoint'), f.endpoint), h('div', { class: 'field' }, h('label', {}, 'Region'), f.region)),
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Bucket'), f.bucket), h('div', { class: 'field' }, h('label', {}, 'Folder (prefix)'), f.prefix)),
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Access key ID'), f.key), h('div', { class: 'field' }, h('label', {}, 'Secret access key'), f.secret)),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => {
+      await api('PUT', '/api/platform/backup-storage', { endpoint: f.endpoint.value, region: f.region.value, bucket: f.bucket.value, prefix: f.prefix.value, accessKeyId: f.key.value, secretAccessKey: f.secret.value || undefined });
+      toast('Storage connected and tested'); render();
+    }, err) }, 'Save & test'), h('span', { class: 'sub' }, 'Writes, reads and deletes a small test file before saving.'))));
+}
+
 // ---------- remote desktop ----------
 const RD_PORTS = { rdp: 3389, vnc: 5900, ssh: 22 };
 
@@ -965,6 +1151,7 @@ async function settingsPage(main, t, admin) {
       h('div', { class: 'field' }, h('label', {}, 'Current password'), cur),
       h('div', { class: 'field' }, h('label', {}, 'New password'), pw, h('div', { class: 'hint' }, 'At least 10 characters.')),
       h('button', { class: 'primary', onclick: action(async () => { await api('POST', '/api/me/password', { current: cur.value, password: pw.value }); cur.value = pw.value = ''; await loadMe(); toast('Password changed'); render(); }, e2) }, 'Change password'))));
+  if (state.me.user.superadmin) await backupStorageCard(main);
   if (state.me.user.superadmin) {
     const e4 = h('div');
     const prov = state.me.provider;

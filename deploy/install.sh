@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# Meshgate server installer for Ubuntu 24.04 / 22.04 and Debian 12.
+#
+# First install (as root on a fresh server):
+#   curl -fsSL https://raw.githubusercontent.com/s1224g/meshgate/main/deploy/install.sh | bash -s -- meshgate.example.com you@example.com
+#
+# Update later (keeps data, settings and the setup code):
+#   bash /opt/meshgate/deploy/install.sh
+#
+# Sets up: Node.js 22, Meshgate as a systemd service (127.0.0.1:8080), Caddy with
+# automatic HTTPS in front of it, a firewall (SSH, HTTP, HTTPS only) and daily backups.
+set -euo pipefail
+
+REPO="${MESHGATE_REPO:-https://github.com/s1224g/meshgate}"
+BRANCH="${MESHGATE_BRANCH:-main}"
+APP=/opt/meshgate
+DATA=/var/lib/meshgate
+ENVF=/etc/meshgate.env
+BACKUPS=/var/backups/meshgate
+
+say()  { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
+warn() { printf '\033[1;33m!   %s\033[0m\n' "$*"; }
+die()  { printf '\n\033[1;31mError: %s\033[0m\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || die "run this as root (log in as root, or prefix the command with sudo)"
+. /etc/os-release
+case "${ID:-}" in ubuntu|debian) ;; *) die "this installer supports Ubuntu and Debian (found ${PRETTY_NAME:-unknown})" ;; esac
+
+# Domain: from the command line, or from a previous install.
+DOMAIN="${1:-}"
+EMAIL="${2:-}"
+if [ -z "$DOMAIN" ] && [ -f "$ENVF" ]; then
+  DOMAIN="$(sed -n 's#^MESHGATE_PUBLIC_URL=https://##p' "$ENVF" | head -n1)"
+fi
+[ -n "$DOMAIN" ] || die "usage: install.sh <domain> [email for HTTPS certificate notices]"
+echo "$DOMAIN" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$' || die "\"$DOMAIN\" doesn't look like a domain name"
+if [ -n "$EMAIL" ]; then echo "$EMAIL" | grep -Eq '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' || die "\"$EMAIL\" doesn't look like an email address"; fi
+
+export DEBIAN_FRONTEND=noninteractive
+
+say "Installing system packages"
+apt-get update -q
+apt-get install -y -q ca-certificates curl git sqlite3 ufw caddy restic
+
+say "Checking Node.js (22.5 or newer)"
+node_ok() { command -v node >/dev/null 2>&1 && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=5)?0:1)'; }
+if ! node_ok; then
+  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+  apt-get install -y -q nodejs
+fi
+node_ok || die "Node.js 22.5+ could not be installed"
+NODE="$(command -v node)"
+echo "    $("$NODE" --version) at $NODE"
+
+say "Creating the meshgate user and folders"
+id meshgate >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr/sbin/nologin meshgate
+install -d -o meshgate -g meshgate -m 700 "$DATA"
+install -d -o root -g root -m 700 "$BACKUPS"
+
+say "Fetching Meshgate ($BRANCH)"
+if [ -d "$APP/.git" ]; then
+  git -C "$APP" fetch -q --depth 1 origin "$BRANCH"
+  git -C "$APP" reset -q --hard FETCH_HEAD
+else
+  git clone -q --depth 1 --branch "$BRANCH" "$REPO" "$APP"
+fi
+echo "    version $(git -C "$APP" rev-parse --short HEAD)"
+# The browser client for RDP/VNC/SSH sessions (checksummed download from Apache's repository).
+# restic for Windows agents (file backup), verified against the release checksums.
+"$NODE" "$APP/scripts/fetch-restic.js" --if-missing || warn "could not download restic for Windows; Windows file backups won't run until it is (re-run this installer)"
+"$NODE" "$APP/scripts/fetch-guacamole-client.js" || warn "could not download the remote-desktop browser client; RDP/VNC/SSH in the browser won't work until it is (screen sharing is not affected)"
+
+say "Writing settings ($ENVF)"
+if [ -f "$ENVF" ]; then
+  sed -i "s#^MESHGATE_PUBLIC_URL=.*#MESHGATE_PUBLIC_URL=https://$DOMAIN#" "$ENVF"
+else
+  SETUP_CODE="$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20)"
+  umask 077
+  cat > "$ENVF" <<EOF
+# Meshgate settings. Restart after changes: systemctl restart meshgate
+HOST=127.0.0.1
+PORT=8080
+MESHGATE_DB=$DATA/meshgate.db
+MESHGATE_PUBLIC_URL=https://$DOMAIN
+MESHGATE_SECURE_COOKIES=true
+MESHGATE_TRUST_PROXY=true
+MESHGATE_ALLOW_SIGNUP=false
+# Needed once, to create the first (platform admin) account.
+MESHGATE_SETUP_TOKEN=$SETUP_CODE
+EOF
+  umask 022
+fi
+chmod 600 "$ENVF"
+SETUP_CODE="$(sed -n 's/^MESHGATE_SETUP_TOKEN=//p' "$ENVF" | head -n1)"
+
+say "Installing the meshgate service"
+cat > /etc/systemd/system/meshgate.service <<EOF
+[Unit]
+Description=Meshgate control plane
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=meshgate
+Group=meshgate
+EnvironmentFile=$ENVF
+WorkingDirectory=$APP
+ExecStart=$NODE $APP/server/server.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=$DATA
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable -q meshgate
+systemctl restart meshgate
+
+say "Configuring HTTPS (Caddy) for $DOMAIN"
+{
+  if [ -n "$EMAIL" ]; then printf '{\n\temail %s\n}\n\n' "$EMAIL"; fi
+  cat <<EOF
+$DOMAIN {
+	encode gzip
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy 127.0.0.1:8080
+}
+EOF
+} > /etc/caddy/Caddyfile
+systemctl enable -q caddy
+systemctl reload caddy 2>/dev/null || systemctl restart caddy
+
+say "Firewall: allowing SSH, HTTP and HTTPS only"
+ufw allow OpenSSH >/dev/null
+ufw allow 80/tcp >/dev/null
+ufw allow 443 >/dev/null
+ufw --force enable >/dev/null
+ufw status | sed 's/^/    /'
+
+say "Daily backups ($BACKUPS, kept 14 days)"
+cat > /etc/cron.daily/meshgate-backup <<EOF
+#!/bin/sh
+# Consistent copy of the Meshgate database (safe while running) plus its secret key.
+set -e
+d=\$(date +%F)
+sqlite3 $DATA/meshgate.db ".backup '$BACKUPS/meshgate-\$d.db'"
+cp $DATA/secret.key $BACKUPS/secret-\$d.key 2>/dev/null || true
+chmod 600 $BACKUPS/*
+find $BACKUPS -type f -mtime +14 -delete
+EOF
+chmod 755 /etc/cron.daily/meshgate-backup
+
+say "Checking"
+for i in $(seq 1 20); do
+  if curl -fsS http://127.0.0.1:8080/api/config >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+curl -fsS http://127.0.0.1:8080/api/config >/dev/null || die "the meshgate service did not start; see: journalctl -u meshgate -n 50"
+echo "    service is running"
+
+PUBLIC_IP="$(curl -fsS4 --max-time 5 https://api.ipify.org 2>/dev/null || true)"
+DNS_IP="$(getent ahostsv4 "$DOMAIN" 2>/dev/null | awk 'NR==1 {print $1}')"
+if [ -z "$DNS_IP" ]; then
+  TARGET_IP="${PUBLIC_IP:-<this server IPv4 address>}"
+  warn "$DOMAIN does not resolve yet. Add a DNS A record: $DOMAIN -> $TARGET_IP"
+  warn "HTTPS starts working by itself a few minutes after the record is live."
+elif [ -n "$PUBLIC_IP" ] && [ "$DNS_IP" != "$PUBLIC_IP" ]; then
+  warn "$DOMAIN points to $DNS_IP, but this server is $PUBLIC_IP. Fix the DNS A record; HTTPS starts once it matches."
+else
+  echo "    DNS: $DOMAIN -> $DNS_IP (this server)"
+fi
+
+FIRST_ACCOUNT="$(curl -fsS http://127.0.0.1:8080/api/config 2>/dev/null | grep -o '"needsSetup":true' || true)"
+printf '\n\033[1;32mMeshgate is installed.\033[0m\n\n'
+echo "  Open:            https://$DOMAIN"
+if [ -n "$FIRST_ACCOUNT" ]; then
+  echo "  Setup code:      $SETUP_CODE   (needed once, for the first account)"
+fi
+echo "  Update later:    bash $APP/deploy/install.sh"
+echo "  Logs:            journalctl -u meshgate -f"
+echo "  Settings:        $ENVF"
+echo "  Backups:         $BACKUPS (daily)"
+echo

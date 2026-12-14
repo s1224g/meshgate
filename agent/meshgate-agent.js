@@ -419,6 +419,171 @@ function rdTunnel(server, job, host, port) {
   sock.onclose = () => close();
 }
 
+// ---------- file backup (restic) ----------
+// The control plane sends this machine's backup plans and repository access
+// (append-only: this machine can add backups but never delete them). The agent
+// runs restic on schedule, or when asked, and for restores.
+const BACKUP = !args['no-backup'] && !args.once && !!(args['restic-cmd'] || (WIN && !DRY));
+const BACKUP_STATE = () => P.join(STATE_DIR, `${IFACE}.backup.json`);
+
+function scheduledDue(plan, last, now = new Date()) {
+  // last = { at, ok } for this plan; failed runs retry after an hour.
+  if (last && !last.ok && now - last.at < 3600_000) return false;
+  const s = plan.schedule || {};
+  if (s.type === 'hours') return !last || !last.ok || now - last.at >= s.every * 3600_000 - 60_000;
+  const [hh, mm] = String(s.at || '02:00').split(':').map(Number);
+  const slot = new Date(now); slot.setHours(hh, mm, 0, 0);
+  if (slot > now) slot.setDate(slot.getDate() - 1); // most recent scheduled time
+  return !last || last.at < slot.getTime() || !last.ok;
+}
+
+function resticExePath() {
+  if (args['restic-cmd']) return String(args['restic-cmd']);
+  return P.join(P.dirname(P.resolve(process.argv[1])), WIN ? 'restic.exe' : 'restic');
+}
+
+async function ensureRestic(server, sha256) {
+  if (args['restic-cmd']) return;
+  const exe = resticExePath();
+  const hashOf = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+  if (fs.existsSync(exe) && (!sha256 || hashOf(exe) === sha256)) return;
+  if (!sha256) throw new Error('the Meshgate server has no restic for Windows yet (run scripts/fetch-restic.js on the server)');
+  log('downloading restic from the control plane');
+  const res = await fetch(`${server}/agent/restic.exe`, { signal: AbortSignal.timeout(300_000) });
+  if (!res.ok) throw new Error(`restic download failed (HTTP ${res.status})`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (crypto.createHash('sha256').update(buf).digest('hex') !== sha256) throw new Error('restic download failed its checksum; not installed');
+  fs.writeFileSync(`${exe}.new`, buf);
+  fs.renameSync(`${exe}.new`, exe);
+}
+
+function runRestic(server, repo, argv, { onLine } = {}) {
+  const exe = resticExePath();
+  const [bin, pre] = exe.endsWith('.js') ? [process.execPath, [exe]] : [exe, []];
+  const u = new URL(server);
+  const repoUrl = `rest:${u.protocol}//${encodeURIComponent(repo.repoId)}:${encodeURIComponent(repo.secret)}@${u.host}/api/backup/r/${repo.repoId}/`;
+  return new Promise((resolve) => {
+    const child = require('node:child_process').spawn(bin, [...pre, ...argv], {
+      env: { ...process.env, RESTIC_REPOSITORY: repoUrl, RESTIC_PASSWORD: repo.password, RESTIC_CACHE_DIR: P.join(STATE_DIR, 'restic-cache'), RESTIC_PROGRESS_FPS: '0.2' },
+      stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    });
+    let out = '', err = '', partial = '';
+    child.stdout.on('data', (d) => {
+      out += d; partial += d;
+      const lines = partial.split('\n'); partial = lines.pop();
+      if (onLine) for (const l of lines) onLine(l);
+    });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => resolve({ code: -1, out, err: e.message }));
+    child.on('close', (code) => resolve({ code, out, err }));
+  });
+}
+
+const lastLine = (s) => String(s || '').trim().split('\n').filter(Boolean).pop() || '';
+
+async function runBackup(server, state, config, plan, requestedBy) {
+  const report = (p, body) => api(server, `/api/agent/v1/backup/${p}`, { token: state.nodeToken, body });
+  const { runId } = await report('start', { planId: plan.id, requestedBy });
+  log(`backup "${plan.name}" started (${plan.paths.join(', ')})`);
+  let status = 'failed', message = '', summary = {};
+  try {
+    await ensureRestic(server, config.resticSha256);
+    // First backup for this machine: create its (encrypted) repository.
+    const probe = await runRestic(server, config.repo, ['cat', 'config']);
+    if (probe.code !== 0) {
+      if (/does not exist|Is there a repository|unable to open config|404/i.test(probe.err) || probe.code === 10) {
+        const init = await runRestic(server, config.repo, ['init']);
+        if (init.code !== 0) throw new Error(`could not create the backup repository: ${lastLine(init.err)}`);
+      } else throw new Error(lastLine(probe.err) || `restic exited with ${probe.code}`);
+    }
+    const argv = ['backup', '--json', '--host', String(args.hostname || os.hostname()), '--tag', `plan:${plan.id}`];
+    if (WIN) argv.push('--use-fs-snapshot'); // VSS: back up files that are open or locked
+    for (const x of plan.excludes || []) argv.push('--exclude', x);
+    argv.push(...plan.paths);
+    let sum = null, lastError = '';
+    const r = await runRestic(server, config.repo, argv, { onLine: (l) => {
+      let o; try { o = JSON.parse(l); } catch { return; }
+      if (o.message_type === 'summary') sum = o;
+      if (o.message_type === 'error') lastError = o.error?.message || o.during || lastError;
+    } });
+    try { const o = JSON.parse(lastLine(r.out)); if (o.message_type === 'summary') sum = o; } catch { /* not JSON */ }
+    if (sum) summary = { snapshotId: sum.snapshot_id, filesNew: sum.files_new, filesChanged: sum.files_changed, filesTotal: sum.total_files_processed, bytesTotal: sum.total_bytes_processed, bytesAdded: sum.data_added };
+    if (r.code === 0) status = 'success';
+    else if (r.code === 3 && sum) { status = 'warning'; message = `some files could not be read${lastError ? ` (${lastError})` : ''}`; }
+    else throw new Error(lastError || lastLine(r.err) || `restic exited with ${r.code}`);
+  } catch (e) { message = e.message; }
+  await report('finish', { runId, status, message, summary }).catch((e) => log(`could not report backup result: ${e.message}`));
+  log(`backup "${plan.name}" ${status}${message ? `: ${message}` : ''}`);
+  return status !== 'failed';
+}
+
+async function runRestore(server, state, config, job) {
+  const report = (p, body) => api(server, `/api/agent/v1/backup/${p}`, { token: state.nodeToken, body });
+  await report('start', { runId: job.runId });
+  let status = 'failed', message = '', restored = null;
+  try {
+    await ensureRestic(server, config?.resticSha256);
+    // Restic stores Windows paths as /C/Users/...; turn one into C:\Users\...
+    const local = (p) => (WIN ? p.replace(/^\/([A-Za-z])(\/|$)/, '$1:\\').replace(/\//g, '\\') : p);
+    const parent = job.item.replace(/\/[^/]+\/?$/, '') || '/';
+    const name = job.item.replace(/\/+$/, '').split('/').pop();
+    let argv;
+    if (job.isDir) argv = ['restore', `${job.snapshot}:${job.item}`, '--target', job.targetDir ? P.join(job.targetDir, name) : local(job.item)];
+    else argv = ['restore', `${job.snapshot}:${parent}`, '--include', `/${name}`, '--target', job.targetDir || local(parent)];
+    argv.push('--json');
+    const r = await runRestic(server, job.source, argv, { onLine: (l) => { try { const o = JSON.parse(l); if (o.message_type === 'summary') restored = o.files_restored ?? o.total_files ?? restored; } catch { /* ignore */ } } });
+    if (r.code !== 0) throw new Error(lastLine(r.err) || `restic exited with ${r.code}`);
+    status = 'success';
+  } catch (e) { message = e.message; }
+  await report('finish', { runId: job.runId, status, message, summary: { filesRestored: restored } }).catch(() => {});
+  log(`restore of ${job.item} ${status}${message ? `: ${message}` : ''}`);
+}
+
+async function backupLoop(state, server) {
+  log('file backup available');
+  let config = null, hash = null, busy = false, backoff = 2000;
+  const history = (() => { try { return JSON.parse(fs.readFileSync(BACKUP_STATE(), 'utf8')); } catch { return {}; } })();
+  const remember = (planId, ok) => {
+    history[planId] = { at: Date.now(), ok };
+    try { fs.writeFileSync(BACKUP_STATE(), JSON.stringify(history)); } catch { /* best effort */ }
+  };
+  const queue = [];
+  async function work() {
+    if (busy) return;
+    busy = true;
+    try {
+      while (queue.length) {
+        const job = queue.shift();
+        if (job.kind === 'restore') { await runRestore(server, state, config, job); continue; }
+        const plan = config?.plans?.find((p) => p.id === job.planId);
+        if (plan && config.repo) remember(plan.id, await runBackup(server, state, config, plan, job.requestedBy));
+      }
+    } catch (e) { log(`backup error: ${e.message}`); }
+    busy = false;
+  }
+  const tick = () => {
+    if (!config?.plans?.length) return;
+    for (const plan of config.plans) {
+      if (scheduledDue(plan, history[plan.id]) && !queue.some((j) => j.planId === plan.id)) queue.push({ kind: 'backup', planId: plan.id });
+    }
+    work();
+  };
+  setInterval(tick, 30_000).unref?.();
+  for (;;) {
+    try {
+      const r = await api(server, '/api/agent/v1/backup/poll', { token: state.nodeToken, body: { hash }, timeout: 40_000 });
+      backoff = 2000;
+      if (r.config) { config = r.config; hash = r.hash; }
+      for (const job of r.jobs || []) queue.push(job);
+      tick();
+    } catch (e) {
+      if (e.status === 401) return;
+      await new Promise((res) => setTimeout(res, backoff));
+      backoff = Math.min(backoff * 2, 60_000);
+    }
+  }
+}
+
 // ---------- screen sharing (Windows) ----------
 // For each session the agent opens a WebSocket back to the control plane and a
 // one-time localhost socket for a helper that runs in the signed-in user's
@@ -989,6 +1154,7 @@ async function up() {
   if (!state || state.server !== server) state = await register(server);
   if (RD) rdLoop(state, server).catch((e) => log(`remote-desktop gateway stopped: ${e.message}`));
   if (SCREEN) screenLoop(state, server).catch((e) => log(`screen sharing stopped: ${e.message}`));
+  if (BACKUP) backupLoop(state, server).catch((e) => log(`file backup stopped: ${e.message}`));
   let hash = null;
   let backoff = 2000;
   for (;;) {
@@ -1123,6 +1289,7 @@ Options:
   --no-metrics               don't send health metrics (CPU, memory, disk, uptime)
   --log-file FILE            append output to FILE (the Windows startup task logs to <state-dir>\\meshgate0.log)
   --no-screen                Windows: don't offer screen sharing on this machine
+  --no-backup                Windows: don't run file backups on this machine
   --once                     sync once and exit
   --dry-run                  print what would be done instead of changing the system
   --state-dir DIR            where keys/state live (default /var/lib/meshgate, or %ProgramData%\\Meshgate on Windows)

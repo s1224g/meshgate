@@ -30,6 +30,10 @@ The demo keeps its data in memory, so it resets every time it restarts. You can 
 
 If port 8080 is busy, run `node scripts/demo.js --port 8081`. Don't open `index.html` directly from the folder: the console only works when the server serves it.
 
+## Hosting it for real
+
+To run Meshgate on its own server with a real address and HTTPS, see **[deploy/README.md](deploy/README.md)**. One command on a fresh Ubuntu server sets up the service, HTTPS, the firewall and backups.
+
 ## Quick start
 
 ```bash
@@ -125,6 +129,21 @@ Windows machines report drives (C:, D:, …), memory, CPU, uptime and services l
 
 Not yet: macOS agents, checks for network equipment (ping, ports, HTTP, SNMP), and email or Slack notifications.
 
+## File backup
+
+File backup covers Windows machines (Linux to follow). It is built on [restic](https://restic.net): encrypted before data leaves the machine, deduplicated (daily backups only store what changed), and versioned.
+
+- **Plans.** Choose folders, a schedule (daily at a time, or every N hours, in each machine's local time) and how much to keep (daily / weekly / monthly), then pick the machines. Open and locked files are included via Windows snapshots (VSS). A machine that was off catches up when it comes back.
+- **Storage.** Data goes to **S3-compatible storage** (Backblaze B2, Wasabi, Hetzner Object Storage, AWS…), set once by the platform admin under **Settings → Backup storage**. Meshgate relays the data, so machines never hold storage credentials. Without S3, backups go to the server's own disk (fine for testing).
+- **Ransomware-safe.** Each machine's agent has **append-only** access to its own repository: it can add backups but can't overwrite or delete them. Cleaning up old backups (`forget` + `prune`) runs on the server.
+- **Keys.** The provider holds the keys: each machine's repository password is stored encrypted with the server key (`secret.key`; keep the installer's backups of it). Admins can browse and restore even when the machine is gone, and a removed machine's backups are kept.
+- **Restore.** **Browse & restore** any backup: download a file, or a folder as a .zip, or restore onto the original machine or another one, either in place or to a folder.
+- **Alerts.** A failed backup raises a critical alert. A machine with no successful backup for a day (or twice its interval) raises a warning. Both clear on the next success, and both show in Monitoring and on the Customers dashboard.
+
+**Setup.**
+- The hosting installer installs restic on the server and downloads restic for Windows, verified against the release's `SHA256SUMS`. Elsewhere, run `node scripts/fetch-restic.js`.
+- Agents download restic from the server and check its SHA-256 before using it.
+
 ## Screen sharing
 
 Screen sharing works like RemotePC: you see and control the screen of the person signed in to a Windows machine, from your browser. It needs nothing on the computer beyond the Meshgate agent (Node.js 22+), and it works on Windows Home.
@@ -203,6 +222,8 @@ Machines enrolled with a tagged key belong to the organization. Untagged machine
 server/app.js          HTTP API, auth, tenancy, agent long-poll endpoint
 server/lib/policy.js   ACL engine → per-machine network map (peers, AllowedIPs, endpoints, relaying, packet filter)
 server/monitoring.js   Health reports, samples, alert rules and the alerts API
+server/backup.js       File backup: restic REST backend (append-only for agents), plans, runs, retention, browse/restore
+server/lib/storage.js  S3-compatible object storage client (SigV4) and local-disk storage
 server/remote.js       Remote desktop: computers, access, one-time tokens, gateway jobs, Guacamole handshake
 server/lib/ws.js       Minimal WebSocket server (browser and gateway tunnels)
 server/lib/guac.js     Guacamole protocol encoding / stream parsing
