@@ -78,7 +78,9 @@ test('install-service registers a SYSTEM startup task without the auth key', asy
   const svc = await run(['install-service', '--platform', 'win32', '--server', base, '--dry-run', '--state-dir', dir, '--monitor-services', 'Spooler']);
   assert.match(svc, /New-ScheduledTaskTrigger -AtStartup/);
   assert.match(svc, /New-ScheduledTaskPrincipal -UserId 'SYSTEM' .*-RunLevel Highest/);
-  assert.match(svc, /-RestartCount 999/);
+  assert.match(svc, /-MultipleInstances IgnoreNew -RestartCount 999/);
+  assert.match(svc, /Unregister-ScheduledTask .*\n.*Register-ScheduledTask|Stop-ScheduledTask/);
+  assert.match(svc, /--log-file .*meshgate0\.log/);
   assert.match(svc, /Register-ScheduledTask -TaskName 'Meshgate \(meshgate0\)'/);
   assert.match(svc, new RegExp(`up --server ${base.replace(/[./:]/g, '\\$&')} --state-dir .* --monitor-services Spooler`));
   assert.doesNotMatch(svc, /auth-key|--platform|--dry-run/);

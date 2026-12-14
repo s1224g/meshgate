@@ -55,6 +55,14 @@ const FIREWALL = args.firewall !== 'false' && !args['no-firewall'];
 const SNAT = args.snat !== 'false' && !args['no-snat'];
 // Remote-desktop gateway: guacd address (default 127.0.0.1:4822).
 const RD = args['rd-gateway'] ? (args['rd-gateway'] === true ? '127.0.0.1:4822' : String(args['rd-gateway'])) : null;
+// --log-file FILE: append all output to a file (used by the Windows startup task, which has no console).
+if (args['log-file'] && !DRY) {
+  const file = String(args['log-file']);
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); if (fs.existsSync(file) && fs.statSync(file).size > 5e6) fs.renameSync(file, `${file}.old`); } catch { /* best effort */ }
+  const write = (...m) => { try { fs.appendFileSync(file, `${m.map(String).join(' ')}\n`); } catch { /* ignore */ } };
+  console.log = write; console.error = write;
+  process.on('exit', (code) => write(new Date().toISOString(), `agent exited with code ${code}`));
+}
 const log = (...m) => console.log(new Date().toISOString(), ...m);
 
 // ---------- state ----------
@@ -474,16 +482,20 @@ function installService() {
   if (WIN) {
     checkWindows();
     // A startup task running as SYSTEM, restarted if it ever exits.
+    if (!passList.some(([k]) => k === '--log-file')) passList.push(['--log-file', P.join(STATE_DIR, `${IFACE}.log`)]);
     const argLine = [`"${self}"`, 'up', ...passList.flat().map((a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a))].join(' ');
     return powershell([
       "$ErrorActionPreference = 'Stop'",
+      // Replace any earlier copy cleanly (a stale instance can leave the task stuck as "Queued").
+      `Stop-ScheduledTask -TaskName ${psQuote(TASK())} -ErrorAction SilentlyContinue`,
+      `Unregister-ScheduledTask -TaskName ${psQuote(TASK())} -Confirm:$false -ErrorAction SilentlyContinue`,
       `$a = New-ScheduledTaskAction -Execute ${psQuote(process.execPath)} -Argument ${psQuote(argLine)}`,
       '$t = New-ScheduledTaskTrigger -AtStartup',
       "$p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest",
-      '$s = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable',
+      '$s = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable',
       `Register-ScheduledTask -TaskName ${psQuote(TASK())} -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null`,
       `Start-ScheduledTask -TaskName ${psQuote(TASK())}`,
-      `Write-Output ${psQuote(`installed and started the "${TASK()}" startup task`)}`,
+      `Write-Output ${psQuote(`installed and started the "${TASK()}" startup task; log: ${P.join(STATE_DIR, `${IFACE}.log`)}`)}`,
     ].join('\n'));
   }
   const pass = passList.map((x) => x.join(' ')).join(' ');
@@ -563,6 +575,7 @@ Options:
   --rd-gateway [HOST:PORT]   act as the remote-desktop gateway, using guacd (default 127.0.0.1:4822)
   --monitor-services LIST    comma-separated systemd services to report (e.g. nginx,postgresql)
   --no-metrics               don't send health metrics (CPU, memory, disk, uptime)
+  --log-file FILE            append output to FILE (the Windows startup task logs to <state-dir>\\meshgate0.log)
   --once                     sync once and exit
   --dry-run                  print what would be done instead of changing the system
   --state-dir DIR            where keys/state live (default /var/lib/meshgate, or %ProgramData%\\Meshgate on Windows)
