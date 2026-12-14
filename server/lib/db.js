@@ -337,6 +337,22 @@ CREATE TABLE IF NOT EXISTS ticket_comments (
 );
 CREATE INDEX IF NOT EXISTS ticket_comments_ticket ON ticket_comments(ticket_id, created_at);
 
+-- Billing: each customer's usage per day (the hourly maximum), and special prices / seats per customer.
+CREATE TABLE IF NOT EXISTS billing_usage (
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,                 -- YYYY-MM-DD (UTC)
+  vpn INTEGER NOT NULL DEFAULT 0, remote INTEGER NOT NULL DEFAULT 0, backup INTEGER NOT NULL DEFAULT 0,
+  network INTEGER NOT NULL DEFAULT 0, storage_bytes INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (tenant_id, day)
+);
+CREATE TABLE IF NOT EXISTS billing_overrides (
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  item TEXT NOT NULL,                -- vpn | remote | backup | storage | network | an add-on id
+  price REAL,                        -- special price for this customer (null: the default)
+  quantity REAL,                     -- seats of one of your own add-ons
+  PRIMARY KEY (tenant_id, item)
+);
+
 -- Email from these domains opens tickets for that customer.
 CREATE TABLE IF NOT EXISTS customer_email_domains (
   domain TEXT PRIMARY KEY,

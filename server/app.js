@@ -959,6 +959,9 @@ function createApp(opts = {}) {
   // ---- network discovery (per-site scanners, device inventory, device up/down)
   const network = require('./network').install({ route, db, cfg, requireRole, HttpError, bad, audit, nodeAuth, bus, U });
 
+  // ---- add-on pricing and the monthly billing report
+  const billing = require('./billing').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, features, backup });
+
   // ---- monitoring (machine health from agent reports, alerts)
   const monitor = require('./monitoring').install({ route, db, requireRole, HttpError, bad, audit, U, ONLINE_MS });
   hooks.onPoll = monitor.onPoll;
@@ -977,7 +980,7 @@ function createApp(opts = {}) {
   };
   const sweeper = setInterval(sweep, 60_000);
   sweeper.unref();
-  server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); backup.shutdown(); network.shutdown(); });
+  server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); backup.shutdown(); network.shutdown(); billing.shutdown(); });
 
   return { server, db, cfg, sweep, monitor, backup, network };
 }

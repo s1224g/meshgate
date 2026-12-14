@@ -616,6 +616,31 @@ async function runRestore(server, state, config, job) {
   log(`restore of ${job.item} ${status}${message ? `: ${message}` : ''}`);
 }
 
+// For the folder picker in a backup plan: one folder's contents (or the drives).
+function browseFolder(dir) {
+  if (!dir) {
+    if (WIN || args['browse-drives']) {
+      const drives = [];
+      for (const l of 'CDEFGHIJKLMNOPQRSTUVWXYZ') { const d = `${l}:\\`; try { fs.readdirSync(d); drives.push({ name: d, path: d, dir: true }); } catch { /* none */ } }
+      return { path: '', entries: drives };
+    }
+    dir = '/';
+  }
+  const out = [];
+  let list;
+  try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return { path: dir, error: e.code === 'EACCES' || e.code === 'EPERM' ? 'access denied' : e.code === 'ENOENT' ? 'not found' : e.message, entries: [] }; }
+  for (const e of list) {
+    if (e.isSymbolicLink()) continue; // junctions like "Application Data" would loop
+    const full = P.join(dir, e.name);
+    const isDir = e.isDirectory();
+    let size = null;
+    if (!isDir) { try { size = fs.statSync(full).size; } catch { continue; } }
+    out.push({ name: e.name, path: full, dir: isDir, size });
+  }
+  out.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) : a.dir ? -1 : 1));
+  return { path: dir, entries: out.slice(0, 2000), truncated: out.length > 2000 };
+}
+
 async function backupLoop(state, server) {
   log('file backup available');
   let config = null, hash = null, busy = false, backoff = 2000;
@@ -651,7 +676,11 @@ async function backupLoop(state, server) {
       const r = await api(server, '/api/agent/v1/backup/poll', { token: state.nodeToken, body: { hash }, timeout: 40_000 });
       backoff = 2000;
       if (r.config) { config = r.config; hash = r.hash; }
-      for (const job of r.jobs || []) queue.push(job);
+      for (const job of r.jobs || []) {
+        if (job.kind === 'browse') { // answered at once, not behind a running backup
+          api(server, '/api/agent/v1/backup/browse', { token: state.nodeToken, body: { reqId: job.reqId, result: browseFolder(job.path) } }).catch((e) => log(`folder list: ${e.message}`));
+        } else queue.push(job);
+      }
       tick();
     } catch (e) {
       if (e.status === 401) return;

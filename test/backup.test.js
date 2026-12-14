@@ -82,6 +82,24 @@ test('the agent backs up on schedule and reports the result', async () => {
   assert.deepEqual(m.plans, [plan.id]);
 });
 
+test('the folder picker lists folders on the machine through its agent', async () => {
+  fs.mkdirSync(path.join(docs, 'Invoices', '2026'), { recursive: true });
+  fs.writeFileSync(path.join(docs, 'Invoices', 'march.pdf'), 'x'.repeat(2048));
+  const url = (dir) => `/api/t/${acme}/backup/machines/${pcNode.id}/browse?path=${encodeURIComponent(dir)}`;
+  assert.equal((await member.get(url(docs))).status, 403, 'admins only');
+  assert.equal((await other.get(url(docs))).status, 404, 'another organization');
+  const root = (await admin.get(url(''))).data;
+  assert.ok(root.entries.some((e) => e.dir), 'the top level of the machine');
+  const r = (await admin.get(url(docs))).data;
+  assert.equal(r.path, docs);
+  const inv = r.entries.find((e) => e.name === 'Invoices');
+  assert.deepEqual(inv, { name: 'Invoices', path: path.join(docs, 'Invoices'), dir: true, size: null });
+  const sub = (await admin.get(url(inv.path))).data.entries;
+  assert.deepEqual(sub.map((e) => [e.name, e.dir, e.size]), [['2026', true, null], ['march.pdf', false, 2048]], 'folders first, with file sizes');
+  const missing = (await admin.get(url(path.join(docs, 'nope')))).data;
+  assert.equal(missing.error, 'not found');
+});
+
 test('restic storage: authentication and append-only access for agents', async () => {
   const cfg = (await agentPoll((await register((await admin.post(`/api/t/${acme}/keys`, {})).data.key, 'probe')).nodeToken)).config;
   assert.deepEqual(cfg.plans, [], 'machines outside every plan get no repository');

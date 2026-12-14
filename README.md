@@ -156,6 +156,19 @@ File backup covers Windows machines (Linux to follow). It is built on [restic](h
 - The hosting installer installs restic on the server and downloads restic for Windows, verified against the release's `SHA256SUMS`. Elsewhere, run `node scripts/fetch-restic.js`.
 - Agents download restic from the server and check its SHA-256 before using it.
 
+## Billing (add-on pricing)
+
+**Billing** (provider admins) prices each customer's add-ons per month:
+
+| Add-on | Billed per | Counted from |
+|---|---|---|
+| VPN, Remote Access, Backup | device | devices with that service on (for the customer and the device) |
+| Backup storage | GB | everything stored in that customer's backups |
+| Network Discovery | site | network scanners |
+| Your own add-ons (e.g. DriveStrike) | seat (or your unit) | the seats you enter per customer |
+
+**Prices** sets the default price list. **Special prices & seats** sets a customer's own prices and their seats for your own add-ons. Usage is recorded every hour, and each month is billed on its busiest day. **Export CSV** gives one line per customer and item, ready for invoicing. The provider's own organization is never billed.
+
 ## Services: VPN, Remote and Backup switches
 
 Each service can be turned on or off per customer (**Customers** page, or the customer's **Settings → Services**) and per device (**Devices → All devices**). A device gets a service only when it is on for both.
