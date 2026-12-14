@@ -932,7 +932,8 @@ async function backupPage(main, t, admin) {
   featureOff(main, t, 'backup');
   if (!admin) { main.append(header('Backup'), h('div', { class: 'empty' }, 'Only admins can manage backups.')); return; }
   const d = await api('GET', `/api/t/${t.id}/backup`);
-  const nodes = (await api('GET', `/api/t/${t.id}/nodes`)).filter((n) => n.managed);
+  const nodes = (await api('GET', `/api/t/${t.id}/nodes`)).filter((n) => n.managed)
+    .map((n) => ({ ...n, available: !!d.machines.find((m) => m.id === n.id)?.available })); // reachable for the folder picker
   main.append(header('Backup', 'File-level backup of Windows machines: encrypted, deduplicated, versioned. Machines can add backups but never delete them.',
     h('button', { class: 'primary', onclick: () => planModal(t, null, nodes) }, '+ New plan')));
   if (!d.storage) main.append(h('div', { class: 'err' }, 'Backup storage is not set up. The platform admin can connect S3-compatible storage under Settings.'));
@@ -980,6 +981,73 @@ async function backupPage(main, t, admin) {
   state.timer = setInterval(() => { if (!modal.open) render(); }, 20_000);
 }
 
+// Folder picker: browse a machine's folders through its agent and tick what to back up.
+// Unticking something inside a ticked folder adds it to "Skip".
+function folderPicker(t, nodes, getMachineIds, paths, excludes, onChange) {
+  const lines = (ta) => ta.value.split('\n').map((x) => x.trim()).filter(Boolean);
+  const key = (x) => x.replace(/[\\/]+$/, '').toLowerCase();
+  const isUnder = (child, parent) => { const c = key(child), pa = key(parent); return c !== pa && (c.startsWith(`${pa}\\`) || c.startsWith(`${pa}/`) || (pa === '' && c.startsWith('/'))); };
+  const selectedAncestor = (x) => lines(paths).find((p) => key(p) === key(x) || isUnder(x, p));
+  const excluded = (x) => lines(excludes).some((e) => key(e) === key(x) || isUnder(x, e));
+  const state_ = (x) => (selectedAncestor(x) && !excluded(x) ? 'on' : lines(paths).some((p) => isUnder(p, x)) ? 'partial' : 'off');
+  const setLines = (ta, list) => { ta.value = [...new Set(list)].join('\n'); };
+  function toggle(x, on) {
+    if (on) {
+      if (selectedAncestor(x)) setLines(excludes, lines(excludes).filter((e) => key(e) !== key(x) && !isUnder(e, x)));
+      else {
+        setLines(paths, [...lines(paths).filter((p) => !isUnder(p, x)), x]);
+        setLines(excludes, lines(excludes).filter((e) => !isUnder(e, x)));
+      }
+    } else if (lines(paths).some((p) => key(p) === key(x))) {
+      setLines(paths, lines(paths).filter((p) => key(p) !== key(x)));
+      setLines(excludes, lines(excludes).filter((e) => !isUnder(e, x)));
+    } else if (selectedAncestor(x)) setLines(excludes, [...lines(excludes), x]);
+    else setLines(paths, lines(paths).filter((p) => !isUnder(p, x)));
+    redraw(); onChange();
+  }
+  const avail = () => { const ids = getMachineIds(); const list = nodes.filter((n) => n.available); return [...list.filter((n) => ids.includes(n.id)), ...list.filter((n) => !ids.includes(n.id))]; };
+  const machine = h('select', { style: 'width:auto' });
+  const tree = h('div', { class: 'ftree' });
+  const err = h('div');
+  const boxes = [];
+  const fmtSize = (b) => (b == null ? '' : b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : b < 1073741824 ? `${(b / 1048576).toFixed(1)} MB` : `${(b / 1073741824).toFixed(1)} GB`);
+  function redraw() {
+    for (const { box, path } of boxes) { const st = state_(path); box.checked = st === 'on'; box.indeterminate = st === 'partial'; }
+  }
+  async function load(dir, into, depth) {
+    into.replaceChildren(h('div', { class: 'sub', style: `padding-left:${depth * 18 + 24}px` }, 'Loading…'));
+    let r;
+    try { r = await api('GET', `/api/t/${t.id}/backup/machines/${machine.value}/browse?path=${encodeURIComponent(dir)}`); } catch (e) { into.replaceChildren(h('div', { class: 'err', style: `margin-left:${depth * 18}px` }, e.message)); return; }
+    if (r.error) { into.replaceChildren(h('div', { class: 'sub', style: `padding-left:${depth * 18 + 24}px` }, `(${r.error})`)); return; }
+    if (!r.entries.length) { into.replaceChildren(h('div', { class: 'sub', style: `padding-left:${depth * 18 + 24}px` }, '(empty)')); return; }
+    into.replaceChildren(...r.entries.map((e) => {
+      const kids = h('div', { style: 'display:none' });
+      let opened = false;
+      const box = h('input', { type: 'checkbox', onchange: () => toggle(e.path, box.checked) });
+      boxes.push({ box, path: e.path });
+      const arrow = h('button', { class: 'ghost farrow', type: 'button', disabled: !e.dir, onclick: () => {
+        const show = kids.style.display === 'none';
+        kids.style.display = show ? '' : 'none'; arrow.textContent = show ? '▾' : '▸';
+        if (show && !opened) { opened = true; load(e.path, kids, depth + 1).then(redraw); }
+      } }, e.dir ? '▸' : '');
+      return h('div', {}, h('div', { class: 'frow', style: `padding-left:${depth * 18}px` }, arrow, h('label', { class: 'fname' }, box, h('span', {}, e.dir ? '📁 ' : '📄 ', e.name)), h('span', { class: 'sub' }, fmtSize(e.size))), kids);
+    }), r.truncated ? h('div', { class: 'sub', style: `padding-left:${depth * 18 + 24}px` }, 'Only the first 2,000 items are shown; type other paths below.') : '');
+    redraw();
+  }
+  const start = () => { boxes.length = 0; err.replaceChildren(); load('', tree, 0); };
+  const fill = () => {
+    const list = avail();
+    machine.replaceChildren(...list.map((n) => h('option', { value: n.id }, n.name)));
+    if (!list.length) tree.replaceChildren(h('div', { class: 'sub' }, 'No machine with the agent is online to browse. Type paths below instead.'));
+    else start();
+  };
+  machine.addEventListener('change', start);
+  const panel = h('div', { class: 'fpicker', style: 'display:none' }, h('div', { class: 'row', style: 'margin-bottom:8px' }, h('span', { class: 'small' }, 'Browse folders on'), machine,
+    h('span', { class: 'sub' }, 'Paths are the same on every machine in the plan (for example C:\\Users).')), err, tree);
+  const openBtn = h('button', { type: 'button', onclick: () => { const show = panel.style.display === 'none'; panel.style.display = show ? '' : 'none'; openBtn.textContent = show ? 'Hide folder browser' : 'Choose folders…'; if (show) fill(); } }, 'Choose folders…');
+  return { panel, openBtn, redraw };
+}
+
 function planModal(t, p, nodes) {
   const err = h('div');
   const name = h('input', { type: 'text', value: p?.name || '', placeholder: 'Documents and desktop' });
@@ -996,6 +1064,18 @@ function planModal(t, p, nodes) {
   const kd = keep(rt.daily), kw = keep(rt.weekly), km = keep(rt.monthly);
   const boxes = nodes.map((n) => h('input', { type: 'checkbox', value: n.id, checked: p?.nodeIds.includes(n.id) }));
   const enabled = h('input', { type: 'checkbox', checked: p ? p.enabled : true });
+  // What is chosen, as removable chips; the picker and the text box both edit the same list.
+  const chosen = h('div', { class: 'chips' });
+  const drawChosen = () => {
+    const list = paths.value.split('\n').map((x) => x.trim()).filter(Boolean);
+    chosen.replaceChildren(...(list.length ? list.map((x) => h('span', { class: 'chip pathchip' }, x, h('button', { type: 'button', class: 'ghost', title: 'Remove', onclick: () => {
+      paths.value = list.filter((y) => y !== x).join('\n'); drawChosen(); picker.redraw();
+    } }, '✕'))) : [h('span', { class: 'sub' }, 'Nothing chosen yet.')]));
+  };
+  const picker = folderPicker(t, nodes, () => boxes.filter((b) => b.checked).map((b) => b.value), paths, excludes, drawChosen);
+  paths.addEventListener('input', () => { drawChosen(); picker.redraw(); });
+  excludes.addEventListener('input', () => picker.redraw());
+  drawChosen();
   const save = action(async () => {
     const body = {
       name: name.value, paths: paths.value, excludes: excludes.value, enabled: enabled.checked,
@@ -1008,8 +1088,10 @@ function planModal(t, p, nodes) {
   }, err);
   openModal(p ? `Edit ${p.name}` : 'New backup plan', err,
     h('div', { class: 'field' }, h('label', {}, 'Name'), name),
-    h('div', { class: 'field' }, h('label', {}, 'Folders to back up'), paths, h('div', { class: 'hint' }, 'One per line, as paths on the machine. Files that are open are included (Windows snapshots).')),
-    h('div', { class: 'field' }, h('label', {}, 'Skip'), excludes, h('div', { class: 'hint' }, 'Optional patterns, one per line.')),
+    h('div', { class: 'field' }, h('label', {}, 'Folders to back up'), chosen, h('div', { class: 'row', style: 'margin:6px 0' }, picker.openBtn), picker.panel,
+      h('details', { style: 'margin-top:8px' }, h('summary', { class: 'small' }, 'Type paths instead'), paths,
+        h('div', { class: 'hint' }, 'One per line, as paths on the machine. Files that are open are included (Windows snapshots).'))),
+    h('div', { class: 'field' }, h('label', {}, 'Skip'), excludes, h('div', { class: 'hint' }, 'Folders you untick inside a chosen folder appear here. You can also add patterns, one per line (e.g. *.tmp).')),
     h('div', { class: 'field' }, h('label', {}, 'When'), h('div', { class: 'row' }, h('div', { style: 'width:160px' }, kind), h('div', { style: 'width:140px' }, at, every)),
       h('div', { class: 'hint' }, 'In each machine\'s own time zone. Machines that are off catch up when they come back.')),
     h('div', { class: 'field' }, h('label', {}, 'Keep'), h('div', { class: 'row' }, kd, 'daily', kw, 'weekly', km, 'monthly'),

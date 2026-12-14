@@ -208,3 +208,14 @@ button.svc:hover:not(:disabled) { border-color: var(--accent); }
 .nav.top { margin-bottom: 6px; padding-bottom: 10px; border-bottom: 1px solid #22385c; }
 .orglabel { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--side-muted); padding: 4px 10px 2px; }
 .orglabel:empty { display: none; }
+
+/* backup folder picker */
+.fpicker { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--soft); margin-bottom: 6px; }
+.ftree { max-height: 300px; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 4px; }
+.frow { display: flex; align-items: center; gap: 4px; min-height: 26px; }
+.frow .fname { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; cursor: pointer; font-size: 13.5px; }
+.frow .fname span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.farrow { width: 22px; padding: 0; font-size: 12px; color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.pathchip { font-family: var(--mono); font-size: 12px; display: inline-flex; align-items: center; gap: 4px; }
+.pathchip button { padding: 0 4px; font-size: 11px; line-height: 1; }

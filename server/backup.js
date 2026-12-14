@@ -299,6 +299,35 @@ function install(deps) {
   const validSnap = (s) => { if (!/^[a-f0-9]{8,64}$/.test(String(s))) throw bad('invalid snapshot id'); return s; };
   const validPath = (s) => { const v = String(s || '/'); if (!v.startsWith('/') || /[\0\r\n]/.test(v) || v.length > 1000) throw bad('invalid path'); return v; };
 
+  // The folder picker: list a folder on the machine, through its agent.
+  const browsing = new Map(); // reqId -> { nodeId, resolve }
+  route('GET', '/api/t/:tid/backup/machines/:nid/browse', async ({ req, p, url }) => {
+    requireRole(req, p.tid, 'admin');
+    const n = db.get('SELECT * FROM nodes WHERE id = ? AND tenant_id = ?', p.nid, p.tid);
+    if (!n) throw new HttpError(404, 'machine not found');
+    if (!agentSeen.get(n.id) || U.now() - agentSeen.get(n.id) > AGENT_SEEN_MS) throw new HttpError(409, `${n.name} is offline, or its agent does not support backup yet`);
+    const reqId = U.id('brw');
+    const result = new Promise((resolve) => {
+      const timer = setTimeout(() => { browsing.delete(reqId); resolve(null); }, 20_000);
+      browsing.set(reqId, { nodeId: n.id, resolve: (r) => { clearTimeout(timer); browsing.delete(reqId); resolve(r); } });
+    });
+    queueJob(n, { kind: 'browse', reqId, path: String(url.searchParams.get('path') || '').slice(0, 1024) });
+    const r = await result;
+    if (!r) throw new HttpError(504, `${n.name} did not answer (update its agent if this keeps happening)`);
+    return r;
+  });
+  route('POST', '/api/agent/v1/backup/browse', ({ req, body }) => {
+    const n = nodeAuth(req);
+    const w = browsing.get(String(body.reqId));
+    if (!w || w.nodeId !== n.id) throw new HttpError(404, 'unknown request');
+    const r = body.result || {};
+    w.resolve({
+      path: String(r.path || ''), error: r.error ? String(r.error).slice(0, 200) : null, truncated: !!r.truncated,
+      entries: (Array.isArray(r.entries) ? r.entries : []).slice(0, 2000).map((e) => ({ name: String(e.name).slice(0, 260), path: String(e.path).slice(0, 1024), dir: !!e.dir, size: Number.isFinite(+e.size) && e.size !== null ? +e.size : null })),
+    });
+    return { ok: true };
+  });
+
   route('GET', '/api/t/:tid/backup/machines/:nid/snapshots', async ({ req, p }) => {
     requireRole(req, p.tid, 'admin');
     const r = getRepo(p.tid, p.nid);
