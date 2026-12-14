@@ -391,6 +391,7 @@ const tunnelInstalled = () => !DRY && sh('sc.exe', ['query', tunnelService()], {
 const routesFile = () => P.join(STATE_DIR, `${IFACE}.routes`);
 let windowsRoutes = WIN ? readFile(routesFile()) : null;
 function applyWindows(state, nm) {
+  checkWireGuard();
   log(`applying network map: ${nm.self.name} ${nm.self.ip}, ${nm.peers.length} peer(s), ${nm.packetFilter.length} filter rule(s)`);
   if (nm.self.routes.length) log('note: sharing LAN subnets (--advertise-routes) needs a Linux gateway; ignored on Windows');
   if (nm.self.isRelay) log('note: relays must run on Linux; this machine will not relay traffic');
@@ -438,7 +439,11 @@ function teardownWindows() {
 function checkWindows() {
   if (!WIN || DRY) return;
   if (sh('net.exe', ['session'], { ignore: true }) === null) throw new Error('run this from an Administrator PowerShell (right-click PowerShell → Run as administrator)');
-  if (!fs.existsSync(P.join(WG_DIR, 'wireguard.exe'))) throw new Error(`WireGuard for Windows was not found in ${WG_DIR}. Install it from https://www.wireguard.com/install/ (or pass --wireguard-dir)`);
+}
+// WireGuard is only needed when VPN is on for this machine.
+function checkWireGuard() {
+  if (!WIN || DRY) return;
+  if (!fs.existsSync(P.join(WG_DIR, 'wireguard.exe'))) throw new Error(`VPN is on for this machine, but WireGuard for Windows was not found in ${WG_DIR}. Install it from https://www.wireguard.com/install/ (or pass --wireguard-dir)`);
 }
 
 // ---------- remote-desktop gateway ----------
@@ -1602,8 +1607,39 @@ function writeStatus(s) {
   if (body === statusWritten.body && Date.now() - statusWritten.at < 60_000) return;
   try { fs.writeFileSync(STATUS_FILE, JSON.stringify({ ...s, updatedAt: Date.now() })); statusWritten = { body, at: Date.now() }; } catch { /* not fatal */ }
 }
+// "Request support" drop folder: signed-in users may add files, not read anyone's; the agent sends them as tickets.
+const SUPPORT_DIR = args['support-dir'] ? P.resolve(String(args['support-dir'])) : WIN ? P.join(process.env.ProgramData || 'C:\\ProgramData', 'SBS Command Center', 'support') : null;
+function ensureSupportDir() {
+  if (!SUPPORT_DIR || DRY) return;
+  fs.mkdirSync(SUPPORT_DIR, { recursive: true });
+  if (WIN && !args['support-dir']) sh('icacls.exe', [SUPPORT_DIR, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '/grant:r', '*S-1-5-32-545:(WD,AD,S)'], { ignore: true });
+}
+async function supportLoop(state, server) {
+  ensureSupportDir();
+  for (;;) {
+    for (const f of (() => { try { return fs.readdirSync(SUPPORT_DIR).filter((x) => x.endsWith('.json')); } catch { return []; } })()) {
+      const file = P.join(SUPPORT_DIR, f);
+      let req;
+      try {
+        if (fs.statSync(file).size > 64 * 1024) throw new Error('too large');
+        req = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\ufeff/, ''));
+      } catch (e) { log(`support request ${f} ignored: ${e.message}`); fs.rmSync(file, { force: true }); continue; }
+      try {
+        const r = await api(server, '/api/agent/v1/support', { token: state.nodeToken, body: req });
+        log(`support request sent as ticket #${r.number}`);
+        fs.rmSync(file, { force: true });
+      } catch (e) {
+        if (e.status && e.status !== 429 && e.status < 500) { log(`support request refused: ${e.message}`); fs.rmSync(file, { force: true }); }
+        else log(`support request not sent yet: ${e.message}`); // kept; retried
+      }
+    }
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+}
+
 async function ensureTrayFiles(server) {
   if (!WIN || DRY) return null;
+  ensureSupportDir();
   const ico = P.join(AGENT_DIR, 'logo.ico');
   if (!fs.existsSync(ico) && server) {
     try {
@@ -1643,6 +1679,8 @@ $state.Enabled = $false
 $who = $menu.Items.Add('')
 $who.Enabled = $false
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+$help = $menu.Items.Add('Request support...')
+$help.add_Click({ Show-Support })
 $open = $menu.Items.Add('Open SBS Command Center')
 $script:server = $null
 $open.add_Click({ if ($script:server) { Start-Process $script:server } })
@@ -1653,6 +1691,47 @@ $tray.add_MouseUp({
     [System.Windows.Forms.NotifyIcon].GetMethod('ShowContextMenu', [System.Reflection.BindingFlags]'Instance,NonPublic').Invoke($tray, $null)
   }
 })
+
+# "Request support": a short form; the agent (which may read this folder) turns it into a ticket.
+$supportDir = Join-Path $env:ProgramData 'SBS Command Center\support'
+function Show-Support {
+  $f = New-Object System.Windows.Forms.Form
+  $f.Text = 'Request support - SBS Command Center'
+  $f.Icon = $icon
+  $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.TopMost = $true
+  $f.ClientSize = New-Object System.Drawing.Size(440, 360)
+  $f.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+  $y = 14
+  function Add-Field($label, $multi) {
+    $l = New-Object System.Windows.Forms.Label; $l.Text = $label; $l.Left = 14; $l.Top = $script:y; $l.AutoSize = $true; $f.Controls.Add($l)
+    $t = New-Object System.Windows.Forms.TextBox; $t.Left = 14; $t.Top = $script:y + 20; $t.Width = 412
+    if ($multi) { $t.Multiline = $true; $t.Height = 110; $t.ScrollBars = 'Vertical' }
+    $f.Controls.Add($t); $script:y += $(if ($multi) { 140 } else { 50 }); return $t
+  }
+  $script:y = $y
+  $name = Add-Field 'Your name' $false
+  try { $name.Text = ([adsi]"WinNT://$env:USERDOMAIN/$env:USERNAME,user").FullName } catch { }
+  if (-not $name.Text) { $name.Text = $env:USERNAME }
+  $email = Add-Field 'Email (so we can reply)' $false
+  $subject = Add-Field 'What do you need help with?' $false
+  $details = Add-Field 'Details' $true
+  $send = New-Object System.Windows.Forms.Button; $send.Text = 'Send'; $send.Left = 260; $send.Top = 320; $send.Width = 80
+  $cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.Left = 346; $cancel.Top = 320; $cancel.Width = 80; $cancel.DialogResult = 'Cancel'
+  $f.Controls.Add($send); $f.Controls.Add($cancel); $f.AcceptButton = $send; $f.CancelButton = $cancel
+  $send.add_Click({
+    if (-not $subject.Text.Trim()) { [System.Windows.Forms.MessageBox]::Show('Please say briefly what you need help with.', 'Request support') | Out-Null; return }
+    try {
+      $req = [ordered]@{ name = $name.Text; email = $email.Text; subject = $subject.Text; body = $details.Text; windowsUser = "$env:USERDOMAIN\$env:USERNAME" }
+      $file = Join-Path $supportDir (([guid]::NewGuid().ToString('n')) + '.json')
+      [System.IO.File]::WriteAllText($file, ($req | ConvertTo-Json -Compress))
+      [System.Windows.Forms.MessageBox]::Show('Thank you. Your request was sent to Small Business Solutions, and a technician will be in touch.', 'Request support') | Out-Null
+      $f.Close()
+    } catch {
+      [System.Windows.Forms.MessageBox]::Show('Your request could not be sent from this computer. Please call or email Small Business Solutions.', 'Request support') | Out-Null
+    }
+  })
+  [void]$f.ShowDialog()
+}
 
 $script:missingSince = $null
 function Update-Tray {
@@ -1672,7 +1751,7 @@ function Update-Tray {
   $script:server = $s.server
   $open.Enabled = [bool]$s.server
   $state.Text = $(if ($ok) { 'Connected' } else { 'Not connected' })
-  $who.Text = (@($s.name, $s.ip) | Where-Object { $_ }) -join '   '
+  $who.Text = (@($s.name, $(if ($s.vpn) { $s.ip })) | Where-Object { $_ }) -join '   '
   $who.Visible = [bool]$who.Text
   $tip = 'SBS Command Center - ' + $(if ($ok) { 'connected' } else { 'not connected' })
   $tray.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))
@@ -1723,9 +1802,11 @@ async function up() {
   if (BACKUP) backupLoop(state, server).catch((e) => log(`file backup stopped: ${e.message}`));
   if (PROTECT) await startProtection();
   if (NETSCAN) netLoop(state, server).catch((e) => log(`network discovery stopped: ${e.message}`));
+  if (SUPPORT_DIR && !args.once) supportLoop(state, server).catch((e) => log(`support requests stopped: ${e.message}`));
   let hash = null;
   let backoff = 2000;
   let self = null;
+  let tunnel = null; // true: VPN tunnel applied; false: VPN off
   for (;;) {
     try {
       const r = await api(server, '/api/agent/v1/poll', {
@@ -1734,8 +1815,15 @@ async function up() {
       });
       backoff = 2000;
       if (r.disabled) { if (hash !== 'disabled') { log('this machine was disabled by an admin; tunnel removed'); teardown(); } hash = 'disabled'; }
-      else if (!r.unchanged) { apply(state, r.netmap); hash = r.hash; self = r.netmap.self; }
-      writeStatus({ connected: hash !== 'disabled', name: self?.name || '', ip: self?.ip || '', server, version: VERSION });
+      else if (!r.unchanged) {
+        if (r.netmap.vpn === false) {
+          // VPN is off for this machine (or its organization): no tunnel; everything else keeps running.
+          if (tunnel !== false) { log('VPN is off for this machine: no tunnel'); if (tunnel || hash === null) teardown(); }
+          tunnel = false;
+        } else { apply(state, r.netmap); tunnel = true; }
+        hash = r.hash; self = r.netmap.self;
+      }
+      writeStatus({ connected: hash !== 'disabled', vpn: tunnel === true, name: self?.name || '', ip: self?.ip || '', server, version: VERSION });
       if (args.once) return;
       if (hash === 'disabled') await new Promise((res) => setTimeout(res, 30_000));
     } catch (e) {

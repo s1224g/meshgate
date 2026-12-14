@@ -17,7 +17,7 @@ let app, base, guacd, guacdPort, agentProc;
 const seen = { connect: null, select: null, input: [] };
 
 test.before(async () => {
-  app = createApp({ dbPath: ':memory:', trustProxy: true, allowSignup: true });
+  app = createApp({ newDeviceFeatures: ['vpn', 'remote', 'backup'], dbPath: ':memory:', trustProxy: true, allowSignup: true });
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
 

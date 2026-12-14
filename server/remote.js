@@ -29,7 +29,7 @@ const GATEWAY_ONLINE_MS = 70_000;
 const POLL_WAIT_MS = 25_000;
 
 function install(deps) {
-  const { route, db, cfg, requireRole, ROLE_RANK, HttpError, bad, audit, bump, nodeAuth, bus, clientIp, U } = deps;
+  const { features, route, db, cfg, requireRole, ROLE_RANK, HttpError, bad, audit, bump, nodeAuth, bus, clientIp, U } = deps;
   const secrets = box(loadKey(cfg.dbPath));
 
   const browserTokens = new Map(); // sha256(token) -> { sessionId, expires }
@@ -264,10 +264,13 @@ function install(deps) {
     const t = getTarget(p.tid, p.id);
     if (!canUse(req.user, role, t, groupsOf(p.tid))) throw new HttpError(404, 'computer not found');
     if (t.node_id && t.node_disabled) throw new HttpError(409, 'that machine is disabled');
+    if (t.node_id && !features(t.node_id, p.tid).remote) throw new HttpError(409, `Remote is turned off for ${t.name}`);
+    if (t.node_id && !features(t.node_id, p.tid).vpn) throw new HttpError(409, `${t.name} needs VPN on: the gateway reaches it through the VPN (screen sharing works without it)`);
     const gw = gatewayInfo(p.tid);
     if (!gw) throw new HttpError(409, 'remote desktop is not set up: an admin must choose a gateway machine');
     if (gw.disabled) throw new HttpError(409, 'the remote desktop gateway machine is disabled');
     if (!gw.online) throw new HttpError(503, `the remote desktop gateway (${gw.name}) is offline`);
+    if (!features(gw.nodeId, p.tid).vpn) throw new HttpError(409, `the remote desktop gateway (${gw.name}) needs VPN on`);
     const sessionId = U.id('rds');
     db.run(`INSERT INTO rd_sessions (id, tenant_id, target_id, target_name, user_id, user_email, gateway_node_id, client_ip, requested_at)
       VALUES (?,?,?,?,?,?,?,?,?)`, sessionId, p.tid, t.id, t.name, req.user.id, req.user.email, gw.nodeId, clientIp(req), U.now());

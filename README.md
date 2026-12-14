@@ -156,6 +156,25 @@ File backup covers Windows machines (Linux to follow). It is built on [restic](h
 - The hosting installer installs restic on the server and downloads restic for Windows, verified against the release's `SHA256SUMS`. Elsewhere, run `node scripts/fetch-restic.js`.
 - Agents download restic from the server and check its SHA-256 before using it.
 
+## Services: VPN, Remote and Backup switches
+
+Each service can be turned on or off per customer (**Customers** page, or the customer's **Settings → Services**) and per device (**Devices → All devices**). A device gets a service only when it is on for both.
+
+- Customers start with every service on. With a provider set, only the provider's admins change a customer's services.
+- New devices start with every service off. Choose what they get when you create the install command (Add device) or in the customer's installer (.msi) card. Devices that existed before the switches were added keep everything on.
+- **VPN off:** no WireGuard tunnel, and the device is nobody's peer. The agent keeps running for health, antivirus, screen sharing, backup and tickets.
+- **Remote off:** no screen sharing or remote desktop sessions to that device.
+- **Backup off:** no scheduled or manual backups run. Existing backups can still be browsed and restored.
+
+## Tickets
+
+A helpdesk built into the console. Technicians (the provider's admins and owners) see every customer's tickets under **Tickets**. They assign tickets, set status and priority, and write **internal notes** that customers never see. Customers with a login open tickets and follow their own (a customer's admins see all of their organization's), and they can reply, mark tickets solved or reopen them. A customer reply reopens a ticket that is waiting on them.
+
+Tickets also come from:
+
+- **Monitoring alerts:** the **Ticket** button on an alert opens a ticket once, assigned to you, with high priority for critical alerts.
+- **The tray icon on a managed PC:** **Request support…** asks for a name, an email and the problem, and the PC's agent files it as a ticket linked to that machine. (Signed-in users can drop requests into `C:\ProgramData\SBS Command Center\support`, but they cannot read other people's.)
+
 ## Windows installer (.msi) per customer
 
 Every organization has its own Windows installer. Get it from **Customers → Download installer** or **Add device → Download .msi**. Double-click it on a PC, or deploy it silently with `msiexec /i SBS-Command-Center-<customer>.msi /qn` through Group Policy, Intune or another RMM.

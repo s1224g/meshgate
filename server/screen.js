@@ -21,7 +21,7 @@ const POLL_WAIT_MS = 25_000;
 const MAX_BROWSER_MSG = 64 * 1024;
 
 function install(deps) {
-  const { route, db, requireRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, bus, clientIp, U } = deps;
+  const { features, route, db, requireRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, bus, clientIp, U } = deps;
   const browserTokens = new Map(); // sha256 -> { sessionId, expires }
   const agentTokens = new Map();   // sha256 -> { sessionId, nodeId, expires }
   const jobs = new Map();          // nodeId -> [job]
@@ -51,7 +51,8 @@ function install(deps) {
       admin: isAdmin(role),
       machines: nodes.filter((n) => canView(req.user, role, n)).map((n) => ({
         id: n.id, name: n.name, os: n.os, mine: n.user_id === req.user.id, disabled: !!n.disabled,
-        online: !!n.last_seen && U.now() - n.last_seen < AGENT_SEEN_MS, available: capable(n.id) && !n.disabled,
+        online: !!n.last_seen && U.now() - n.last_seen < AGENT_SEEN_MS, remote: features(n.id, p.tid).remote,
+        available: capable(n.id) && !n.disabled && features(n.id, p.tid).remote,
       })),
     };
   });
@@ -77,6 +78,7 @@ function install(deps) {
     const n = getNode(p.tid, p.nid);
     if (!canView(req.user, role, n)) throw new HttpError(404, 'machine not found');
     if (n.disabled) throw new HttpError(409, 'that machine is disabled');
+    if (!features(n.id, p.tid).remote) throw new HttpError(409, `Remote is turned off for ${n.name}`);
     if (!capable(n.id)) throw new HttpError(409, `${n.name} is offline, or its agent does not support screen sharing (Windows agent, Node.js 22+)`);
     const sessionId = U.id('scr');
     db.run(`INSERT INTO screen_sessions (id, tenant_id, node_id, node_name, user_id, user_email, client_ip, requested_at)

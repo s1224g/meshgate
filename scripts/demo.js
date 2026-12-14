@@ -14,7 +14,7 @@ const port = rt.portArg(8080);
 const ouiFile = require('node:path').join(require('node:os').tmpdir(), 'meshgate-demo-oui.txt');
 require('node:fs').writeFileSync(ouiFile, ['FCECDA\tUbiquiti Inc', '00562B\tCisco Systems, Inc', '3C5282\tHewlett Packard', '3C2AF4\tBrother Industries, LTD.',
   'F8BC12\tDell Inc.', '4C1D96\tDell Inc.', 'BC5FF4\tHangzhou Hikvision Digital Technology Co.,Ltd.', '805EC0\tYEALINK(XIAMEN) NETWORK TECHNOLOGY CO.,LTD.', '001132\tSynology Incorporated'].join('\n'));
-const { server, db } = createApp({ dbPath: ':memory:', trustProxy: true, ouiFile });
+const { server, db } = createApp({ newDeviceFeatures: ['vpn', 'remote', 'backup'], dbPath: ':memory:', trustProxy: true, ouiFile });
 
 rt.listenOrExplain(server, port, undefined, async () => {
   const base = `http://127.0.0.1:${port}`;
@@ -145,5 +145,19 @@ rt.listenOrExplain(server, port, undefined, async () => {
   for (const host of ['globex-hq-gw', 'globex-pos-01']) {
     await fetch(`${base}/api/agent/v1/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ authKey: gk, publicKey: wgKeypair().publicKey, hostname: host }) });
   }
+  // Globex does not have Backup; one of its PCs has Remote off.
+  await call('PUT', `/api/t/${globex}/features`, { backup: false });
+  const gnodes = await call('GET', `/api/t/${globex}/nodes`);
+  await call('PUT', `/api/t/${globex}/nodes/${gnodes.find((n) => n.name === 'globex-pos-01').id}/features`, { remote: false });
+  // Tickets.
+  const me = await call('GET', '/api/me');
+  const t1 = await call('POST', `/api/t/${acme}/tickets`, { tenantId: globex, subject: 'Receipt printer offline at register 1', body: 'Since this morning the POS says "printer not found".', priority: 'high', requesterName: 'Maria (store manager)', requesterEmail: 'maria@globex.example' });
+  await call('PATCH', `/api/tickets/${t1.id}`, { assigneeId: me.user.id, status: 'in_progress' });
+  await call('POST', `/api/tickets/${t1.id}/comments`, { body: 'Checked remotely: USB device missing. Likely cable; will ask Maria to reseat.', internal: true });
+  await call('POST', `/api/tickets/${t1.id}/comments`, { body: 'Hi Maria, could you unplug the printer\'s USB cable and plug it back in, then try a test print?' });
+  await call('POST', `/api/t/${acme}/tickets`, { subject: 'New hire laptop for Dana (start Monday)', body: 'Set up a ThinkPad with Office, VPN and backup.', priority: 'normal' });
+  await call('POST', `/api/t/${acme}/tickets`, { tenantId: globex, subject: 'Wi-Fi slow in the back office', priority: 'low', requesterName: 'Tom', requesterEmail: 'tom@globex.example' });
+  const alerts = (await call('GET', `/api/t/${acme}/monitoring`)).alerts.filter((a) => a.severity === 'critical');
+  if (alerts[0]) await call('POST', `/api/t/${acme}/alerts/${alerts[0].id}/ticket`, {});
   console.log(`\nDemo is running — open http://localhost:${port} in your browser\nSign in as admin@acme.com / demo-password   (Ctrl+C to stop)\n`);
 });

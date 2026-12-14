@@ -122,7 +122,7 @@ async function render() {
   if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)/.exec(hash))) {
     const page = m[2] || 'machines';
-    const pages = { customers: customersPage, machines: machinesPage, monitoring: monitoringPage, protect: protectPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, monitoring: monitoringPage, protect: protectPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/machines`);
     return shell(m[1], page, pages[page]);
   }
@@ -186,21 +186,7 @@ async function shell(tid, page, fn) {
     h('aside', { class: 'side' },
       h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Command Center'),
       h('div', { class: 'orgpick' }, picker, t?.managedBy && h('div', { class: 'managed' }, `Customer of ${t.managedBy}`)),
-      tid && h('nav', { class: 'nav' },
-        t.isProvider && state.me.provider?.staff && link('customers', 'Customers'),
-        link('machines', 'Machines'),
-        link('monitoring', 'Monitoring', t.stats.openAlerts),
-        link('protect', 'Protect'),
-        admin && link('network', 'Network'),
-        link('remote', 'Remote desktop'),
-        admin && link('backup', 'Backup'),
-        link('add', 'Add device'),
-        link('sites', 'Sites & routes', t.stats.pendingRoutes),
-        link('access', 'Access rules'),
-        link('keys', 'Auth keys'),
-        link('users', 'Users'),
-        admin && link('audit', 'Audit log'),
-        link('settings', 'Settings')),
+      tid && navMenu(t, tid, page, admin),
       h('div', { class: 'foot' }, h('b', {}, state.me.user.email), state.me.user.superadmin ? 'Platform admin' : t ? t.role : '',
         h('br'), h('button', { class: 'sm', onclick: action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }) }, 'Sign out'))),
     main));
@@ -208,6 +194,62 @@ async function shell(tid, page, fn) {
     main.append(h('div', { class: 'secret' }, 'You are using a temporary password. ', h('a', { href: `#/t/${tid}/settings` }, 'Set your own password'), '.'));
   }
   try { await fn(main, t, admin); } catch (e) { if (e.message !== 'signed out') main.append(h('div', { class: 'err' }, e.message)); }
+}
+
+// Side menu: groups, with the active group's pages listed under it.
+const FEATURE_NAMES = { vpn: 'VPN', remote: 'Remote', backup: 'Backup' };
+function navMenu(t, tid, page, admin) {
+  const staff = t.isProvider && state.me.provider?.staff;
+  const groups = [
+    staff && { label: 'Customers', pages: [['customers', 'Customers']] },
+    { label: 'Devices', pages: [['machines', 'All devices'], ['monitoring', 'Health', t.stats.openAlerts], ['protect', 'Antivirus'], admin && ['network', 'Network scan'], ['add', 'Add device']] },
+    { label: 'VPN', feature: 'vpn', pages: [['vpn', 'Overview'], ['sites', 'Sites & routes', t.stats.pendingRoutes], ['access', 'Access rules'], ['keys', 'Auth keys']] },
+    { label: 'Remote', feature: 'remote', pages: [['remote', 'Remote']] },
+    admin && { label: 'Backup', feature: 'backup', pages: [['backup', 'Backup']] },
+    { label: 'Tickets', pages: [['tickets', 'Tickets', t.stats.tickets]] },
+  ].filter(Boolean).map((g) => ({ ...g, pages: g.pages.filter(Boolean) }));
+  const a = (p, label, count, cls = '', title = '') => h('a', { href: `#/t/${tid}/${p}`, class: `${cls} ${page === p ? 'on' : ''}`, title }, label, count ? h('span', { class: 'count' }, count) : null);
+  return h('nav', { class: 'nav' },
+    groups.map((g) => {
+      const open = g.pages.some(([p]) => p === page);
+      const total = g.pages.reduce((n, x) => n + (x[2] || 0), 0);
+      const off = g.feature && !t.features[g.feature];
+      const head = a(g.pages[0][0], g.label, open && g.pages.length > 1 ? 0 : total, `grp ${open ? 'open' : ''}`, off ? `${FEATURE_NAMES[g.feature]} is turned off for ${t.name}` : '');
+      if (off) head.append(h('span', { class: 'offtag' }, 'off'));
+      if (open && g.pages.length > 1) head.classList.remove('on');
+      return [head, open && g.pages.length > 1 && h('div', { class: 'subnav' }, g.pages.map(([p, label, c]) => a(p, label, c)))];
+    }),
+    h('div', { class: 'navsep' }),
+    a('users', 'Users'), admin && a('audit', 'Audit log'), a('settings', 'Settings'));
+}
+
+// The three switches for one device. Customer-level "off" wins and is shown as such.
+function featurePills(t, n, admin, onChange) {
+  return h('span', { class: 'svcs', onclick: (e) => e.stopPropagation() }, Object.entries(FEATURE_NAMES).map(([f, label]) => {
+    const customerOff = !t.features[f];
+    const on = n.features[f];
+    const needsAgent = !n.managed && f !== 'vpn';
+    const title = customerOff ? `${label} is turned off for ${t.name}` : needsAgent ? `${label} needs the agent` : `${label} is ${on ? 'on' : 'off'} for ${n.name}${admin ? ' (click to change)' : ''}`;
+    return h('button', {
+      class: `svc ${on && !customerOff ? 'on' : ''} ${customerOff ? 'blocked' : ''}`, title, disabled: !admin || needsAgent || customerOff,
+      onclick: action(async () => { const r = await api('PUT', `/api/t/${t.id}/nodes/${n.id}/features`, { [f]: !on }); toast(`${label} ${!on ? 'on' : 'off'} for ${n.name}`); onChange?.(r); }),
+    }, label);
+  }));
+}
+function customerPills(c, canChange, onChange) {
+  return h('span', { class: 'svcs', onclick: (e) => e.stopPropagation() }, Object.entries(FEATURE_NAMES).map(([f, label]) => h('button', {
+    class: `svc ${c.features[f] ? 'on' : ''}`, disabled: !canChange, title: `${label} is ${c.features[f] ? 'on' : 'off'} for ${c.name}${canChange ? ' (click to change)' : ''}`,
+    onclick: action(async () => {
+      if (c.features[f] && !confirm(`Turn ${label} off for ${c.name}? It stops on all of their devices.`)) return;
+      c.features = await api('PUT', `/api/t/${c.id}/features`, { [f]: !c.features[f] }); toast(`${label} ${c.features[f] ? 'on' : 'off'} for ${c.name}`); onChange?.();
+    }),
+  }, label)));
+}
+// A banner when the customer does not have this service.
+function featureOff(main, t, f) {
+  if (t.features[f]) return false;
+  main.append(h('div', { class: 'secret' }, `${FEATURE_NAMES[f]} is turned off for ${t.name}. `, t.isProvider || !t.managedBy ? 'Turn it on under Settings.' : `${t.managedBy} can turn it on.`));
+  return true;
 }
 
 const header = (title, sub, ...right) => h('div', { class: 'head' }, h('div', {}, h('h1', {}, title), sub && h('p', {}, sub)), h('div', { class: 'row' }, right));
@@ -225,7 +267,7 @@ async function machinesPage(main, t, admin) {
       .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l))));
   const filter = h('input', { type: 'text', placeholder: 'Filter by name, IP, tag or owner…', style: 'max-width:320px' });
   const wrap = h('div', { class: 'tablewrap' });
-  main.append(header('Machines', `${t.name} · address range ${t.cidr}`, filter, h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/add`) }, '+ Add device')), stats, wrap);
+  main.append(header('All devices', `${t.name}: every computer and device, and which services each one has.`, filter, h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/add`) }, '+ Add device')), stats, wrap);
   let nodes = [];
   const draw = () => {
     const q = filter.value.trim().toLowerCase();
@@ -234,14 +276,41 @@ async function machinesPage(main, t, admin) {
       wrap.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'No machines yet.'), h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/add`) }, 'Add your first device')));
       return;
     }
-    wrap.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Machine', 'Address', 'Owner / tags', 'Connectivity', 'Subnet routes', 'Last seen'].map((x) => h('th', {}, x)))),
+    wrap.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Device', 'Services', 'Owner / tags', 'Last seen'].map((x) => h('th', {}, x)))),
       h('tbody', {}, list.map((n) => h('tr', { class: 'click', onclick: () => machineModal(t, n, admin, refresh) },
         h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.name), h('div', { class: 'sub' }, [n.os, n.disabled && 'disabled', n.ephemeral && 'ephemeral'].filter(Boolean).join(' · '))),
-        h('td', { class: 'mono' }, n.ip),
+        h('td', {}, featurePills(t, n, admin, () => refresh())),
         h('td', {}, n.tags.length ? n.tags.map((x) => h('span', { class: 'chip tag' }, x)) : h('span', { class: 'sub' }, n.owner || '—')),
-        h('td', {}, connBadge(n), n.disabled && h('span', { class: 'chip bad' }, 'disabled')),
-        h('td', {}, n.advertisedRoutes.length ? n.advertisedRoutes.map((r) => h('span', { class: `chip ${n.approvedRoutes.includes(r) ? 'ok' : 'warn'}`, title: n.approvedRoutes.includes(r) ? 'approved' : 'awaiting approval' }, r)) : h('span', { class: 'sub' }, '—')),
         h('td', { class: 'sub' }, n.managed ? (n.online ? 'Connected' : ago(n.lastSeen)) : 'n/a'))))));
+  };
+  const refresh = async () => { nodes = await api('GET', `/api/t/${t.id}/nodes`); draw(); };
+  filter.addEventListener('input', draw);
+  await refresh();
+  state.timer = setInterval(() => refresh().catch(() => {}), 10_000);
+}
+
+async function vpnPage(main, t, admin) {
+  const filter = h('input', { type: 'text', placeholder: 'Filter…', style: 'max-width:260px' });
+  const wrap = h('div', { class: 'tablewrap' });
+  main.append(header('VPN', `${t.name} · address range ${t.cidr}. Devices with VPN on join this private network.`, filter, h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/add`) }, '+ Add device')));
+  featureOff(main, t, 'vpn');
+  main.append(wrap);
+  let nodes = [];
+  const draw = () => {
+    const q = filter.value.trim().toLowerCase();
+    const list = nodes.filter((n) => !q || [n.name, n.ip, n.owner, ...n.tags].join(' ').toLowerCase().includes(q));
+    const on = list.filter((n) => n.active.vpn), off = list.filter((n) => !n.active.vpn);
+    wrap.replaceChildren(nodes.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Device', 'VPN', 'Address', 'Connectivity', 'Subnet routes'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, [...on, ...off].map((n) => h('tr', { class: 'click', onclick: () => machineModal(t, n, admin, refresh), style: n.active.vpn ? '' : 'opacity:.55' },
+        h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.name), h('div', { class: 'sub' }, n.os)),
+        h('td', {}, h('span', { class: 'svcs', onclick: (e) => e.stopPropagation() }, h('button', {
+          class: `svc ${n.features.vpn && t.features.vpn ? 'on' : ''} ${t.features.vpn ? '' : 'blocked'}`, disabled: !admin || !t.features.vpn,
+          onclick: action(async () => { await api('PUT', `/api/t/${t.id}/nodes/${n.id}/features`, { vpn: !n.features.vpn }); await refresh(); }),
+        }, n.features.vpn ? 'On' : 'Off'))),
+        h('td', { class: 'mono' }, n.active.vpn ? n.ip : '—'),
+        h('td', {}, n.active.vpn ? connBadge(n) : h('span', { class: 'sub' }, 'no tunnel'), n.disabled && h('span', { class: 'chip bad' }, 'disabled')),
+        h('td', {}, n.advertisedRoutes.length ? n.advertisedRoutes.map((r) => h('span', { class: `chip ${n.approvedRoutes.includes(r) ? 'ok' : 'warn'}`, title: n.approvedRoutes.includes(r) ? 'approved' : 'awaiting approval' }, r)) : h('span', { class: 'sub' }, '—'))))))
+      : h('div', { class: 'empty' }, 'No devices yet.'));
   };
   const refresh = async () => { nodes = await api('GET', `/api/t/${t.id}/nodes`); draw(); };
   filter.addEventListener('input', draw);
@@ -274,8 +343,10 @@ function machineModal(t, n, admin, refresh) {
   }, err);
   openModal(n.name,
     err,
+    h('div', { style: 'margin-bottom:14px' }, h('h3', {}, 'Services'), featurePills(t, n, admin, (r) => { closeModal(); refresh?.(); machineModal(t, r, admin, refresh); }),
+      h('div', { class: 'hint', style: 'margin-top:6px' }, 'VPN: joins the private network. Remote: screen sharing and remote desktop. Backup: file backups run.')),
     h('div', { class: 'grid2' },
-      h('div', {}, h('h3', {}, 'Address'), h('p', { class: 'mono' }, n.ip)),
+      h('div', {}, h('h3', {}, 'VPN address'), h('p', { class: 'mono' }, n.active?.vpn ? n.ip : 'VPN off')),
       h('div', {}, h('h3', {}, 'Status'), h('p', {}, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.managed ? (n.online ? 'Connected' : `Last seen ${ago(n.lastSeen)}`) : 'Static WireGuard config'))),
     h('div', { class: 'grid2' },
       h('div', {}, h('h3', {}, 'Seen from'), h('p', { class: 'mono small' }, n.observedIp || '—')),
@@ -317,6 +388,16 @@ async function installerCard(t) {
       h('button', { class: 'primary', disabled: info && !info.available, title: info && !info.available ? 'The server needs msitools (re-run the hosting installer)' : '', onclick: action(() => downloadInstaller(t.id), err) }, 'Download .msi')),
     err,
     info && !info.available && h('div', { class: 'secret', style: 'margin-top:12px' }, 'This server cannot build installers yet. On the server, run ', h('code', {}, 'bash /opt/meshgate/deploy/install.sh'), ' (it adds msitools).'),
+    info && h('div', { class: 'row', style: 'margin-top:12px' }, h('span', { class: 'small' }, 'PCs from this installer start with:'),
+      Object.entries(FEATURE_NAMES).map(([f, label]) => {
+        const box = h('input', { type: 'checkbox', checked: info.features.includes(f), disabled: !t.features[f] });
+        box.addEventListener('change', action(async () => {
+          const on = Object.keys(FEATURE_NAMES).filter((x) => (x === f ? box.checked : info.features.includes(x)));
+          info.features = (await api('PUT', `/api/t/${t.id}/installer/features`, { features: on })).features;
+          toast('Saved: applies to installers already downloaded, too');
+        }, err));
+        return h('label', { class: 'check', style: 'margin:0' }, box, h('span', {}, label));
+      })),
     h('div', { class: 'row', style: 'margin-top:12px' }, h('span', { class: 'sub' }, k ? `Installer key ${k.prefix}… made ${fmtDate(k.createdAt)} by ${k.createdBy}; it has enrolled ${k.enrolled} PC${k.enrolled === 1 ? '' : 's'}.` : 'The installer key is created with the first download.'),
       k && h('button', { class: 'sm', onclick: action(async () => {
         if (!confirm(`Make a new installer key for ${t.name}? Installers downloaded before stop enrolling new PCs. PCs already enrolled keep working.`)) return;
@@ -339,11 +420,13 @@ async function addPage(main, t, admin) {
   const routes = h('input', { type: 'text', placeholder: '192.168.1.0/24, 10.20.0.0/16' });
   const tags = h('input', { type: 'text', placeholder: admin ? 'tag:server' : 'only admins can tag', disabled: !admin });
   const reusable = h('input', { type: 'checkbox' }), ephemeral = h('input', { type: 'checkbox' });
+  const featBoxes = Object.fromEntries(Object.keys(FEATURE_NAMES).map((f) => [f, h('input', { type: 'checkbox', disabled: (!admin && f !== 'vpn') || !t.features[f], title: t.features[f] ? '' : `${FEATURE_NAMES[f]} is turned off for ${t.name}` })]));
   const routesField = h('div', { class: 'field', style: 'display:none' }, h('label', {}, 'LAN subnets behind this gateway'), routes, h('div', { class: 'hint' }, 'An admin approves these on the Sites page before they are used.'));
-  kind.addEventListener('change', () => { routesField.style.display = kind.value === 'site' ? '' : 'none'; if (kind.value === 'site' && admin && !tags.value) tags.value = 'tag:site'; });
+  kind.addEventListener('change', () => { routesField.style.display = kind.value === 'site' ? '' : 'none'; if (kind.value === 'site' && admin && !tags.value) tags.value = 'tag:site'; if (kind.value === 'site') featBoxes.vpn.checked = true; });
   const gen = action(async () => {
     const tagList = tags.value.split(',').map((s) => s.trim()).filter(Boolean);
-    const k = await api('POST', `/api/t/${t.id}/keys`, { description: kind.value === 'site' ? 'site gateway' : 'device', reusable: reusable.checked, ephemeral: ephemeral.checked, tags: tagList });
+    const k = await api('POST', `/api/t/${t.id}/keys`, { description: kind.value === 'site' ? 'site gateway' : 'device', reusable: reusable.checked, ephemeral: ephemeral.checked, tags: tagList,
+      features: Object.keys(featBoxes).filter((f) => featBoxes[f].checked) });
     const r = routes.value.split(',').map((s) => s.trim()).filter(Boolean);
     if (osSel.value === 'windows') {
       const exe = '"C:\\Program Files\\Meshgate\\meshgate-agent.js"';
@@ -391,6 +474,8 @@ async function addPage(main, t, admin) {
       h('div', { class: 'field' }, h('label', {}, 'Tags'), tags),
       h('label', { class: 'check' }, reusable, h('span', {}, 'Reusable key', h('div', { class: 'hint' }, 'For enrolling a fleet of servers.'))),
       h('label', { class: 'check' }, ephemeral, h('span', {}, 'Ephemeral', h('div', { class: 'hint' }, 'Machine is removed 10 minutes after it goes offline (containers, CI).'))),
+      h('div', { class: 'field' }, h('label', {}, 'Turn on for this device'), h('div', { class: 'row' }, Object.entries(FEATURE_NAMES).map(([f, label]) => h('label', { class: 'check', style: 'margin:0' }, featBoxes[f], h('span', {}, label)))),
+        h('div', { class: 'hint' }, 'New devices start with everything off. You can change this later on All devices.')),
       h('button', { class: 'primary', onclick: gen }, 'Generate install command'),
       h('div', { style: 'margin-top:16px' }, res1)),
     h('div', {},
@@ -614,6 +699,7 @@ async function monitoringPage(main, t, admin) {
         h('td', { class: 'sub' }, a.resolvedAt ? `Resolved ${ago(a.resolvedAt)}${a.resolvedBy && a.resolvedBy !== 'auto' ? ` by ${a.resolvedBy}` : ' (cleared)'}` : a.ackedAt ? `Acknowledged by ${a.ackedBy}` : 'New'),
         h('td', {}, admin && !a.resolvedAt && h('div', { class: 'row', style: 'flex-wrap:nowrap' },
           !a.ackedAt && h('button', { class: 'sm', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/ack`); toast('Acknowledged'); render(); }) }, 'Acknowledge'),
+          t.tech && !a.resolvedAt && h('button', { class: 'sm', title: 'Open a ticket for this alert', onclick: action(async () => { const k = await api('POST', `/api/t/${t.id}/alerts/${a.id}/ticket`); toast(k.existing ? `Ticket #${k.number} already open` : `Ticket #${k.number} opened`); ticketModal(k.id); }) }, 'Ticket'),
           h('button', { class: 'sm', title: 'Close it now. If the problem is still there, a new alert opens.', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/resolve`); toast('Resolved'); render(); }) }, 'Resolve')))))))
       : h('div', { class: 'empty' }, showAll ? 'No alerts in the last 90 days.' : 'No open alerts. Everything that reports is healthy.'));
   };
@@ -842,6 +928,7 @@ const showPath = (p) => (/^\/[A-Za-z](\/|$)/.test(p) ? `${p[1]}:\\${p.slice(3).r
 const runChip = (st) => h('span', { class: `chip ${st === 'success' ? 'ok' : st === 'warning' ? 'warn' : st === 'failed' ? 'bad' : ''}` }, st);
 
 async function backupPage(main, t, admin) {
+  featureOff(main, t, 'backup');
   if (!admin) { main.append(header('Backup'), h('div', { class: 'empty' }, 'Only admins can manage backups.')); return; }
   const d = await api('GET', `/api/t/${t.id}/backup`);
   const nodes = (await api('GET', `/api/t/${t.id}/nodes`)).filter((n) => n.managed);
@@ -874,7 +961,7 @@ async function backupPage(main, t, admin) {
         m.last.status === 'failed' && h('div', { class: 'sub', style: 'color:var(--bad)' }, m.last.message)] : h('span', { class: 'sub' }, m.plans.length ? 'waiting for first backup' : '—')),
       h('td', { class: 'sub' }, m.lastSuccessAt ? fmtDate(m.lastSuccessAt) : '—'),
       h('td', {}, h('div', { class: 'row', style: 'flex-wrap:nowrap' },
-        m.plans.length > 0 && h('button', { class: 'sm', disabled: !m.available, title: m.available ? '' : 'Machine offline or agent too old', onclick: action(async () => { await api('POST', `/api/t/${t.id}/backup/machines/${m.id}/run`, { planId: m.plans[0] }); toast('Backup started'); setTimeout(render, 1500); }) }, 'Back up now'),
+        m.plans.length > 0 && h('button', { class: 'sm', disabled: !m.available, title: m.available ? '' : m.backupOn === false ? 'Backup is off for this device (All devices)' : 'Machine offline or agent too old', onclick: action(async () => { await api('POST', `/api/t/${t.id}/backup/machines/${m.id}/run`, { planId: m.plans[0] }); toast('Backup started'); setTimeout(render, 1500); }) }, 'Back up now'),
         m.hasBackups && h('button', { class: 'sm', disabled: !d.resticOnServer, onclick: () => browseModal(t, m, d.machines) }, 'Browse & restore'))))))),
     !d.machines.some((m) => m.plans.length || m.hasBackups) && h('div', { class: 'empty' }, 'No machines in a plan yet.')));
 
@@ -1019,6 +1106,115 @@ async function backupStorageCard(main) {
 
 // ---------- remote desktop ----------
 const RD_PORTS = { rdp: 3389, vnc: 5900, ssh: 22 };
+
+// ---------- tickets ----------
+const T_STATUS = { open: 'Open', in_progress: 'In progress', waiting: 'Waiting on customer', resolved: 'Resolved', closed: 'Closed' };
+const T_PRIO = { urgent: 'Urgent', high: 'High', normal: 'Normal', low: 'Low' };
+const T_SOURCE = { web: 'Technician', portal: 'Customer', alert: 'Monitoring alert', tray: 'Request support (tray)', email: 'Email' };
+const statusChip = (s) => h('span', { class: `chip ${s === 'open' ? 'accent' : s === 'waiting' ? 'warn' : ['resolved', 'closed'].includes(s) ? 'ok' : ''}` }, T_STATUS[s] || s);
+const prioChip = (p) => h('span', { class: `chip ${p === 'urgent' ? 'bad' : p === 'high' ? 'warn' : ''}` }, T_PRIO[p] || p);
+const ticketState = { status: 'active', who: '', customer: '', q: '' };
+
+async function ticketsPage(main, t) {
+  const d = await api('GET', `/api/t/${t.id}/tickets?status=${ticketState.status === 'active' ? 'active' : 'all'}`);
+  const me = state.me.user.id;
+  main.append(header('Tickets', d.tech ? (d.all ? 'Support requests from every customer.' : `Support requests for ${t.name}.`) : `Ask ${t.managedBy || 'your IT team'} for help, and follow your requests.`,
+    h('button', { class: 'primary', onclick: () => newTicketModal(t, d) }, '+ New ticket')));
+  if (d.tech) {
+    main.append(h('div', { class: 'stats' }, [['Assigned to me', d.counts.mine], ['Unassigned', d.counts.unassigned, d.counts.unassigned ? 'warn' : ''], ['Active', d.tickets.filter((x) => !['resolved', 'closed'].includes(x.status)).length]]
+      .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
+  }
+  const table = h('div', { class: 'tablewrap' });
+  const draw = () => {
+    const q = ticketState.q.toLowerCase();
+    const list = d.tickets.filter((x) => (ticketState.status === 'active' || ticketState.status === 'all' || x.status === ticketState.status)
+      && (!ticketState.who || (ticketState.who === 'me' ? x.assigneeId === me : ticketState.who === 'none' ? !x.assigneeId : true))
+      && (!ticketState.customer || x.tenantId === ticketState.customer)
+      && (!q || [x.subject, `#${x.number}`, x.customer, x.machine, x.requester.name, x.requester.email].some((v) => v && String(v).toLowerCase().includes(q))));
+    table.replaceChildren(list.length ? h('table', {},
+      h('thead', {}, h('tr', {}, ['Ticket', d.all && 'Customer', 'Status', 'Priority', d.tech && 'Assigned to', 'Updated'].filter(Boolean).map((x) => h('th', {}, x)))),
+      h('tbody', {}, list.map((x) => h('tr', { class: 'click', onclick: () => ticketModal(x.id) },
+        h('td', {}, h('div', { class: 'name' }, h('span', { class: 'sub mono', style: 'margin-right:8px' }, `#${x.number}`), x.subject),
+          h('div', { class: 'sub' }, [x.requester.name || x.requester.email, x.machine, T_SOURCE[x.source]].filter(Boolean).join(' · '))),
+        d.all && h('td', {}, x.customer),
+        h('td', {}, statusChip(x.status)),
+        h('td', {}, prioChip(x.priority)),
+        d.tech && h('td', {}, x.assignee || h('span', { class: 'sub' }, 'Unassigned')),
+        h('td', { class: 'sub', title: fmtDate(x.updatedAt) }, ago(x.updatedAt))))))
+      : h('div', { class: 'empty' }, d.tickets.length ? 'No tickets match.' : ticketState.status === 'active' ? 'No open tickets.' : 'No tickets yet.'));
+  };
+  const sel = (key, opts, reload) => h('select', { style: 'width:auto', onchange: (e) => { ticketState[key] = e.target.value; if (reload) render(); else draw(); } }, opts.map(([v, l]) => h('option', { value: v, selected: ticketState[key] === v }, l)));
+  main.append(h('div', { class: 'row', style: 'margin-bottom:10px' },
+    h('input', { type: 'search', placeholder: 'Search subject, #number, customer, machine…', value: ticketState.q, style: 'flex:1;min-width:200px', oninput: (e) => { ticketState.q = e.target.value; draw(); } }),
+    sel('status', [['active', 'Open, in progress and waiting'], ['all', 'All tickets'], ...Object.entries(T_STATUS)], true),
+    d.tech && sel('who', [['', 'Anyone'], ['me', 'Assigned to me'], ['none', 'Unassigned']]),
+    d.all && sel('customer', [['', 'All customers'], ...d.customers.map((c) => [c.id, c.name])])), table);
+  draw();
+  state.timer = setInterval(() => { if (!modal.open) render(); }, 30_000);
+}
+
+function newTicketModal(t, d) {
+  const err = h('div');
+  const customer = d.all ? h('select', {}, d.customers.map((c) => h('option', { value: c.id, selected: c.id === t.id }, c.name))) : null;
+  const subject = h('input', { type: 'text', placeholder: 'Printer in reception will not print' });
+  const body = h('textarea', { rows: 5, placeholder: 'What happened, when it started, what you tried…' });
+  const prio = h('select', {}, Object.entries(T_PRIO).reverse().map(([v, l]) => h('option', { value: v, selected: v === 'normal' }, l)));
+  const machine = h('select', {}, h('option', { value: '' }, '(none)'), d.machines.map((m) => h('option', { value: m.id }, m.name)));
+  const assignee = d.tech ? h('select', {}, h('option', { value: '' }, 'Unassigned'), d.technicians.map((u) => h('option', { value: u.id, selected: u.id === state.me.user.id }, u.name || u.email))) : null;
+  const rname = d.tech ? h('input', { type: 'text', placeholder: 'Who asked (optional)' }) : null;
+  const remail = d.tech ? h('input', { type: 'email', placeholder: 'their email (optional)' }) : null;
+  if (customer) customer.addEventListener('change', () => { machine.disabled = customer.value !== t.id; machine.value = ''; });
+  openModal('New ticket', err,
+    customer && h('div', { class: 'field' }, h('label', {}, 'Customer'), customer),
+    h('div', { class: 'field' }, h('label', {}, 'Subject'), subject),
+    h('div', { class: 'field' }, h('label', {}, 'Details'), body),
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Priority'), prio), h('div', { class: 'field' }, h('label', {}, 'Computer'), machine)),
+    d.tech && h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Requested by'), rname), h('div', { class: 'field' }, h('label', {}, 'Email'), remail)),
+    assignee && h('div', { class: 'field' }, h('label', {}, 'Assign to'), assignee),
+    h('button', { class: 'primary', onclick: action(async () => {
+      const k = await api('POST', `/api/t/${t.id}/tickets`, {
+        tenantId: customer?.value, subject: subject.value, body: body.value, priority: prio.value, nodeId: machine.value || null,
+        assigneeId: assignee?.value || null, requesterName: rname?.value, requesterEmail: remail?.value || undefined,
+      });
+      toast(`Ticket #${k.number} created`); closeModal(); render();
+    }, err) }, 'Create ticket'));
+  subject.focus();
+}
+
+async function ticketModal(id) {
+  const d = await api('GET', `/api/tickets/${id}`);
+  const k = d.ticket;
+  const err = h('div');
+  const update = (patch) => action(async () => { await api('PATCH', `/api/tickets/${id}`, patch); await ticketModal(id); }, err);
+  const reply = h('textarea', { rows: 4, placeholder: d.tech ? 'Reply to the customer, or write an internal note' : 'Add a reply' });
+  const internal = h('input', { type: 'checkbox' });
+  const sendReply = action(async () => {
+    await api('POST', `/api/tickets/${id}/comments`, { body: reply.value, internal: internal.checked });
+    await ticketModal(id);
+  }, err);
+  const sel = (value, opts, key) => h('select', { style: 'width:auto', onchange: (e) => update({ [key]: e.target.value || null })() }, opts.map(([v, l]) => h('option', { value: v, selected: v === (value || '') }, l)));
+  openModal(`#${k.number} ${k.subject}`, err,
+    h('div', { class: 'row', style: 'margin-bottom:10px' }, statusChip(k.status), prioChip(k.priority), h('span', { class: 'sub' }, `${k.customer} · ${T_SOURCE[k.source] || k.source} · opened ${fmtDate(k.createdAt)}`)),
+    h('dl', { class: 'kv' },
+      [h('dt', {}, 'Requested by'), h('dd', {}, [k.requester.name, k.requester.email && `<${k.requester.email}>`].filter(Boolean).join(' ') || '—')],
+      k.machine && [h('dt', {}, 'Computer'), h('dd', {}, k.nodeId ? h('a', { href: `#/t/${k.tenantId}/machines`, onclick: () => closeModal() }, k.machine) : k.machine)]),
+    d.tech ? h('div', { class: 'row', style: 'margin-bottom:12px' },
+      h('label', { class: 'small' }, 'Status ', sel(k.status, Object.entries(T_STATUS), 'status')),
+      h('label', { class: 'small' }, 'Priority ', sel(k.priority, Object.entries(T_PRIO), 'priority')),
+      h('label', { class: 'small' }, 'Assigned to ', sel(k.assigneeId, [['', 'Unassigned'], ...d.technicians.map((u) => [u.id, u.name || u.email])], 'assigneeId')),
+      k.assigneeId !== state.me.user.id && h('button', { class: 'sm', onclick: update({ assigneeId: state.me.user.id, status: k.status === 'open' ? 'in_progress' : k.status }) }, 'Take it'))
+      : h('div', { class: 'row', style: 'margin-bottom:12px' },
+        ['resolved', 'closed'].includes(k.status) ? h('button', { class: 'sm', onclick: update({ status: 'open' }) }, 'Reopen') : h('button', { class: 'sm', onclick: update({ status: 'resolved' }) }, 'Mark as solved')),
+    h('div', { class: 'thread' }, d.comments.map((c) => (c.via === 'event'
+      ? h('div', { class: 'tevent' }, `${c.author}: ${c.body} · ${ago(c.at)}`)
+      : h('div', { class: `tmsg ${c.internal ? 'internal' : ''} ${c.mine ? 'mine' : ''}` },
+        h('div', { class: 'tmeta' }, h('b', {}, c.author), c.internal && h('span', { class: 'chip warn', style: 'margin-left:6px' }, 'internal note'), h('span', { class: 'sub', style: 'margin-left:8px' }, fmtDate(c.at))),
+        h('div', { class: 'tbody' }, c.body))))),
+    h('div', { class: 'field', style: 'margin-top:12px' }, reply),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: sendReply }, 'Send'),
+      d.tech && h('label', { class: 'check', style: 'margin:0' }, internal, h('span', {}, 'Internal note (technicians only)')),
+      d.tech && !['resolved', 'closed'].includes(k.status) && h('button', { onclick: update({ status: 'resolved' }) }, 'Resolve')));
+}
 
 // ---------- network discovery ----------
 const NET_TYPES = {
@@ -1242,13 +1438,14 @@ async function screenSection(main, t, admin) {
   main.append(list.length ? h('div', { class: 'rdgrid', style: 'margin-bottom:26px' }, list.map((m) => h('div', { class: 'rdcard' },
     h('div', { class: 'name' }, h('span', { class: `dot ${m.online ? 'on' : ''}` }), m.name),
     h('div', { class: 'sub' }, [m.os, m.mine && 'yours'].filter(Boolean).join(' · ') || '—'),
-    h('div', { class: 'sub' }, m.available ? 'Ready' : m.online ? 'Update its agent to enable screen sharing' : 'Offline'),
+    h('div', { class: 'sub' }, m.available ? 'Ready' : m.remote === false ? 'Remote is off for this device (All devices)' : m.online ? 'Update its agent to enable screen sharing' : 'Offline'),
     h('div', { class: 'row', style: 'margin-top:auto;padding-top:10px' },
       h('button', { class: 'primary', style: 'flex:1;justify-content:center', disabled: !m.available, onclick: () => openScreen(t, m) }, 'View screen')))))
     : h('div', { class: 'tablewrap', style: 'margin-bottom:26px' }, h('div', { class: 'empty' }, 'No Windows machines yet. Add one with the Windows agent (Add device → Windows).')));
 }
 
 async function remotePage(main, t, admin) {
+  if (featureOff(main, t, 'remote')) return;
   const [rd, nodes] = await Promise.all([api('GET', `/api/t/${t.id}/rd`), api('GET', `/api/t/${t.id}/nodes`)]);
   const gw = rd.gateway;
   main.append(header('Remote desktop', 'Reach your computers from the browser. The computer you connect from needs nothing installed.'));
@@ -1389,12 +1586,13 @@ async function customersPage(main, t) {
       ['Online', d.customers.reduce((a, c) => a + c.online, 0)], ['Critical alerts', crit, crit ? 'bad' : '']]
       .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
   main.append(h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, d.customers.length ? h('table', {},
-    h('thead', {}, h('tr', {}, ['Customer', 'Machines', 'Alerts', 'Users', 'Added', ''].map((x) => h('th', {}, x)))),
+    h('thead', {}, h('tr', {}, ['Customer', 'Services', 'Machines', 'Alerts', 'Tickets', 'Added', ''].map((x) => h('th', {}, x)))),
     h('tbody', {}, d.customers.map((c) => h('tr', { class: 'click', onclick: () => go(`#/t/${c.id}/machines`) },
       h('td', {}, h('div', { class: 'name' }, c.name), h('div', { class: 'sub mono' }, c.slug)),
+      h('td', {}, customerPills(c, true, () => render())),
       h('td', {}, `${c.online} online of ${c.machines}`),
       h('td', {}, c.critical ? sevChip('critical') : null, c.critical ? ` ${c.critical}` : '', c.warning ? h('span', { style: 'margin-left:6px' }, sevChip('warning'), ` ${c.warning}`) : null, !c.critical && !c.warning ? h('span', { class: 'chip ok' }, 'healthy') : null),
-      h('td', {}, c.users),
+      h('td', {}, c.openTickets ? h('a', { href: `#/t/${c.id}/tickets`, onclick: (e) => e.stopPropagation() }, `${c.openTickets} open`) : h('span', { class: 'sub' }, '—')),
       h('td', { class: 'sub' }, fmtDate(c.createdAt)),
       h('td', { style: 'text-align:right' }, h('button', { class: 'sm', title: `Windows installer (.msi) for ${c.name}`, onclick: (e) => { e.stopPropagation(); action(() => downloadInstaller(c.id))(); } }, 'Download installer'))))))
     : h('div', { class: 'empty' }, h('p', {}, 'No customers yet.'), h('button', { class: 'primary', onclick: () => go('#/new-org') }, 'Add your first customer'))));
@@ -1461,6 +1659,15 @@ async function auditPage(main, t) {
 // ---------- settings ----------
 async function settingsPage(main, t, admin) {
   main.append(header('Settings'));
+  // Services for this organization (for a customer: what the provider gives them).
+  const feats = await api('GET', `/api/t/${t.id}/features`).catch(() => null);
+  if (feats) {
+    const c = { id: t.id, name: t.name, features: { vpn: feats.vpn, remote: feats.remote, backup: feats.backup } };
+    main.append(h('div', { class: 'card', style: 'margin-bottom:22px' }, h('h2', {}, 'Services'),
+      h('p', { class: 'muted small' }, feats.canChange ? `Turn services on or off for all of ${t.name}. Each device also has its own switches (All devices); a device gets a service only when both are on.`
+        : `The services ${t.managedBy || 'your provider'} provides for ${t.name}. Each device also has its own switches (All devices).`),
+      customerPills(c, feats.canChange, async () => { state.tenant = null; render(); })));
+  }
   const e1 = h('div'), e2 = h('div'), e3 = h('div');
   const name = h('input', { type: 'text', value: t.name, disabled: !admin });
   const cur = h('input', { type: 'password', autocomplete: 'current-password' });
