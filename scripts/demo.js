@@ -10,7 +10,7 @@ const { createApp } = require('../server/app');
 const { wgKeypair } = require('../server/lib/util');
 
 const port = rt.portArg(8080);
-const { server } = createApp({ dbPath: ':memory:', trustProxy: true });
+const { server, db } = createApp({ dbPath: ':memory:', trustProxy: true });
 
 rt.listenOrExplain(server, port, undefined, async () => {
   const base = `http://127.0.0.1:${port}`;
@@ -37,10 +37,33 @@ rt.listenOrExplain(server, port, undefined, async () => {
     [usr, 'dana-thinkpad', '81.2.69.1', '10.0.0.12', []],
   ];
   const ids = {};
+  // Simulated health readings (this is a demo: none of these numbers are real).
+  const GB = 1024 ** 3;
+  const profile = {
+    'db-primary': { cpu: 55, mem: 0.78, disk: 0.91, services: { postgresql: 'active', 'pgbouncer': 'active' } },
+    'build-runner': { cpu: 35, mem: 0.45, disk: 0.62, services: { docker: 'active', 'gitlab-runner': 'failed' } },
+    'nyc-office-gw': { cpu: 8, mem: 0.30, disk: 0.40, services: {} },
+    'london-office-gw': { cpu: 6, mem: 0.28, disk: 0.35, services: {} },
+    'aws-vpc-gw': { cpu: 10, mem: 0.33, disk: 0.48, services: {} },
+  };
+  const wave = (base, t, amp) => Math.max(0, Math.min(100, base + amp * Math.sin(t / 3.6e6) + (Math.random() - 0.5) * amp));
+  const metricsFor = (host) => {
+    const p = profile[host] || { cpu: 15, mem: 0.5, disk: 0.55, services: {} };
+    return { cpu: +wave(p.cpu, Date.now(), 12).toFixed(1), load1: +(p.cpu / 25).toFixed(2), cores: 8, uptime: 9 * 86400 + Math.round(process.uptime()),
+      memTotal: 32 * GB, memUsed: Math.round(32 * GB * p.mem), temp: 52, disks: [{ mount: '/', total: 500 * GB, used: Math.round(500 * GB * p.disk) }], services: p.services };
+  };
   for (const [key, host, pub, lan, routes] of machines) {
     const r = await fetch(`${base}/api/agent/v1/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ authKey: key, publicKey: wgKeypair().publicKey, hostname: host, advertiseRoutes: routes }) }).then((x) => x.json());
     ids[host] = r.nodeId;
-    const poll = () => fetch(`${base}/api/agent/v1/poll`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${r.nodeToken}`, 'x-forwarded-for': pub }, body: JSON.stringify({ endpoints: [`${lan}:51820`], advertiseRoutes: routes, version: '1.0.0', os: host.includes('mac') ? 'Darwin 24.1' : 'Linux 6.8' }) });
+    const poll = () => fetch(`${base}/api/agent/v1/poll`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${r.nodeToken}`, 'x-forwarded-for': pub }, body: JSON.stringify({ endpoints: [`${lan}:51820`], advertiseRoutes: routes, version: '1.0.0', os: host.includes('mac') ? 'Darwin 24.1' : 'Linux 6.8', metrics: host.startsWith('dana-') ? undefined : metricsFor(host) }) });
+    // A day of simulated history for the charts.
+    if (!host.startsWith('dana-')) {
+      const p = profile[host] || { cpu: 15, mem: 0.5, disk: 0.55 };
+      for (let t = Date.now() - 24 * 3600_000; t < Date.now() - 60_000; t += 5 * 60_000) {
+        db.run('INSERT OR IGNORE INTO mon_samples (node_id, at, cpu, mem, disk, temp) VALUES (?,?,?,?,?,?)', r.nodeId, t,
+          +wave(p.cpu, t, 15).toFixed(1), +(p.mem * 100 + Math.sin(t / 5e6) * 4).toFixed(1), +(p.disk * 100 - (Date.now() - t) / 864e5 * 2).toFixed(1), 50 + Math.round(Math.sin(t / 4e6) * 4));
+      }
+    }
     await poll();
     if (host !== 'dana-thinkpad') setInterval(poll, 20_000); // keep most machines "online"
   }

@@ -151,6 +151,51 @@ CREATE TABLE IF NOT EXISTS rd_sessions (
   end_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS rd_sessions_tenant ON rd_sessions(tenant_id, requested_at);
+
+-- ---- Monitoring ----
+CREATE TABLE IF NOT EXISTS mon_settings (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  config TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+-- Latest report per machine, plus per-machine options.
+CREATE TABLE IF NOT EXISTS mon_nodes (
+  node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  latest TEXT,
+  reported_at INTEGER,
+  muted INTEGER NOT NULL DEFAULT 0
+);
+
+-- One sample per machine per minute at most; kept for 7 days.
+CREATE TABLE IF NOT EXISTS mon_samples (
+  node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  at INTEGER NOT NULL,
+  cpu REAL,
+  mem REAL,
+  disk REAL,
+  temp REAL,
+  PRIMARY KEY (node_id, at)
+);
+
+CREATE TABLE IF NOT EXISTS mon_alerts (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  node_id TEXT REFERENCES nodes(id) ON DELETE CASCADE,
+  node_name TEXT NOT NULL,
+  rule TEXT NOT NULL,
+  key TEXT NOT NULL,
+  severity TEXT NOT NULL CHECK (severity IN ('warning','critical')),
+  message TEXT NOT NULL,
+  opened_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  resolved_at INTEGER,
+  resolved_by TEXT,
+  acked_at INTEGER,
+  acked_by TEXT
+);
+CREATE INDEX IF NOT EXISTS mon_alerts_open ON mon_alerts(tenant_id, resolved_at);
 `;
 
 function open(file) {

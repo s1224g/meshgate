@@ -109,7 +109,7 @@ async function render() {
   if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)/.exec(hash))) {
     const page = m[2] || 'machines';
-    const pages = { machines: machinesPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { machines: machinesPage, monitoring: monitoringPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/machines`);
     return shell(m[1], page, pages[page]);
   }
@@ -170,6 +170,7 @@ async function shell(tid, page, fn) {
       h('div', { class: 'orgpick' }, picker),
       tid && h('nav', { class: 'nav' },
         link('machines', 'Machines'),
+        link('monitoring', 'Monitoring', t.stats.openAlerts),
         link('remote', 'Remote desktop'),
         link('add', 'Add device'),
         link('sites', 'Sites & routes', t.stats.pendingRoutes),
@@ -288,7 +289,10 @@ async function addPage(main, t, admin) {
 
   // Agent with auth key
   const err1 = h('div'), res1 = h('div');
+  const osSel = h('select', {}, h('option', { value: 'linux' }, 'Linux'), h('option', { value: 'windows' }, 'Windows 10 / 11 / Server'));
   const kind = h('select', {}, h('option', { value: 'device' }, 'A single device (server, laptop, VM)'), h('option', { value: 'site' }, 'A site gateway (shares a LAN with the network)'));
+  const siteOpt = kind.querySelector('option[value=site]');
+  osSel.addEventListener('change', () => { siteOpt.disabled = osSel.value === 'windows'; if (siteOpt.disabled && kind.value === 'site') { kind.value = 'device'; kind.dispatchEvent(new Event('change')); } res1.replaceChildren(); });
   const routes = h('input', { type: 'text', placeholder: '192.168.1.0/24, 10.20.0.0/16' });
   const tags = h('input', { type: 'text', placeholder: admin ? 'tag:server' : 'only admins can tag', disabled: !admin });
   const reusable = h('input', { type: 'checkbox' }), ephemeral = h('input', { type: 'checkbox' });
@@ -298,6 +302,19 @@ async function addPage(main, t, admin) {
     const tagList = tags.value.split(',').map((s) => s.trim()).filter(Boolean);
     const k = await api('POST', `/api/t/${t.id}/keys`, { description: kind.value === 'site' ? 'site gateway' : 'device', reusable: reusable.checked, ephemeral: ephemeral.checked, tags: tagList });
     const r = routes.value.split(',').map((s) => s.trim()).filter(Boolean);
+    if (osSel.value === 'windows') {
+      const exe = '"C:\\Program Files\\Meshgate\\meshgate-agent.js"';
+      res1.replaceChildren(
+        h('div', { class: 'secret' }, 'This auth key is shown only once. ', reusable.checked ? 'It can enroll many machines.' : 'It can enroll one machine.'),
+        h('h3', {}, '1 · Install Node.js LTS and WireGuard'),
+        h('p', { class: 'small' }, 'From ', h('a', { href: 'https://nodejs.org', target: '_blank', rel: 'noopener' }, 'nodejs.org'), ' and ', h('a', { href: 'https://www.wireguard.com/install/', target: '_blank', rel: 'noopener' }, 'wireguard.com/install'), '. Then open PowerShell as Administrator (right-click → Run as administrator).'),
+        h('h3', {}, '2 · Download the agent'),
+        codeBlock(`New-Item -ItemType Directory -Force "C:\\Program Files\\Meshgate" | Out-Null\nInvoke-WebRequest ${origin}/agent/meshgate-agent.js -OutFile ${exe}`),
+        h('h3', {}, '3 · Register and connect'), codeBlock(`node ${exe} up --server ${origin} --auth-key ${k.key} --once`),
+        h('h3', {}, '4 · Keep it running after reboots'), codeBlock(`node ${exe} install-service --server ${origin}`),
+        h('p', { class: 'muted small' }, 'The tunnel appears in the WireGuard app as "meshgate0". Access rules become Windows Firewall rules in the "Meshgate" group. Add --monitor-services Spooler,W32Time to report Windows services on the Monitoring page.'));
+      return;
+    }
     const up = `sudo meshgate-agent up --server ${origin} --auth-key ${k.key}${kind.value === 'site' && r.length ? ` --advertise-routes ${r.join(',')}` : ''}`;
     res1.replaceChildren(
       h('div', { class: 'secret' }, 'This auth key is shown only once. ', reusable.checked ? 'It can enroll many machines.' : 'It can enroll one machine.'),
@@ -320,10 +337,10 @@ async function addPage(main, t, admin) {
   }, err2);
 
   main.append(h('div', { class: 'grid2' },
-    h('div', { class: 'card' }, h('h2', {}, 'Linux agent (recommended)'),
+    h('div', { class: 'card' }, h('h2', {}, 'Agent (recommended)'),
       h('p', { class: 'muted' }, 'The agent creates its key locally, keeps peers and routes up to date automatically, and enforces access rules on the device.'),
       err1,
-      h('div', { class: 'field' }, h('label', {}, 'What are you connecting?'), kind),
+      h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Operating system'), osSel), h('div', { class: 'field' }, h('label', {}, 'What are you connecting?'), kind)),
       routesField,
       h('div', { class: 'field' }, h('label', {}, 'Tags'), tags),
       h('label', { class: 'check' }, reusable, h('span', {}, 'Reusable key', h('div', { class: 'hint' }, 'For enrolling a fleet of servers.'))),
@@ -505,6 +522,182 @@ async function keysPage(main, t, admin) {
       h('td', { class: 'sub' }, fmtDate(k.expiresAt)),
       h('td', {}, h('span', { class: `chip ${k.status === 'active' ? 'ok' : ''}` }, k.status)),
       h('td', {}, k.status === 'active' && h('button', { class: 'sm danger', onclick: action(async () => { await api('DELETE', `/api/t/${t.id}/keys/${k.id}`); toast('Revoked'); render(); }) }, 'Revoke')))))) : h('div', { class: 'empty' }, 'No keys yet.')));
+}
+
+// ---------- monitoring ----------
+const fmtBytes = (b) => {
+  if (b == null) return '—';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']; let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return `${b < 10 && i ? b.toFixed(1) : Math.round(b)} ${u[i]}`;
+};
+const fmtUptime = (s) => (s == null ? '—' : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`);
+const sevChip = (sev) => h('span', { class: `chip ${sev === 'critical' ? 'bad' : 'warn'}` }, sev === 'critical' ? '● critical' : '▲ warning');
+
+// Usage bar + number. Colour changes at the limits, but the number is always shown.
+function usage(value, warn, crit) {
+  if (value == null) return h('span', { class: 'sub' }, '—');
+  const cls = crit != null && value >= crit ? 'bad' : warn != null && value >= warn ? 'warn' : '';
+  return h('div', { class: `meter ${cls}`, title: `${value}%` }, h('div', { class: 'track' }, h('div', { class: 'fill', style: `width:${Math.min(value, 100)}%` })), h('span', {}, `${Math.round(value)}%`));
+}
+
+async function monitoringPage(main, t, admin) {
+  const data = await api('GET', `/api/t/${t.id}/monitoring`);
+  const s = data.settings;
+  const reporting = data.machines.filter((m) => m.health);
+  const crit = data.alerts.filter((a) => a.severity === 'critical').length;
+  main.append(header('Monitoring', 'Health reported by the Meshgate agent on each machine, and alerts when something needs attention.',
+    admin && h('button', { onclick: () => monitorSettingsModal(t, s) }, 'Alert rules')));
+  main.append(h('div', { class: 'stats' },
+    [['Machines reporting', `${reporting.length} / ${data.machines.length}`], ['Online', data.machines.filter((m) => m.online).length],
+      ['Open alerts', data.alerts.length, data.alerts.length ? 'warn' : ''], ['Critical', crit, crit ? 'bad' : '']]
+      .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
+
+  // Alerts inbox
+  const inbox = h('div', { class: 'tablewrap', style: 'margin-bottom:22px' });
+  let showAll = false;
+  const drawAlerts = async () => {
+    const list = showAll ? await api('GET', `/api/t/${t.id}/alerts?state=all`) : data.alerts;
+    inbox.replaceChildren(list.length ? h('table', {},
+      h('thead', {}, h('tr', {}, ['Severity', 'Machine', 'Problem', 'Since', 'Status', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, list.map((a) => h('tr', {},
+        h('td', {}, sevChip(a.severity)),
+        h('td', { class: 'name' }, a.machine),
+        h('td', {}, a.message),
+        h('td', { class: 'sub', title: fmtDate(a.openedAt) }, ago(a.openedAt)),
+        h('td', { class: 'sub' }, a.resolvedAt ? `Resolved ${ago(a.resolvedAt)}${a.resolvedBy && a.resolvedBy !== 'auto' ? ` by ${a.resolvedBy}` : ' (cleared)'}` : a.ackedAt ? `Acknowledged by ${a.ackedBy}` : 'New'),
+        h('td', {}, admin && !a.resolvedAt && h('div', { class: 'row', style: 'flex-wrap:nowrap' },
+          !a.ackedAt && h('button', { class: 'sm', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/ack`); toast('Acknowledged'); render(); }) }, 'Acknowledge'),
+          h('button', { class: 'sm', title: 'Close it now. If the problem is still there, a new alert opens.', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/resolve`); toast('Resolved'); render(); }) }, 'Resolve')))))))
+      : h('div', { class: 'empty' }, showAll ? 'No alerts in the last 90 days.' : 'No open alerts. Everything that reports is healthy.'));
+  };
+  main.append(h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:10px' }, h('h2', { style: 'margin:0' }, 'Alerts'),
+    h('label', { class: 'check', style: 'margin:0' }, h('input', { type: 'checkbox', onchange: action(async (e) => { showAll = e.target.checked; await drawAlerts(); }) }), h('span', {}, 'Show resolved'))), inbox);
+  await drawAlerts();
+
+  // Machines
+  main.append(h('h2', { style: 'margin:0 0 10px' }, 'Machines'), h('div', { class: 'tablewrap' }, data.machines.length ? h('table', {},
+    h('thead', {}, h('tr', {}, ['Machine', 'CPU', 'Memory', 'Disk (fullest)', 'Uptime', 'Services', 'Reported'].map((x) => h('th', {}, x)))),
+    h('tbody', {}, data.machines.map((m) => {
+      const hl = m.health;
+      return h('tr', { class: 'click', onclick: () => healthModal(t, m, s, admin) },
+        h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${m.online ? 'on' : ''}` }), m.name, m.severity && h('span', { style: 'margin-left:8px' }, sevChip(m.severity))),
+          h('div', { class: 'sub' }, [m.ip, m.tags.join(' '), m.muted && 'alerts muted'].filter(Boolean).join(' · '))),
+        h('td', {}, usage(hl?.cpu, s.cpu.percent)),
+        h('td', {}, usage(hl?.memPercent, s.memory.percent), hl && h('div', { class: 'sub' }, `${fmtBytes(hl.memUsed)} of ${fmtBytes(hl.memTotal)}`)),
+        h('td', {}, usage(hl?.diskPercent, s.disk.warning, s.disk.critical)),
+        h('td', { class: 'sub' }, fmtUptime(hl?.uptime)),
+        h('td', {}, hl && Object.keys(hl.services).length ? Object.entries(hl.services).map(([k, v]) => h('span', { class: `chip ${v === 'active' ? 'ok' : v === 'unknown' ? '' : 'bad'}`, title: v }, k)) : h('span', { class: 'sub' }, '—')),
+        h('td', { class: 'sub' }, m.reportedAt ? ago(m.reportedAt) : 'never'));
+    }))) : h('div', { class: 'empty' }, 'No machines run the agent yet.')));
+  if (!reporting.length && data.machines.length) {
+    main.append(h('p', { class: 'muted small', style: 'margin-top:10px' }, 'Machines start reporting after their agent is updated to this version. Add --monitor-services nginx,postgresql (for example) to report systemd services.'));
+  }
+  state.timer = setInterval(() => { if (!modal.open) render(); }, 30_000);
+}
+
+// Single-series line chart: 2px line, recessive grid, dashed limit line, hover crosshair + tooltip.
+function lineChart(points, key, { max = 100, unit = '%', limit, label }) {
+  const W = 560, H = 150, L = 34, R = 10, T = 10, B = 22;
+  const pts = points.filter((p) => p[key] != null);
+  const wrap = h('div', { class: 'chart' }, h('div', { class: 'chart-title' }, label,
+    limit != null && h('span', { class: 'sub', style: 'font-weight:400' }, ` · alert at ${limit}${unit} (dashed line)`)));
+  if (pts.length < 2) { wrap.append(h('div', { class: 'sub chart-empty' }, pts.length ? 'Collecting data…' : 'No data yet')); return wrap; }
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const x = (t) => L + ((t - t0) / Math.max(t1 - t0, 1)) * (W - L - R);
+  const y = (v) => T + (1 - Math.min(v, max) / max) * (H - T - B);
+  const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart-svg', role: 'img', 'aria-label': `${label} over time` });
+  for (const g of [0, max / 2, max]) {
+    s.append(svg('line', { x1: L, x2: W - R, y1: y(g), y2: y(g), class: 'grid' }), svg('text', { x: L - 6, y: y(g) + 4, class: 'axis', 'text-anchor': 'end' }, `${Math.round(g)}`));
+  }
+  const long = t1 - t0 > 12 * 3600_000;
+  const time = (ms) => new Date(ms).toLocaleString([], long ? { weekday: 'short', hour: 'numeric', minute: '2-digit' } : { hour: 'numeric', minute: '2-digit' });
+  s.append(svg('text', { x: L, y: H - 4, class: 'axis' }, time(t0)), svg('text', { x: W - R, y: H - 4, class: 'axis', 'text-anchor': 'end' }, time(t1)));
+  if (limit != null && limit <= max) {
+    s.append(svg('line', { x1: L, x2: W - R, y1: y(limit), y2: y(limit), class: 'limit' }));
+  }
+  // Break the line where samples are missing (machine was off).
+  let d = '', prev = null;
+  const gap = (t1 - t0) / pts.length * 4;
+  for (const p of pts) { d += `${prev && p.t - prev.t <= gap ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p[key]).toFixed(1)}`; prev = p; }
+  s.append(svg('path', { d, class: 'line' }));
+  const cross = svg('line', { y1: T, y2: H - B, class: 'cross', visibility: 'hidden' });
+  const dot = svg('circle', { r: 4, class: 'hoverdot', visibility: 'hidden' });
+  const hit = svg('rect', { x: L, y: 0, width: W - L - R, height: H, fill: 'transparent' });
+  const tip = h('div', { class: 'tip', hidden: true });
+  s.append(cross, dot, hit);
+  hit.addEventListener('mousemove', (ev) => {
+    const r = s.getBoundingClientRect();
+    const tx = t0 + ((ev.clientX - r.left) * (W / r.width) - L) / (W - L - R) * (t1 - t0);
+    const p = pts.reduce((a, b) => (Math.abs(b.t - tx) < Math.abs(a.t - tx) ? b : a));
+    cross.setAttribute('x1', x(p.t)); cross.setAttribute('x2', x(p.t)); cross.setAttribute('visibility', 'visible');
+    dot.setAttribute('cx', x(p.t)); dot.setAttribute('cy', y(p[key])); dot.setAttribute('visibility', 'visible');
+    tip.textContent = `${new Date(p.t).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })} · ${p[key]}${unit}`;
+    tip.hidden = false;
+    tip.style.left = `${Math.min(Math.max((x(p.t) / W) * r.width - 60, 0), r.width - 150)}px`;
+  });
+  hit.addEventListener('mouseleave', () => { cross.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); tip.hidden = true; });
+  wrap.append(h('div', { class: 'chart-plot' }, s, tip));
+  return wrap;
+}
+
+async function healthModal(t, m, s, admin) {
+  const err = h('div');
+  const charts = h('div', {}, h('p', { class: 'sub' }, 'Loading…'));
+  const range = h('select', { style: 'width:auto' }, [[6, 'Last 6 hours'], [24, 'Last 24 hours'], [168, 'Last 7 days']].map(([v, l]) => h('option', { value: v, selected: v === 24 }, l)));
+  const draw = action(async () => {
+    const r = await api('GET', `/api/t/${t.id}/nodes/${m.id}/metrics?hours=${range.value}`);
+    charts.replaceChildren(
+      lineChart(r.points, 'cpu', { label: 'CPU', limit: s.cpu.percent }),
+      lineChart(r.points, 'mem', { label: 'Memory', limit: s.memory.percent }),
+      lineChart(r.points, 'disk', { label: 'Disk (fullest)', limit: s.disk.warning }),
+      r.points.some((p) => p.temp != null) && lineChart(r.points, 'temp', { label: 'Temperature', unit: '°C', max: 110, limit: s.temperature.celsius }));
+  }, err);
+  range.addEventListener('change', draw);
+  const hl = m.health;
+  openModal(m.name, err,
+    h('div', { class: 'grid3' },
+      h('div', {}, h('h3', {}, 'Status'), h('p', {}, h('span', { class: `dot ${m.online ? 'on' : ''}` }), m.online ? 'Online' : `Last seen ${ago(m.lastSeen)}`)),
+      h('div', {}, h('h3', {}, 'Uptime'), h('p', {}, fmtUptime(hl?.uptime))),
+      h('div', {}, h('h3', {}, 'Load'), h('p', {}, hl?.load1 != null ? `${hl.load1} on ${hl.cores} cores` : '—'))),
+    hl && hl.disks.length > 0 && h('div', { class: 'field' }, h('h3', {}, 'Disks'),
+      hl.disks.map((d) => h('div', { class: 'row', style: 'flex-wrap:nowrap;margin-bottom:6px' }, h('span', { class: 'mono', style: 'width:140px;overflow:hidden;text-overflow:ellipsis' }, d.mount),
+        h('div', { style: 'flex:1' }, usage(d.percent, s.disk.warning, s.disk.critical)), h('span', { class: 'sub', style: 'width:130px;text-align:right' }, `${fmtBytes(d.used)} of ${fmtBytes(d.total)}`)))),
+    h('div', { class: 'row', style: 'justify-content:space-between;margin:6px 0 4px' }, h('h3', { style: 'margin:0' }, 'History'), range),
+    charts,
+    admin && h('div', { class: 'section row' },
+      h('button', { onclick: action(async () => { await api('PATCH', `/api/t/${t.id}/nodes/${m.id}/monitoring`, { muted: !m.muted }); toast(m.muted ? 'Alerts on' : 'Alerts muted'); closeModal(); render(); }, err) },
+        m.muted ? 'Turn alerts back on' : 'Mute alerts for this machine'),
+      h('span', { class: 'sub' }, m.muted ? 'Health is still recorded.' : 'Use this for machines in maintenance or that are often off.')));
+  draw();
+}
+
+function monitorSettingsModal(t, s) {
+  const err = h('div');
+  const n = (v, min, max) => h('input', { type: 'number', value: v, min, max, style: 'width:90px' });
+  const f = {
+    scope: h('select', {}, [['tagged', 'Tagged machines (servers, gateways)'], ['all', 'All machines, including laptops'], ['none', 'Off']].map(([v, l]) => h('option', { value: v, selected: s.offline.scope === v }, l))),
+    offMin: n(s.offline.minutes, 1, 1440), cpu: n(s.cpu.percent, 1, 100), cpuMin: n(s.cpu.minutes, 0, 1440),
+    mem: n(s.memory.percent, 1, 100), memMin: n(s.memory.minutes, 0, 1440), dw: n(s.disk.warning, 1, 100), dc: n(s.disk.critical, 1, 100),
+    temp: n(s.temperature.celsius, 30, 150), svc: h('input', { type: 'checkbox', checked: s.services }),
+  };
+  const line = (...k) => h('div', { class: 'row', style: 'margin-bottom:12px' }, ...k);
+  openModal('Alert rules', err,
+    h('div', { class: 'field' }, h('label', {}, 'Offline alerts for'), f.scope), line('Alert after', f.offMin, 'minutes without a report'),
+    h('h3', {}, 'Thresholds'),
+    line('CPU at or above', f.cpu, '% for', f.cpuMin, 'minutes'),
+    line('Memory at or above', f.mem, '% for', f.memMin, 'minutes'),
+    line('Disk warning at', f.dw, '%, critical at', f.dc, '%'),
+    line('Temperature at or above', f.temp, '°C'),
+    h('label', { class: 'check' }, f.svc, h('span', {}, 'Alert when a reported service stops', h('div', { class: 'hint' }, 'Choose services per machine with the agent option --monitor-services nginx,postgresql'))),
+    h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'primary', onclick: action(async () => {
+      await api('PUT', `/api/t/${t.id}/monitoring/settings`, {
+        offline: { scope: f.scope.value, minutes: +f.offMin.value }, cpu: { percent: +f.cpu.value, minutes: +f.cpuMin.value },
+        memory: { percent: +f.mem.value, minutes: +f.memMin.value }, disk: { warning: +f.dw.value, critical: +f.dc.value },
+        temperature: { celsius: +f.temp.value }, services: f.svc.checked,
+      });
+      toast('Alert rules saved'); closeModal(); render();
+    }, err) }, 'Save')));
 }
 
 // ---------- remote desktop ----------
