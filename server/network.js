@@ -234,7 +234,7 @@ function install(deps) {
   route('GET', '/api/t/:tid/network', ({ req, p }) => {
     requireRole(req, p.tid, 'admin');
     const scanners = db.all('SELECT s.*, n.name AS node_name, n.os AS node_os, n.last_seen FROM net_scanners s JOIN nodes n ON n.id = s.node_id WHERE s.tenant_id = ? ORDER BY s.site, n.name', p.tid).map(publicScanner);
-    const machines = db.all('SELECT id, name, os, last_seen FROM nodes WHERE tenant_id = ? AND managed = 1 AND disabled = 0 ORDER BY name', p.tid)
+    const machines = db.all('SELECT id, name, os, last_seen FROM nodes WHERE tenant_id = ? AND managed = 1 AND disabled = 0 AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY name', p.tid)
       .map((n) => ({ id: n.id, name: n.name, os: n.os, windows: isWindows(n.os), online: !!n.last_seen && U.now() - n.last_seen < AGENT_SEEN_MS, available: available(n.id) }));
     return { scanners, machines, devices: publicDevices(p.tid), types: TYPES, vendorsLoaded: oui.size > 0 };
   });

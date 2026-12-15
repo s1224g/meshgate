@@ -45,7 +45,7 @@ function install(deps) {
   // ---------- console API ----------
   route('GET', '/api/t/:tid/screen', ({ req, p }) => {
     const role = requireRole(req, p.tid, 'member');
-    const nodes = db.all('SELECT id, name, user_id, tags, os, last_seen, disabled, managed FROM nodes WHERE tenant_id = ? AND managed = 1 ORDER BY name', p.tid);
+    const nodes = db.all('SELECT id, name, user_id, tags, os, last_seen, disabled, managed FROM nodes WHERE tenant_id = ? AND managed = 1 AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY name', p.tid);
     return {
       mode: modeOf(p.tid),
       admin: isAdmin(role),

@@ -213,6 +213,14 @@ CREATE TABLE IF NOT EXISTS av_detections (
 );
 CREATE INDEX IF NOT EXISTS av_detections_tenant ON av_detections(tenant_id, detected_at);
 
+-- Built-in relays: one per customer that needs one, run on the server's own machine.
+CREATE TABLE IF NOT EXISTS builtin_relays (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  slot INTEGER NOT NULL UNIQUE,
+  node_id TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL
+);
+
 -- ---- Device security (anti-theft) ----
 CREATE TABLE IF NOT EXISTS sec_devices (
   node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,

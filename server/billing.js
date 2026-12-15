@@ -41,7 +41,7 @@ function install(deps) {
     const keys = ['vpn', 'remote', 'backup', 'network', ...settings().addons.map((a) => a.id)];
     for (const c of customers()) {
       const count = Object.fromEntries(keys.map((k) => [k, 0]));
-      for (const x of db.all('SELECT id FROM nodes WHERE tenant_id = ? AND disabled = 0', c.id)) {
+      for (const x of db.all('SELECT id FROM nodes WHERE tenant_id = ? AND disabled = 0 AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL)', c.id)) {
         const f = features(x.id);
         for (const k of keys) if (f[k]) count[k]++;
       }

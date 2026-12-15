@@ -168,11 +168,11 @@ function install(deps) {
   // Offline detection + retention. Runs every 30 s (and from tests).
   function check() {
     const t = U.now();
-    const tenants = db.all('SELECT DISTINCT tenant_id FROM nodes WHERE managed = 1');
+    const tenants = db.all('SELECT DISTINCT tenant_id FROM nodes WHERE managed = 1 AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL)');
     for (const { tenant_id: tid } of tenants) {
       const s = settingsFor(tid);
       const nodes = db.all(`SELECT n.id, n.tenant_id, n.name, n.tags, n.last_seen, n.disabled, n.ephemeral, COALESCE(m.muted, 0) AS muted
-        FROM nodes n LEFT JOIN mon_nodes m ON m.node_id = n.id WHERE n.tenant_id = ? AND n.managed = 1`, tid);
+        FROM nodes n LEFT JOIN mon_nodes m ON m.node_id = n.id WHERE n.tenant_id = ? AND n.managed = 1 AND n.id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL)`, tid);
       for (const n of nodes) {
         const inScope = s.offline.scope === 'all' || (s.offline.scope === 'tagged' && JSON.parse(n.tags).length > 0);
         if (!inScope || n.muted || n.disabled || n.ephemeral || !n.last_seen) { resolveAlert(n.id, 'offline'); continue; }
@@ -198,7 +198,7 @@ function install(deps) {
     requireRole(req, p.tid, 'member');
     const rows = db.all(`SELECT n.id, n.name, n.ip, n.os, n.tags, n.managed, n.disabled, n.last_seen, n.agent_version,
         m.latest, m.reported_at, COALESCE(m.muted, 0) AS muted
-      FROM nodes n LEFT JOIN mon_nodes m ON m.node_id = n.id WHERE n.tenant_id = ? AND n.managed = 1 ORDER BY n.name`, p.tid);
+      FROM nodes n LEFT JOIN mon_nodes m ON m.node_id = n.id WHERE n.tenant_id = ? AND n.managed = 1 AND n.id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY n.name`, p.tid);
     const open = db.all('SELECT * FROM mon_alerts WHERE tenant_id = ? AND resolved_at IS NULL ORDER BY opened_at DESC', p.tid);
     return {
       settings: settingsFor(p.tid),

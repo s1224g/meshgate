@@ -24,7 +24,7 @@ const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const crypto = require('node:crypto');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 // (screen sharing also uses node:net and node:crypto, required above)
 
 const VERSION = '1.1.0';
@@ -1655,7 +1655,15 @@ function writeStatus(s) {
 }
 // The other devices on this customer's VPN, for the tray icon's "Devices on the network" window.
 let peerList = [];
-function trayDevices(peers) {
+function trayDevices(all) {
+  // Relays aren't devices: list the devices reached through them instead.
+  // (Online for those means the relay is reachable.)
+  const peers = all.flatMap((p) => {
+    const relayed = (p.relayed || []).map((r) => ({ ...r, allowedIps: [`${r.ip}/32`], publicKey: p.publicKey }));
+    if (p.os === 'Built-in relay') return relayed;
+    const skip = new Set(relayed.map((r) => `${r.ip}/32`));
+    return [{ ...p, allowedIps: (p.allowedIps || []).filter((x) => !skip.has(x)) }, ...relayed];
+  });
   if (!WIN || DRY || !peers.length) return peers.map((p) => ({ name: p.name, ip: p.ip, os: p.os || '', sites: (p.allowedIps || []).filter((a) => a !== `${p.ip}/32`), online: null }));
   const seen = new Map();
   for (const line of (sh(P.join(WG_DIR, 'wg.exe'), ['show', IFACE, 'latest-handshakes'], { ignore: true }) || '').split('\n')) {
@@ -2159,6 +2167,162 @@ async function securityLoop(state, server) {
   }
 }
 
+// ---------- built-in relays supervisor (Linux, on the control-plane machine) ----------
+// "meshgate-agent relays" runs as root next to the server (deploy/install.sh sets
+// it up). It asks the server which customers need a relay and runs one relay
+// agent per customer, each in its own network namespace with its own UDP port,
+// so customers' address ranges never meet. Inbound UDP on the port is forwarded
+// into the namespace; the namespace reaches the internet (and the server)
+// through NAT on this machine.
+const die = (m) => { console.error(`error: ${m}`); process.exit(1); };
+function relayNet(slot) {
+  const n = slot * 4;
+  const net = `10.201.${(n >> 8) & 255}.${n & 255}`;
+  const host = `10.201.${(n >> 8) & 255}.${(n & 255) + 1}`;
+  const inner = `10.201.${(n >> 8) & 255}.${(n & 255) + 2}`;
+  return { ns: `mgr${slot}`, vh: `mgh${slot}`, vn: `mgn${slot}`, net: `${net}/30`, host, inner };
+}
+
+function detectPublicIp() {
+  const out = sh('ip', ['-4', 'route', 'get', '1.1.1.1'], { ignore: true }) || '';
+  return (/\bsrc (\d+\.\d+\.\d+\.\d+)/.exec(out) || [])[1] || null;
+}
+
+function relayIptables(r, port, add) {
+  const rules = [
+    ['nat', 'PREROUTING', ['-p', 'udp', '--dport', String(port), '-m', 'addrtype', '--dst-type', 'LOCAL', '-j', 'DNAT', '--to-destination', `${r.inner}:${port}`]],
+    ['nat', 'POSTROUTING', ['-s', r.net, '!', '-d', r.net, '-j', 'MASQUERADE']],
+    ['filter', 'FORWARD', ['-d', r.inner, '-p', 'udp', '--dport', String(port), '-j', 'ACCEPT']],
+    ['filter', 'FORWARD', ['-s', r.net, '-j', 'ACCEPT']],
+    ['filter', 'FORWARD', ['-d', r.net, '-m', 'conntrack', '--ctstate', 'RELATED,ESTABLISHED', '-j', 'ACCEPT']],
+  ];
+  for (const [table, chain, spec] of rules) {
+    if (DRY) { console.log(`  $ iptables -t ${table} ${add ? '-I' : '-D'} ${chain} ${spec.join(' ')}`); continue; }
+    const exists = (() => { try { execFileSync('iptables', ['-t', table, '-C', chain, ...spec], { stdio: 'ignore' }); return true; } catch { return false; } })();
+    if (add && !exists) sh('iptables', ['-t', table, '-I', chain, ...spec]);
+    if (!add && exists) sh('iptables', ['-t', table, '-D', chain, ...spec], { ignore: true });
+  }
+}
+
+function relayNetUp(slot, port) {
+  const r = relayNet(slot);
+  const nsList = DRY ? '' : sh('ip', ['netns', 'list'], { ignore: true }) || '';
+  if (!new RegExp(`^${r.ns}\\b`, 'm').test(nsList)) sh('ip', ['netns', 'add', r.ns]);
+  if (DRY || !fs.existsSync(`/sys/class/net/${r.vh}`)) {
+    sh('ip', ['link', 'add', r.vh, 'type', 'veth', 'peer', 'name', r.vn]);
+    sh('ip', ['link', 'set', r.vn, 'netns', r.ns]);
+  }
+  sh('ip', ['addr', 'replace', `${r.host}/30`, 'dev', r.vh]);
+  sh('ip', ['link', 'set', r.vh, 'up']);
+  sh('ip', ['-n', r.ns, 'addr', 'replace', `${r.inner}/30`, 'dev', r.vn]);
+  sh('ip', ['-n', r.ns, 'link', 'set', r.vn, 'up']);
+  sh('ip', ['-n', r.ns, 'link', 'set', 'lo', 'up']);
+  sh('ip', ['-n', r.ns, 'route', 'replace', 'default', 'via', r.host]);
+  sh('sysctl', ['-qw', 'net.ipv4.ip_forward=1']);
+  // DNS inside the namespace: the host's real upstream servers (not 127.0.0.53, which isn't reachable from there).
+  if (!DRY) {
+    const src = ['/run/systemd/resolve/resolv.conf', '/etc/resolv.conf'].map(readFile).find((t) => t && !/nameserver 127\./.test(t));
+    fs.mkdirSync(`/etc/netns/${r.ns}`, { recursive: true });
+    fs.writeFileSync(`/etc/netns/${r.ns}/resolv.conf`, src || 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n');
+  }
+  relayIptables(r, port, true);
+  return r;
+}
+
+function relayNetDown(slot, port) {
+  const r = relayNet(slot);
+  relayIptables(r, port, false);
+  sh('ip', ['netns', 'del', r.ns], { ignore: true }); // removes the WireGuard interface and the veth pair
+  if (!DRY) fs.rmSync(`/etc/netns/${r.ns}`, { recursive: true, force: true });
+}
+
+async function relaysCmd() {
+  if (WIN) die('built-in relays run on the Linux machine that runs the server');
+  const server = String(args.server || '').replace(/\/+$/, '') || die('--server is required');
+  const secretFile = args['secret-file'];
+  const secret = (secretFile ? readFile(String(secretFile)) : process.env.MESHGATE_RELAY_SECRET || '')?.trim() || die('no relay secret (--secret-file or MESHGATE_RELAY_SECRET)');
+  const base = String(args['state-dir'] || '/var/lib/meshgate-relays');
+  const publicIp = String(args['public-ip'] || process.env.MESHGATE_RELAY_IP || detectPublicIp() || die('could not find this machine\'s public IP; pass --public-ip'));
+  const call = (p, body) => api(server, `/api/relay/v1/${p}`, { token: secret, body });
+  const running = new Map(); // slot -> { d, child, stop }
+  log(`built-in relays: public address ${publicIp}`);
+
+  function start(slot) {
+    const st = running.get(slot);
+    const { d } = st;
+    const r = relayNet(slot);
+    const argv = [process.argv[1], 'up', '--server', server, '--state-dir', P.join(base, String(slot)), '--port', String(d.port), '--no-metrics', '--no-auto-update', '--no-network-scan'];
+    if (DRY) { console.log(`  $ ip netns exec ${r.ns} ${process.execPath} ${argv.join(' ')}`); return; }
+    const child = spawn('ip', ['netns', 'exec', r.ns, process.execPath, ...argv], { stdio: ['ignore', 'inherit', 'inherit'] });
+    st.child = child;
+    child.on('exit', (code) => {
+      st.child = null;
+      if (st.stop) return;
+      log(`relay for slot ${slot} exited (${code}); restarting in 5 s`);
+      setTimeout(() => { if (!st.stop && running.get(slot) === st) start(slot); }, 5000).unref();
+    });
+  }
+
+  async function ensure(d) {
+    const dir = P.join(base, String(d.slot));
+    const file = P.join(dir, `${IFACE}.json`);
+    let st = null;
+    try { st = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet */ }
+    const cur = running.get(d.slot);
+    if (st && (st.tenantId !== d.tenantId || st.nodeId !== d.nodeId)) {
+      if (cur) { cur.stop = true; cur.child?.kill(); running.delete(d.slot); }
+      st = null;
+    }
+    if (!st) {
+      const kp = keypair();
+      const r = await call('enroll', { tenantId: d.tenantId, publicKey: kp.publicKey, endpoint: `${publicIp}:${d.port}` });
+      st = { server, nodeId: r.nodeId, nodeToken: r.nodeToken, privateKey: kp.privateKey, publicKey: kp.publicKey, tenantId: d.tenantId };
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(file, JSON.stringify(st, null, 2), { mode: 0o600 });
+      log(`relay for ${r.organization}: ${r.name} (${r.ip}) on UDP ${d.port}`);
+      d = { ...d, nodeId: r.nodeId };
+    }
+    relayNetUp(d.slot, d.port);
+    if (!running.has(d.slot)) { running.set(d.slot, { d, child: null, stop: false }); start(d.slot); }
+  }
+
+  function remove(slot) {
+    const st = running.get(slot);
+    if (st) { st.stop = true; st.child?.kill(); running.delete(slot); }
+    relayNetDown(slot, st?.d.port);
+    fs.rmSync(P.join(base, String(slot)), { recursive: true, force: true });
+    log(`relay in slot ${slot} removed`);
+  }
+
+  // Slots left over from an earlier run that the server no longer wants.
+  const leftovers = () => { try { return fs.readdirSync(base).filter((x) => /^\d+$/.test(x)).map(Number); } catch { return []; } };
+  const stopAll = () => { for (const st of running.values()) { st.stop = true; st.child?.kill(); } };
+  process.on('SIGTERM', () => { stopAll(); process.exit(0); });
+  process.on('SIGINT', () => { stopAll(); process.exit(0); });
+
+  let sig = null, backoff = 2000;
+  for (;;) {
+    try {
+      const r = await call('desired', { sig, wait: !!sig && !args.once });
+      sig = r.sig;
+      const want = new Map(r.relays.map((d) => [d.slot, d]));
+      for (const d of want.values()) await ensure(d).catch((e) => log(`relay slot ${d.slot}: ${e.message}`));
+      for (const slot of new Set([...running.keys(), ...leftovers()])) {
+        if (want.has(slot)) continue;
+        if (!running.has(slot)) running.set(slot, { d: { port: r.portBase + slot }, child: null, stop: true }); // left from an earlier run
+        remove(slot);
+      }
+      backoff = 2000;
+      if (args.once) return;
+    } catch (e) {
+      log(`built-in relays: ${e.message}`);
+      if (args.once) process.exit(1);
+      await new Promise((res) => setTimeout(res, backoff));
+      backoff = Math.min(backoff * 2, 60_000);
+    }
+  }
+}
+
 // ---------- commands ----------
 async function register(server) {
   const kp = keypair();
@@ -2385,6 +2549,7 @@ function uninstallService() {
 async function main() {
   switch (cmd) {
     case 'up': return up();
+    case 'relays': return relaysCmd();
     case 'down': teardown(); return log(`interface ${IFACE} removed (state kept; "up" reconnects)`);
     case 'logout': {
       const s = loadState();
@@ -2415,6 +2580,7 @@ Usage:
   meshgate-agent status | down | logout [--iface NAME]
   meshgate-agent install-service --server URL [options]   (after a first "up")
   meshgate-agent uninstall-service
+  meshgate-agent relays --server URL --secret-file FILE   (Linux, root: built-in relays on the server's machine)
 
 On Windows, run from an Administrator PowerShell as: node meshgate-agent.js <command> ...
 

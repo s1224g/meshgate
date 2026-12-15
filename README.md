@@ -103,6 +103,14 @@ Leave SNAT on (the default) when only mesh devices need to reach the LAN. Then t
 
 **Relays:** mark one well-connected machine with a public IP (or a forwarded UDP port) as a relay on its machine page. It forwards traffic between peers that are both behind NAT.
 
+**Built-in relays (automatic).** Servers set up with `deploy/install.sh` relay for every customer on their own, so devices behind home or office routers reach each other with no setup. As soon as a customer has two devices with VPN on, the server's machine starts a relay for that customer, and it removes the relay when the customer no longer needs one.
+
+- Each customer's relay runs in its own Linux network namespace with its own UDP port (41700, 41701, …), so customers never share a network, even though they use the same 100.64.x.x addresses.
+- Devices that can connect directly still do. Only traffic between two devices that are both behind NAT goes through the relay, so that traffic uses the server's bandwidth.
+- Relays don't appear in device lists, counts or billing. The tray's device list shows the devices behind a relay, not the relay itself.
+- Run by the `meshgate-relays` service (`journalctl -u meshgate-relays -f`). To turn it off, leave `MESHGATE_RELAY_SECRET` empty in `/etc/meshgate.env` and re-run the installer.
+- If your cloud provider has its own firewall (for example DigitalOcean Cloud Firewalls), allow inbound **UDP 41700-41999** there. The server's own firewall needs no change.
+
 ## Provider and customers (MSP)
 
 Meshgate can run as a managed service provider's platform. One organization is the **provider** (for example, your IT company), and every other organization is a **customer**.
@@ -369,7 +377,7 @@ agent/meshgate-agent.js  Linux agent: local keygen, register, long-poll, wg sync
 
 This is a working MVP, not a drop-in replacement. Not yet built:
 
-- UDP hole punching and DERP-style relays over HTTPS. Relays here are ordinary WireGuard peers that need a reachable UDP port.
+- UDP hole punching and DERP-style relays over HTTPS. Relays here (including the built-in ones) are ordinary WireGuard peers that need a reachable UDP port.
 - MagicDNS, exit nodes (`0.0.0.0/0`), IPv6, and SSO/OIDC login.
 - Native agents for macOS, iOS and Android. Those devices use static WireGuard configs, which must be re-downloaded when their peers change. (Windows has an agent; see above.)
 - High availability for the control plane. It runs as a single SQLite-backed process. Existing tunnels keep working if it goes down, but changes stop propagating.

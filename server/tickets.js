@@ -211,7 +211,7 @@ function install(deps) {
       ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, t.updated_at DESC LIMIT 500`,
     ...scope, ...(STATUSES.includes(status) ? [status] : []));
     if (!tech) rows = rows.filter((t) => canSee(req.user, t));
-    const machines = db.all('SELECT id, name FROM nodes WHERE tenant_id = ? ORDER BY name', p.tid);
+    const machines = db.all('SELECT id, name FROM nodes WHERE tenant_id = ? AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY name', p.tid);
     return {
       tech, all, role,
       tickets: rows.map((t) => publicTicket(t, tech)),
@@ -334,7 +334,7 @@ function install(deps) {
     const cid = p.cid;
     const tech = isTech(req.user, cid);
     if (cid !== p.tid && !(tech && p.tid === providerId())) throw new HttpError(404, 'organization not found');
-    const devices = db.all('SELECT n.id, n.name, n.os, n.user_id, u.email AS owner FROM nodes n LEFT JOIN users u ON u.id = n.user_id WHERE n.tenant_id = ? AND n.disabled = 0 ORDER BY n.name', cid)
+    const devices = db.all('SELECT n.id, n.name, n.os, n.user_id, u.email AS owner FROM nodes n LEFT JOIN users u ON u.id = n.user_id WHERE n.tenant_id = ? AND n.disabled = 0 AND n.id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY n.name', cid)
       .map((n) => ({ id: n.id, name: n.name, os: n.os, owner: n.owner || '' }));
     return {
       tech,

@@ -192,7 +192,7 @@ function buildNetmap(selfId, ctx) {
 
   const peers = new Map(); // peerId -> { node, prefixes:Set, via:[] }
   const entry = (n) => {
-    if (!peers.has(n.id)) peers.set(n.id, { node: n, prefixes: new Set([`${n.ip}/32`]), via: [] });
+    if (!peers.has(n.id)) peers.set(n.id, { node: n, prefixes: new Set([`${n.ip}/32`]), via: [], viaNodes: [] });
     return peers.get(n.id);
   };
   const selfReach = isReachable(self);
@@ -201,7 +201,7 @@ function buildNetmap(selfId, ctx) {
     const direct = self.is_relay || selfReach || isReachable(peer) || sameNat(self, peer);
     const relay = !direct && relays.find((r) => r.id !== selfId && r.id !== pid);
     const target = relay ? entry(relay) : entry(peer);
-    if (relay) target.via.push(peer.name);
+    if (relay) { target.via.push(peer.name); target.viaNodes.push({ name: peer.name, ip: peer.ip, os: peer.os || '' }); }
     prefixes.forEach((p) => target.prefixes.add(p));
   }
 
@@ -227,6 +227,7 @@ function buildNetmap(selfId, ctx) {
       allowedIps: allowed,
       keepalive: selfReach ? 0 : 25,
       relayFor: p.via,
+      relayed: p.viaNodes, // the devices reached through this relay (for device lists)
     });
   }
   outPeers.sort((a, b) => a.name.localeCompare(b.name));

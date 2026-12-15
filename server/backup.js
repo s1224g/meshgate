@@ -248,7 +248,7 @@ function install(deps) {
   const orphansOf = (tid, repoBytes) => db.all('SELECT id, node_name FROM backup_repos WHERE tenant_id = ? AND id NOT IN (SELECT id FROM nodes)', tid)
     .map((r) => ({ id: r.id, name: r.node_name, removed: true, plans: [], hasBackups: true, available: false, online: false, state: 'blocked', storageBytes: repoBytes?.get(r.id) ?? null }));
   const machinesOf = (tid, plans, repoBytes) => [
-    ...db.all('SELECT id, name, os, last_seen, managed, agent_version FROM nodes WHERE tenant_id = ? AND managed = 1 ORDER BY name', tid).map((n) => machineRow(n, tid, plans, repoBytes)),
+    ...db.all('SELECT id, name, os, last_seen, managed, agent_version FROM nodes WHERE tenant_id = ? AND managed = 1 AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY name', tid).map((n) => machineRow(n, tid, plans, repoBytes)),
     ...orphansOf(tid, repoBytes),
   ];
   const storageInfo = () => { const c = storageConfig(); return c ? { kind: 's3', endpoint: c.endpoint, bucket: c.bucket } : localDir ? { kind: 'disk' } : null; };
@@ -368,7 +368,7 @@ function install(deps) {
   route('POST', '/api/t/:tid/backup/run', ({ req, p }) => {
     requireRole(req, p.tid, 'admin');
     const started = [], skipped = [];
-    for (const n of db.all('SELECT * FROM nodes WHERE tenant_id = ? AND managed = 1 AND disabled = 0 ORDER BY name', p.tid)) {
+    for (const n of db.all('SELECT * FROM nodes WHERE tenant_id = ? AND managed = 1 AND disabled = 0 AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY name', p.tid)) {
       if (!plansFor(n).length) continue;
       try { runNow(n, p.tid, req.user, null); started.push(n.name); } catch (e) { skipped.push({ name: n.name, reason: e.message }); }
     }

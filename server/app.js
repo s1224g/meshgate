@@ -37,7 +37,10 @@ function createApp(opts = {}) {
     // Agents installed as a service replace themselves with this server's agent when it changes.
     agentAutoUpdate: opts.agentAutoUpdate ?? process.env.MESHGATE_AGENT_AUTO_UPDATE !== 'false',
     postmarkApi: opts.postmarkApi ?? null, // tests point this at a stand-in // MAC vendor list (scripts/fetch-oui.js writes server/vendor/oui.txt)
-    geoLookup: opts.geoLookup,  // IP -> approximate location (tests pass a stand-in; default ipinfo.io)
+    geoLookup: opts.geoLookup,
+    // Built-in relays (see server/relays.js): the secret the relay supervisor on this machine uses.
+    relaySecret: opts.relaySecret ?? process.env.MESHGATE_RELAY_SECRET ?? '',
+    relayPortBase: opts.relayPortBase ?? (+process.env.MESHGATE_RELAY_PORT_BASE || 41700),  // IP -> approximate location (tests pass a stand-in; default ipinfo.io)
   };
   const db = open(cfg.dbPath);
   const bus = new EventEmitter();
@@ -51,6 +54,7 @@ function createApp(opts = {}) {
     versions.set(tid, (versions.get(tid) || 0) + 1);
     ctxCache.delete(tid);
     bus.emit(`t:${tid}`);
+    bus.emit('bump', tid);
   };
 
   const audit = (tid, actor, action, target = '', detail = '') =>
@@ -221,7 +225,7 @@ function createApp(opts = {}) {
   }
   // How many of a customer's devices have each service on.
   function serviceCounts(tid) {
-    const nodes = db.all('SELECT id, managed FROM nodes WHERE tenant_id = ? AND disabled = 0', tid);
+    const nodes = db.all('SELECT id, managed FROM nodes WHERE tenant_id = ? AND disabled = 0 AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL)', tid);
     const out = Object.fromEntries(serviceKeys().map((k) => [k, { on: 0, total: 0 }]));
     for (const n of nodes) {
       const f = deviceFeatures(n.id);
@@ -484,7 +488,7 @@ function createApp(opts = {}) {
     if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'provider admins only');
     const now = U.now();
     const customers = db.all('SELECT id, name, slug, created_at FROM tenants WHERE id != ? ORDER BY name', prov).map((t) => {
-      const nodes = db.all('SELECT last_seen FROM nodes WHERE tenant_id = ?', t.id);
+      const nodes = db.all('SELECT last_seen FROM nodes WHERE tenant_id = ? AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL)', t.id);
       const alerts = db.all('SELECT severity FROM mon_alerts WHERE tenant_id = ? AND resolved_at IS NULL', t.id);
       return {
         id: t.id, name: t.name, slug: t.slug, createdAt: t.created_at,
@@ -506,7 +510,7 @@ function createApp(opts = {}) {
     const role = requireRole(req, p.tid, 'member');
     const prov = providerId();
     const t = db.get('SELECT id, name, slug, cidr, created_at FROM tenants WHERE id = ?', p.tid);
-    const nodes = db.all('SELECT last_seen, advertised_routes, approved_routes FROM nodes WHERE tenant_id = ?', p.tid);
+    const nodes = db.all('SELECT last_seen, advertised_routes, approved_routes FROM nodes WHERE tenant_id = ? AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL)', p.tid);
     const pendingRoutes = nodes.reduce((a, n) => a + JSON.parse(n.advertised_routes).filter((r) => !JSON.parse(n.approved_routes).includes(r)).length, 0);
     return {
       ...t, role, isProvider: p.tid === prov, managedBy: prov && p.tid !== prov ? db.get('SELECT name FROM tenants WHERE id = ?', prov)?.name : null,
@@ -549,7 +553,7 @@ function createApp(opts = {}) {
   // ---- nodes
   route('GET', '/api/t/:tid/nodes', ({ req, p }) => {
     requireRole(req, p.tid, 'member');
-    return db.all(`${NODE_SQL} WHERE n.tenant_id = ? ORDER BY n.name`, p.tid).map(parseNode).map(publicNode);
+    return db.all(`${NODE_SQL} WHERE n.tenant_id = ? AND n.id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY n.name`, p.tid).map(parseNode).map(publicNode);
   });
 
   function getNode(tid, nid) {
@@ -1039,7 +1043,7 @@ function createApp(opts = {}) {
       if (!r) throw new HttpError(404, 'no such endpoint');
       const m = r.re.exec(url.pathname);
       const p = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
-      const isAgent = url.pathname.startsWith('/api/agent/') || url.pathname.startsWith('/api/email/inbound/'); // webhooks: authenticated by a secret in the URL, not cookies
+      const isAgent = url.pathname.startsWith('/api/agent/') || url.pathname.startsWith('/api/relay/') || url.pathname.startsWith('/api/email/inbound/'); // webhooks: authenticated by a secret in the URL, not cookies
       // CSRF: browser mutations must carry a custom header (impossible cross-site without CORS).
       if (!isAgent && req.method !== 'GET' && req.headers['x-meshgate'] !== '1') throw new HttpError(403, 'missing x-meshgate header');
       req.user = isAgent ? null : sessionUser(req);
@@ -1090,6 +1094,9 @@ function createApp(opts = {}) {
   hooks.onPoll = monitor.onPoll;
 
   // ---- device security (location, lost mode, lock, wipe, message)
+  // ---- built-in relays (the server's machine relays for every customer)
+  require('./relays').install({ route, db, cfg, HttpError, bad, createNode, bump, audit, U, bus });
+
   const security = require('./security').install({
     route, db, cfg, requireUser, requireRole, canSecure, HttpError, bad, audit, nodeAuth, bus, clientIp, U, ONLINE_MS,
   });

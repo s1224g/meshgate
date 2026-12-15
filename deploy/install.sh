@@ -40,7 +40,7 @@ export DEBIAN_FRONTEND=noninteractive
 
 say "Installing system packages"
 apt-get update -q
-apt-get install -y -q ca-certificates curl git sqlite3 ufw caddy restic msitools wixl
+apt-get install -y -q ca-certificates curl git sqlite3 ufw caddy restic msitools wixl wireguard-tools iptables iproute2
 
 say "Checking Node.js (22.5 or newer)"
 node_ok() { command -v node >/dev/null 2>&1 && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=5)?0:1)'; }
@@ -92,6 +92,10 @@ MESHGATE_SETUP_TOKEN=$SETUP_CODE
 EOF
   umask 022
 fi
+# Built-in relays: a shared secret between the server and the relay supervisor (both on this machine).
+if ! grep -q '^MESHGATE_RELAY_SECRET=' "$ENVF"; then
+  printf '# Built-in relays (VPN traffic between devices behind routers). Leave it empty to turn them off.\nMESHGATE_RELAY_SECRET=%s\n' "$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)" >> "$ENVF"
+fi
 chmod 600 "$ENVF"
 SETUP_CODE="$(sed -n 's/^MESHGATE_SETUP_TOKEN=//p' "$ENVF" | head -n1)"
 
@@ -123,6 +127,32 @@ systemctl daemon-reload
 systemctl enable -q meshgate
 systemctl restart meshgate
 
+say "Installing built-in relays (one per customer, UDP 41700 and up)"
+# Runs as root: it creates a network namespace, a WireGuard interface and NAT rules per customer.
+cat > /etc/systemd/system/meshgate-relays.service <<EOF
+[Unit]
+Description=SBS Command Center built-in VPN relays
+After=network-online.target meshgate.service caddy.service
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=$ENVF
+ExecStart=$NODE $APP/agent/meshgate-agent.js relays --server https://$DOMAIN
+Restart=always
+RestartSec=5
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+if grep -q '^MESHGATE_RELAY_SECRET=.' "$ENVF"; then
+  systemctl enable -q meshgate-relays
+  systemctl restart meshgate-relays
+else
+  systemctl disable -q --now meshgate-relays 2>/dev/null || true
+fi
+
 say "Configuring HTTPS (Caddy) for $DOMAIN"
 {
   if [ -n "$EMAIL" ]; then printf '{\n\temail %s\n}\n\n' "$EMAIL"; fi
@@ -137,7 +167,7 @@ EOF
 systemctl enable -q caddy
 systemctl reload caddy 2>/dev/null || systemctl restart caddy
 
-say "Firewall: allowing SSH, HTTP and HTTPS only"
+say "Firewall: allowing SSH, HTTP and HTTPS (relay ports are forwarded, not opened)"
 ufw allow OpenSSH >/dev/null
 ufw allow 80/tcp >/dev/null
 ufw allow 443 >/dev/null
@@ -184,7 +214,8 @@ if [ -n "$FIRST_ACCOUNT" ]; then
   echo "  Setup code:      $SETUP_CODE   (needed once, for the first account)"
 fi
 echo "  Update later:    bash $APP/deploy/install.sh"
-echo "  Logs:            journalctl -u meshgate -f"
+echo "  Logs:            journalctl -u meshgate -f   (relays: journalctl -u meshgate-relays -f)"
+echo "  Relays:          UDP 41700-41999. If your cloud provider has its own firewall (e.g. DigitalOcean Cloud Firewalls), allow these inbound."
 echo "  Settings:        $ENVF"
 echo "  Backups:         $BACKUPS (daily)"
 echo
