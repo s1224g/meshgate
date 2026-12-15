@@ -534,6 +534,12 @@ async function ensureRestic(server, sha256) {
   fs.renameSync(`${exe}.new`, exe);
 }
 
+// The restic process running now, so "Stop current backups" can end it.
+let resticChild = null, cancelBy = null;
+function cancelBackup(by) {
+  cancelBy = by || 'an admin';
+  if (resticChild) { log(`backup canceled by ${cancelBy}`); try { resticChild.kill(); } catch { /* already gone */ } }
+}
 function runRestic(server, repo, argv, { onLine } = {}) {
   const exe = resticExePath();
   const [bin, pre] = exe.endsWith('.js') ? [process.execPath, [exe]] : [exe, []];
@@ -544,6 +550,7 @@ function runRestic(server, repo, argv, { onLine } = {}) {
       env: { ...process.env, RESTIC_REPOSITORY: repoUrl, RESTIC_PASSWORD: repo.password, RESTIC_CACHE_DIR: P.join(STATE_DIR, 'restic-cache'), RESTIC_PROGRESS_FPS: '0.2' },
       stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     });
+    resticChild = child;
     let out = '', err = '', partial = '';
     child.stdout.on('data', (d) => {
       out += d; partial += d;
@@ -551,8 +558,8 @@ function runRestic(server, repo, argv, { onLine } = {}) {
       if (onLine) for (const l of lines) onLine(l);
     });
     child.stderr.on('data', (d) => { err += d; });
-    child.on('error', (e) => resolve({ code: -1, out, err: e.message }));
-    child.on('close', (code) => resolve({ code, out, err }));
+    child.on('error', (e) => { if (resticChild === child) resticChild = null; resolve({ code: -1, out, err: e.message }); });
+    child.on('close', (code) => { if (resticChild === child) resticChild = null; resolve({ code, out, err }); });
   });
 }
 
@@ -563,6 +570,7 @@ async function runBackup(server, state, config, plan, requestedBy) {
   const { runId } = await report('start', { planId: plan.id, requestedBy });
   log(`backup "${plan.name}" started (${plan.paths.join(', ')})`);
   let status = 'failed', message = '', summary = {};
+  cancelBy = null;
   try {
     await ensureRestic(server, config.resticSha256);
     // First backup for this machine: create its (encrypted) repository.
@@ -577,6 +585,7 @@ async function runBackup(server, state, config, plan, requestedBy) {
     if (WIN) argv.push('--use-fs-snapshot'); // VSS: back up files that are open or locked
     for (const x of plan.excludes || []) argv.push('--exclude', x);
     argv.push(...plan.paths);
+    if (cancelBy) throw new Error('canceled');
     let sum = null, lastError = '';
     const r = await runRestic(server, config.repo, argv, { onLine: (l) => {
       let o; try { o = JSON.parse(l); } catch { return; }
@@ -585,10 +594,12 @@ async function runBackup(server, state, config, plan, requestedBy) {
     } });
     try { const o = JSON.parse(lastLine(r.out)); if (o.message_type === 'summary') sum = o; } catch { /* not JSON */ }
     if (sum) summary = { snapshotId: sum.snapshot_id, filesNew: sum.files_new, filesChanged: sum.files_changed, filesTotal: sum.total_files_processed, bytesTotal: sum.total_bytes_processed, bytesAdded: sum.data_added };
-    if (r.code === 0) status = 'success';
+    if (cancelBy) { status = 'canceled'; message = `Canceled by ${cancelBy}`; }
+    else if (r.code === 0) status = 'success';
     else if (r.code === 3 && sum) { status = 'warning'; message = `some files could not be read${lastError ? ` (${lastError})` : ''}`; }
     else throw new Error(lastError || lastLine(r.err) || `restic exited with ${r.code}`);
-  } catch (e) { message = e.message; }
+  } catch (e) { if (cancelBy) { status = 'canceled'; message = `Canceled by ${cancelBy}`; } else message = e.message; }
+  cancelBy = null;
   await report('finish', { runId, status, message, summary }).catch((e) => log(`could not report backup result: ${e.message}`));
   log(`backup "${plan.name}" ${status}${message ? `: ${message}` : ''}`);
   return status !== 'failed';
@@ -659,6 +670,7 @@ async function backupLoop(state, server) {
         if (job.kind === 'restore') { await runRestore(server, state, config, job); continue; }
         const plan = config?.plans?.find((p) => p.id === job.planId);
         if (plan && config.repo) remember(plan.id, await runBackup(server, state, config, plan, job.requestedBy));
+        if (queue.length === 0) cancelBy = null;
       }
     } catch (e) { log(`backup error: ${e.message}`); }
     busy = false;
@@ -677,7 +689,10 @@ async function backupLoop(state, server) {
       backoff = 2000;
       if (r.config) { config = r.config; hash = r.hash; }
       for (const job of r.jobs || []) {
-        if (job.kind === 'browse') { // answered at once, not behind a running backup
+        if (job.kind === 'cancel') { // drop waiting backups, end the running one
+          for (let i = queue.length - 1; i >= 0; i--) if (queue[i].kind === 'backup') queue.splice(i, 1);
+          if (busy) cancelBackup(job.requestedBy);
+        } else if (job.kind === 'browse') { // answered at once, not behind a running backup
           api(server, '/api/agent/v1/backup/browse', { token: state.nodeToken, body: { reqId: job.reqId, result: browseFolder(job.path) } }).catch((e) => log(`folder list: ${e.message}`));
         } else queue.push(job);
       }

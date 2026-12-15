@@ -1058,7 +1058,7 @@ function createApp(opts = {}) {
   });
 
   // ---- file backup (restic repositories in object storage)
-  const backup = require('./backup').install({ features, route, db, cfg, requireRole, HttpError, bad, audit, nodeAuth, bus, U, server });
+  const backup = require('./backup').install({ features, route, db, cfg, requireRole, requireUser, providerId, providerRole, HttpError, bad, audit, nodeAuth, bus, U, server });
   hooks.backupRest = backup.rest;
 
   // ---- helpdesk tickets

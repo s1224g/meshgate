@@ -27,7 +27,7 @@ const RETENTION_EVERY_MS = 20 * 3600_000;
 const DEFAULT_RETENTION = { daily: 14, weekly: 8, monthly: 12 };
 
 function install(deps) {
-  const { features, route, db, cfg, requireRole, HttpError, bad, audit, nodeAuth, bus, U, server } = deps;
+  const { features, route, db, cfg, requireRole, requireUser, providerId, providerRole, HttpError, bad, audit, nodeAuth, bus, U, server } = deps;
   const secrets = box(loadKey(cfg.dbPath));
   const internalSecret = crypto.randomBytes(24).toString('hex'); // server-side restic: full access
   const agentSeen = new Map();
@@ -207,33 +207,74 @@ function install(deps) {
   const publicPlan = (p) => ({ id: p.id, name: p.name, paths: JSON.parse(p.paths), excludes: JSON.parse(p.excludes), schedule: JSON.parse(p.schedule), retention: JSON.parse(p.retention), nodeIds: JSON.parse(p.node_ids), enabled: !!p.enabled });
   const plansFor = (node) => db.all('SELECT * FROM backup_plans WHERE tenant_id = ? AND enabled = 1', node.tenant_id).filter((p) => JSON.parse(p.node_ids).includes(node.id));
 
+  // One computer's backup state, as the Backup console shows it.
+  function nextBackup(n, plans) {
+    let soonest = null; const daily = [];
+    for (const pl of plans) {
+      const s = pl.schedule || {};
+      if (s.type === 'daily') { daily.push(s.at || '02:00'); continue; }
+      const last = db.get("SELECT status, finished_at FROM backup_runs WHERE node_id = ? AND plan_id = ? AND kind = 'backup' AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1", n.id, pl.id);
+      const at = !last ? U.now() : last.status === 'failed' ? last.finished_at + 3600_000 : last.finished_at + (s.every || 24) * 3600_000;
+      if (soonest === null || at < soonest) soonest = at;
+    }
+    return { at: soonest, daily: [...new Set(daily)].sort() };
+  }
+  function machineRow(n, tid, plans, repoBytes) {
+    const last = db.get("SELECT * FROM backup_runs WHERE repo_id = ? AND kind = 'backup' AND status != 'queued' ORDER BY created_at DESC LIMIT 1", n.id);
+    const ok = db.get("SELECT finished_at FROM backup_runs WHERE repo_id = ? AND kind = 'backup' AND status IN ('success','warning') ORDER BY finished_at DESC LIMIT 1", n.id);
+    const mine = plans.filter((pl) => pl.nodeIds.includes(n.id) && pl.enabled);
+    const backupOn = !!features(n.id, tid).backup;
+    const detail = last ? JSON.parse(last.detail) : {};
+    const lastRun = last && { status: last.status, at: last.finished_at || last.started_at, message: last.message, plan: last.plan_name, ...detail };
+    // Which tab it falls under.
+    const state = !backupOn ? 'blocked' : last?.status === 'running' ? 'running' : detail.canceled ? 'canceled'
+      : last?.status === 'failed' ? 'failure' : !mine.length || !ok ? 'notProtected' : 'ok';
+    return {
+      id: n.id, name: n.name, os: n.os, online: !!n.last_seen && U.now() - n.last_seen < AGENT_SEEN_MS,
+      available: !!agentSeen.get(n.id) && U.now() - agentSeen.get(n.id) < AGENT_SEEN_MS && backupOn,
+      backupOn, plans: plans.filter((pl) => pl.nodeIds.includes(n.id)).map((pl) => pl.id),
+      hasBackups: !!db.get('SELECT 1 FROM backup_repos WHERE id = ?', n.id) && !!ok,
+      last: lastRun, lastSuccessAt: ok?.finished_at || null, state,
+      storageBytes: repoBytes?.get(n.id) ?? null, agentVersion: n.agent_version || null, next: mine.length && backupOn ? nextBackup(n, mine) : null,
+    };
+  }
+  // Storage per computer: from the (slow) storage listing, refreshed in the background, never awaited by a page.
+  let usageRunning = false;
+  const cachedRepoBytes = () => {
+    if (U.now() - usageCache.at >= 6 * 3600_000 && !usageRunning) { usageRunning = true; usage().catch(() => {}).finally(() => { usageRunning = false; }); }
+    return usageCache.repos || null;
+  };
+  const tenantPlans = (tid) => db.all('SELECT * FROM backup_plans WHERE tenant_id = ? ORDER BY name', tid).map(publicPlan);
+  const orphansOf = (tid, repoBytes) => db.all('SELECT id, node_name FROM backup_repos WHERE tenant_id = ? AND id NOT IN (SELECT id FROM nodes)', tid)
+    .map((r) => ({ id: r.id, name: r.node_name, removed: true, plans: [], hasBackups: true, available: false, online: false, state: 'blocked', storageBytes: repoBytes?.get(r.id) ?? null }));
+  const machinesOf = (tid, plans, repoBytes) => [
+    ...db.all('SELECT id, name, os, last_seen, managed, agent_version FROM nodes WHERE tenant_id = ? AND managed = 1 ORDER BY name', tid).map((n) => machineRow(n, tid, plans, repoBytes)),
+    ...orphansOf(tid, repoBytes),
+  ];
+  const storageInfo = () => { const c = storageConfig(); return c ? { kind: 's3', endpoint: c.endpoint, bucket: c.bucket } : localDir ? { kind: 'disk' } : null; };
+  const latestAgent = () => { try { return /const VERSION = '([^']+)'/.exec(fs.readFileSync(path.join(__dirname, '..', 'agent', 'meshgate-agent.js'), 'utf8'))[1]; } catch { return null; } };
+
   route('GET', '/api/t/:tid/backup', ({ req, p }) => {
     requireRole(req, p.tid, 'admin');
-    const plans = db.all('SELECT * FROM backup_plans WHERE tenant_id = ? ORDER BY name', p.tid).map(publicPlan);
-    const nodes = db.all('SELECT id, name, os, last_seen, managed FROM nodes WHERE tenant_id = ? AND managed = 1 ORDER BY name', p.tid);
-    const machine = (n) => {
-      const last = db.get("SELECT * FROM backup_runs WHERE repo_id = ? AND kind = 'backup' AND status != 'queued' ORDER BY created_at DESC LIMIT 1", n.id);
-      const ok = db.get("SELECT finished_at, detail FROM backup_runs WHERE repo_id = ? AND kind = 'backup' AND status IN ('success','warning') ORDER BY finished_at DESC LIMIT 1", n.id);
-      return {
-        id: n.id, name: n.name, os: n.os, online: !!n.last_seen && U.now() - n.last_seen < AGENT_SEEN_MS,
-        available: !!agentSeen.get(n.id) && U.now() - agentSeen.get(n.id) < AGENT_SEEN_MS && features(n.id, p.tid).backup,
-        backupOn: features(n.id, p.tid).backup,
-        plans: plans.filter((pl) => pl.nodeIds.includes(n.id)).map((pl) => pl.id),
-        hasBackups: !!db.get('SELECT 1 FROM backup_repos WHERE id = ?', n.id) && !!ok,
-        last: last && { status: last.status, at: last.finished_at || last.started_at, message: last.message, plan: last.plan_name, ...JSON.parse(last.detail) },
-        lastSuccessAt: ok?.finished_at || null,
-      };
-    };
-    // Removed machines whose backups are still kept.
-    const orphans = db.all('SELECT id, node_name FROM backup_repos WHERE tenant_id = ? AND id NOT IN (SELECT id FROM nodes)', p.tid)
-      .map((r) => ({ id: r.id, name: r.node_name, removed: true, plans: [], hasBackups: true, available: false, online: false }));
+    const plans = tenantPlans(p.tid);
+    const repoBytes = cachedRepoBytes();
     const runs = db.all('SELECT * FROM backup_runs WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 50', p.tid).map(publicRun);
-    const c = storageConfig();
-    return {
-      storage: c ? { kind: 's3', endpoint: c.endpoint, bucket: c.bucket } : localDir ? { kind: 'disk' } : null,
-      resticOnServer: resticAvailable(), plans, machines: [...nodes.map(machine), ...orphans], runs,
-    };
+    return { storage: storageInfo(), resticOnServer: resticAvailable(), plans, machines: machinesOf(p.tid, plans, repoBytes), runs, latestAgent: latestAgent() };
   });
+
+  // Every customer's computers in one list (provider admins).
+  route('GET', '/api/provider/backup', ({ req }) => {
+    const u = requireUser(req);
+    if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'provider admins only');
+    const prov = providerId();
+    const repoBytes = cachedRepoBytes();
+    const groups = db.all('SELECT id, name FROM tenants ORDER BY name').map((t) => {
+      const plans = tenantPlans(t.id);
+      return { id: t.id, name: t.name, provider: t.id === prov, plans: plans.length, machines: machinesOf(t.id, plans, repoBytes) };
+    });
+    return { storage: storageInfo(), resticOnServer: resticAvailable(), groups, latestAgent: latestAgent() };
+  });
+
   const publicRun = (r) => ({ id: r.id, machine: r.node_name, nodeId: r.node_id, plan: r.plan_name, kind: r.kind, status: r.status, requestedBy: r.requested_by, message: r.message, createdAt: r.created_at, startedAt: r.started_at, finishedAt: r.finished_at, ...JSON.parse(r.detail) });
 
   route('POST', '/api/t/:tid/backup/plans', ({ req, p, body }) => {
@@ -294,6 +335,35 @@ function install(deps) {
     if (!n) throw new HttpError(404, 'machine not found');
     return { ok: true, plans: runNow(n, p.tid, req.user, body.planId ? String(body.planId) : null) };
   });
+  // Stop: drop its waiting backups and end the one running now (reported as canceled).
+  route('POST', '/api/t/:tid/backup/machines/:nid/cancel', ({ req, p }) => {
+    requireRole(req, p.tid, 'admin');
+    const n = db.get('SELECT * FROM nodes WHERE id = ? AND tenant_id = ?', p.nid, p.tid);
+    if (!n) throw new HttpError(404, 'machine not found');
+    const left = (jobs.get(n.id) || []).filter((j) => j.kind !== 'backup');
+    jobs.set(n.id, left);
+    queueJob(n, { kind: 'cancel', requestedBy: req.user.email });
+    audit(p.tid, req.user.email, 'backup.cancel', n.name, '');
+    return { ok: true };
+  });
+  // Take a machine out of every plan; its backups are kept (restore stays possible).
+  route('POST', '/api/t/:tid/backup/machines/:nid/remove', ({ req, p }) => {
+    requireRole(req, p.tid, 'admin');
+    const n = db.get('SELECT * FROM nodes WHERE id = ? AND tenant_id = ?', p.nid, p.tid);
+    if (!n) throw new HttpError(404, 'machine not found');
+    const changed = [];
+    for (const pl of db.all('SELECT * FROM backup_plans WHERE tenant_id = ?', p.tid)) {
+      const ids = JSON.parse(pl.node_ids);
+      if (!ids.includes(n.id)) continue;
+      db.run('UPDATE backup_plans SET node_ids = ? WHERE id = ?', JSON.stringify(ids.filter((x) => x !== n.id)), pl.id);
+      changed.push(pl.name);
+    }
+    db.run("UPDATE mon_alerts SET resolved_at = ?, resolved_by = 'removed from backup' WHERE node_id = ? AND key LIKE 'backup%' AND resolved_at IS NULL", U.now(), n.id);
+    audit(p.tid, req.user.email, 'backup.remove', n.name, changed.length ? `removed from ${changed.join(', ')}; backups kept` : 'was in no plan');
+    bus.emit(`backup:${n.id}`);
+    return { ok: true, plans: changed };
+  });
+
   // Back up every machine of the organization that has a plan, now.
   route('POST', '/api/t/:tid/backup/run', ({ req, p }) => {
     requireRole(req, p.tid, 'admin');
@@ -481,10 +551,11 @@ function install(deps) {
     const n = nodeAuth(req);
     const run = db.get('SELECT * FROM backup_runs WHERE id = ? AND node_id = ?', String(body.runId), n.id);
     if (!run) throw new HttpError(404, 'unknown run');
+    const canceled = body.status === 'canceled'; // stored as failed + canceled (the table predates it)
     const status = ['success', 'warning', 'failed'].includes(body.status) ? body.status : 'failed';
     const s = body.summary || {};
     const num = (v) => (Number.isFinite(+v) && +v >= 0 ? Math.round(+v) : null);
-    const detail = { ...JSON.parse(run.detail), ...(run.kind === 'backup' ? {
+    const detail = { ...JSON.parse(run.detail), ...(canceled ? { canceled: true } : {}), ...(run.kind === 'backup' ? {
       snapshot: /^[a-f0-9]{8,64}$/.test(String(s.snapshotId || '')) ? s.snapshotId : null,
       filesNew: num(s.filesNew), filesChanged: num(s.filesChanged), bytesAdded: num(s.bytesAdded), filesTotal: num(s.filesTotal), bytesTotal: num(s.bytesTotal),
     } : { filesRestored: num(s.filesRestored) }) };
@@ -492,7 +563,7 @@ function install(deps) {
       status, String(body.message || '').slice(0, 500), JSON.stringify(detail), U.now(), run.id);
     if (run.kind === 'backup') {
       const key = `backup:${run.plan_id}`;
-      if (status === 'failed') openAlert(n, key, 'critical', `Backup "${run.plan_name}" failed: ${String(body.message || 'unknown error').slice(0, 160)}`);
+      if (canceled) { /* stopped on purpose: no alert */ } else if (status === 'failed') openAlert(n, key, 'critical', `Backup "${run.plan_name}" failed: ${String(body.message || 'unknown error').slice(0, 160)}`);
       else {
         resolveAlert(n.id, key);
         resolveAlert(n.id, `backup-stale:${run.plan_id}`);
@@ -592,7 +663,7 @@ function install(deps) {
   let usageCache = { at: 0, map: new Map() };
   async function usage() {
     if (U.now() - usageCache.at < 6 * 3600_000) return usageCache.map;
-    const map = new Map();
+    const map = new Map(), repos = new Map();
     let st;
     try { st = storage(); } catch { return map; } // storage not configured
     for (const r of db.all('SELECT id, tenant_id FROM backup_repos')) {
@@ -602,8 +673,9 @@ function install(deps) {
       }
       try { bytes += (await st.head(`${r.tenant_id}/${r.id}/config`)) || 0; } catch { /* none */ }
       map.set(r.tenant_id, (map.get(r.tenant_id) || 0) + bytes);
+      repos.set(r.id, bytes);
     }
-    usageCache = { at: U.now(), map };
+    usageCache = { at: U.now(), map, repos };
     return map;
   }
 
