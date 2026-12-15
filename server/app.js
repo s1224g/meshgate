@@ -251,12 +251,12 @@ function createApp(opts = {}) {
     res.end(data);
   }
 
-  function readBody(req) {
+  function readBody(req, max = 1_000_000) {
     return new Promise((resolve, reject) => {
       let size = 0; const chunks = [];
       req.on('data', (c) => {
         size += c.length;
-        if (size > 1_000_000) { reject(new HttpError(413, 'body too large')); req.destroy(); return; }
+        if (size > max) { reject(new HttpError(413, 'body too large')); req.destroy(); return; }
         chunks.push(c);
       });
       req.on('end', () => {
@@ -358,10 +358,10 @@ function createApp(opts = {}) {
 
   // ---------- routes ----------
   const routes = [];
-  const route = (method, pattern, handler) => {
+  const route = (method, pattern, handler, opts = {}) => {
     const keys = [];
     const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
-    routes.push({ method, re, keys, handler });
+    routes.push({ method, re, keys, handler, maxBody: opts.maxBody });
   };
 
   // ---- public / auth
@@ -1034,7 +1034,7 @@ function createApp(opts = {}) {
       // CSRF: browser mutations must carry a custom header (impossible cross-site without CORS).
       if (!isAgent && req.method !== 'GET' && req.headers['x-meshgate'] !== '1') throw new HttpError(403, 'missing x-meshgate header');
       req.user = isAgent ? null : sessionUser(req);
-      const body = req.method === 'GET' ? {} : await readBody(req);
+      const body = req.method === 'GET' ? {} : await readBody(req, r.maxBody);
       const out = await r.handler({ req, res, p, body, url });
       if (out !== undefined && !res.headersSent) send(res, 200, out);
     } catch (e) {

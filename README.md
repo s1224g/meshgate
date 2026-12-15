@@ -195,6 +195,15 @@ Each customer row on **Customers** (and the customer's **Settings → Services**
 
 ## Tickets
 
+**New ticket** opens a full page, laid out like Atera's:
+- **Requester:** Customer, then Contact (search by name or email; **+ Add contact** for people without a login), then Device (the contact's own devices listed first).
+- **Ticket details:** Title, a Description with bold/italic/underline/strike, lists and links, and attachments (up to 10 MB each).
+- **Time and scheduling:** "Include ticket creation in work time" (the clock counts while you type), plus a due date under **Schedule ticket**.
+- **Assignment:** Group (add your own) and technician.
+- **Ticket properties:** Type (Incident, Problem, Request, Change), Priority (Low, Medium, High, Critical) and Impact.
+
+The footer lists the required fields still missing. On a ticket, technicians also change the group, type, impact and due date, log work time, and attach files (optionally internal). Customers see neither internal files nor work time.
+
 A helpdesk built into the console. Technicians (the provider's admins and owners) see every customer's tickets under **Tickets**. They assign tickets, set status and priority, and write **internal notes** that customers never see. Customers with a login open tickets and follow their own (a customer's admins see all of their organization's), and they can reply, mark tickets solved or reopen them. A customer reply reopens a ticket that is waiting on them.
 
 Tickets also come from:
