@@ -163,5 +163,27 @@ rt.listenOrExplain(server, port, undefined, async () => {
   const pr = await call('PUT', '/api/billing/prices', { prices: { vpn: 2, remote: 3, backup: 4, storage: 0.05, network: 3 }, addons: [{ name: 'DriveStrike', price: 2.5, unit: 'device' }] });
   await call('PUT', `/api/billing/customers/${globex}`, { overrides: { remote: { price: 2.5 } } });
   await call('PUT', `/api/t/${globex}/features`, { [pr.addons[0].id]: true }); // DriveStrike on for all of Globex's devices
+  // Backup history, so the Backup console shows every state.
+  await call('POST', '/api/tenants', { name: 'Initech (customer)' }); // a customer with no computers yet
+  const nodesByName = Object.fromEntries(db.all('SELECT id, name, tenant_id FROM nodes').map((n) => [n.name, n]));
+  const pick = (...names) => names.map((x) => nodesByName[x]).filter(Boolean);
+  const mkPlan = async (tid, name, ns, schedule) => (await call('POST', `/api/t/${tid}/backup/plans`, { name, paths: ['C:\\Users'], schedule, nodeIds: ns.map((n) => n.id) }));
+  const acmeNodes = pick('dana-thinkpad', 'dana-macbook', 'db-primary', 'build-runner');
+  const acmePlan = await mkPlan(acme, 'Documents', acmeNodes, { type: 'hours', every: 4 });
+  const gx = db.all('SELECT id, name, tenant_id FROM nodes WHERE tenant_id = ?', globex);
+  const gxPlan = gx.length ? await mkPlan(globex, 'Nightly', gx, { type: 'daily', at: '02:00' }) : null;
+  const H = 3600_000, now = Date.now();
+  const run = (n, plan, status, startedAgo, mins, extra = {}, message = '') => {
+    db.run("INSERT OR IGNORE INTO backup_repos (id, tenant_id, node_name, password_enc, agent_secret_enc, created_at) VALUES (?,?,?,'x','x',?)", n.id, n.tenant_id, n.name, now - 90 * 24 * H);
+    db.run(`INSERT INTO backup_runs (id, tenant_id, repo_id, node_id, node_name, plan_id, plan_name, kind, status, requested_by, detail, message, created_at, started_at, finished_at)
+      VALUES (?,?,?,?,?,?,?,'backup',?,'schedule',?,?,?,?,?)`, `brn_demo${Math.random().toString(36).slice(2, 10)}`, n.tenant_id, n.id, n.id, n.name, plan.id, plan.name, status,
+      JSON.stringify({ filesTotal: 18234, bytesTotal: 41e9, bytesAdded: 2.1e8, ...extra }), message, now - startedAgo, now - startedAgo, status === 'running' ? null : now - startedAgo + mins * 60_000);
+  };
+  const [tp, mb, db1, br] = acmeNodes;
+  if (tp) { run(tp, acmePlan, 'success', 30 * H, 12); run(tp, acmePlan, 'success', 2 * H, 6); }
+  if (mb) { run(mb, acmePlan, 'success', 26 * H, 9); run(mb, acmePlan, 'failed', 3 * H, 1, {}, 'unable to open C:\\Users\\dana\\NTUSER.DAT: access denied'); }
+  if (db1) { run(db1, acmePlan, 'success', 5 * H, 20); run(db1, acmePlan, 'running', 0.1 * H, 0); }
+  if (br) { run(br, acmePlan, 'success', 9 * H, 4); run(br, acmePlan, 'failed', 1 * H, 2, { canceled: true }, 'Canceled by admin@acme.com'); }
+  if (gxPlan) for (const n of gx) run(n, gxPlan, 'success', 15 * H, 14);
   console.log(`\nDemo is running — open http://localhost:${port} in your browser\nSign in as admin@acme.com / demo-password   (Ctrl+C to stop)\n`);
 });

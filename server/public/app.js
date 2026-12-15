@@ -210,6 +210,11 @@ const ICON = {
   backup: () => [svg('path', { d: 'M7.2 17.5a4 4 0 0 1-.5-8A5.5 5.5 0 0 1 17.3 9a3.8 3.8 0 0 1 .3 8.5' }), svg('path', { d: 'M12 12v8M9 14.8l3-3 3 3' })],
   admin: () => [svg('path', { d: 'M4 7h4.5M12.5 7H20M4 17h9.5M17.5 17H20' }), svg('circle', { cx: 10.5, cy: 7, r: 2 }), svg('circle', { cx: 15.5, cy: 17, r: 2 })],
   add: () => [svg('path', { d: 'M12 5v14M5 12h14' })],
+  search: () => [svg('circle', { cx: 11, cy: 11, r: 6.5 }), svg('path', { d: 'm20 20-4.2-4.2' })],
+  stop: () => [svg('circle', { cx: 12, cy: 12, r: 8.5 }), svg('rect', { x: 9.2, y: 9.2, width: 5.6, height: 5.6, rx: 1 })],
+  trash: () => [svg('path', { d: 'M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5' })],
+  refresh: () => [svg('path', { d: 'M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4' })],
+  chevdown: () => [svg('path', { d: 'M6 9.5l6 6 6-6' })],
   lock: () => [svg('rect', { x: 5, y: 10.5, width: 14, height: 10, rx: 2 }), svg('path', { d: 'M8 10.5V8a4 4 0 0 1 8 0v2.5M12 14.5v2.5' })],
   tag: () => [svg('path', { d: 'M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8-9 9z' }), svg('circle', { cx: 8, cy: 8, r: 1.3 })],
   billing: () => [svg('rect', { x: 3, y: 6, width: 18, height: 13, rx: 2 }), svg('path', { d: 'M3 10h18M16 14.5h2' }), svg('path', { d: 'M6 6V5a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 18 5v1' })],
@@ -1001,6 +1006,192 @@ const fmtRetention = (r) => [r.daily && `${r.daily} daily`, r.weekly && `${r.wee
 const showPath = (p) => (/^\/[A-Za-z](\/|$)/.test(p) ? `${p[1]}:\\${p.slice(3).replace(/\//g, '\\')}` : p);
 const runChip = (st) => h('span', { class: `chip ${st === 'success' ? 'ok' : st === 'warning' ? 'warn' : st === 'failed' ? 'bad' : ''}` }, st);
 
+// ---------- Backup console: computers grouped by customer, status tabs, bulk actions ----------
+const staffAll = (t) => t.isProvider && (state.me.user.superadmin || state.me.provider?.staff);
+const bkUI = { tab: 'all', q: '', open: {}, sort: 'name', dir: 1, sel: new Set(), allOpen: null };
+const BK_TABS = [['all', 'All'], ['failure', 'Failure'], ['canceled', 'Canceled'], ['notProtected', 'Not Protected'], ['blocked', 'Blocked']];
+const BK_STATE = {
+  ok: ['ok', 'Succeeded'], running: ['run', 'Backing up…'], failure: ['bad', 'Failed'], canceled: ['', 'Canceled'],
+  notProtected: ['warn', 'Not protected'], blocked: ['off', 'Blocked'],
+};
+function bkStatusText(m) {
+  if (m.removed) return 'Computer removed; backups kept';
+  if (m.state === 'blocked') return 'Backup is switched off';
+  if (m.state === 'notProtected') return !m.plans.length ? 'No backup plan' : 'Never backed up';
+  if (m.state === 'ok' && m.last?.status === 'warning') return 'Some files skipped';
+  if (m.state === 'failure' || m.state === 'canceled') return m.last?.message || '';
+  return '';
+}
+function bkNext(m) {
+  if (!m.next) return '—';
+  const parts = [];
+  if (m.next.at) parts.push(m.next.at <= Date.now() + 60_000 ? 'Due now' : fmtWhen(m.next.at));
+  if (m.next.daily.length) parts.push(`Daily ${m.next.daily.join(', ')}`);
+  return parts.join(' · ') || '—';
+}
+const fmtWhen = (t) => {
+  const d = new Date(t), now = new Date();
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return `Today ${time}`;
+  const tm = new Date(now); tm.setDate(now.getDate() + 1);
+  if (d.toDateString() === tm.toDateString()) return `Tomorrow ${time}`;
+  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${time}`;
+};
+
+function backupConsole(t, groups, opts) {
+  const box = h('div', { class: 'bk' });
+  const key = (g, m) => `${g.id}:${m.id}`;
+  const vis = (m) => !m.removed || m.hasBackups;
+  const match = (m) => {
+    const q = bkUI.q.trim().toLowerCase();
+    return !q || m.name.toLowerCase().includes(q) || (m.os || '').toLowerCase().includes(q);
+  };
+  const inTab = (m, tab) => tab === 'all' || m.state === tab;
+  const groupOf = new Map();
+  for (const g of groups) for (const m of g.machines) groupOf.set(key(g, m), { g, m });
+  const sortVal = {
+    name: (m) => m.name.toLowerCase(), computer: (m) => (m.online ? 0 : 1), backup: (m) => m.state, storage: (m) => -(m.storageBytes || 0),
+    version: (m) => m.agentVersion || '', last: (m) => -(m.last?.at || 0), next: (m) => m.next?.at || Infinity,
+  };
+  const ctx = (g) => (g.id === t.id ? t : { id: g.id, name: g.name });
+
+  async function runFor(list, what) {
+    let done = 0; const fails = [];
+    for (const { g, m } of list) {
+      try { await api('POST', `/api/t/${g.id}/backup/machines/${m.id}/${what}`, {}); done++; } catch (e) { fails.push(`${m.name}: ${e.message}`); }
+    }
+    return { done, fails };
+  }
+  const selected = () => [...bkUI.sel].map((k) => groupOf.get(k)).filter(Boolean);
+  async function setupBackup(g, m) {
+    const d2 = g.id === t.id ? null : await api('GET', `/api/t/${g.id}/backup`);
+    const nodes = g.id === t.id ? opts.thisNodes : (await api('GET', `/api/t/${g.id}/nodes`)).filter((x) => x.managed)
+      .map((x) => ({ ...x, available: !!d2.machines.find((y) => y.id === x.id)?.available }));
+    planModal(ctx(g), null, nodes, { name: `${m.name} backup`, nodeIds: [m.id], paths: ['C:\\Users'], runNow: m.available ? m.id : null });
+  }
+
+  function draw() {
+    const counts = Object.fromEntries(BK_TABS.map(([k]) => [k, 0]));
+    for (const g of groups) for (const m of g.machines) if (vis(m) && match(m)) { counts.all++; if (counts[m.state] != null) counts[m.state]++; }
+    const total = groups.reduce((n, g) => n + g.machines.filter((m) => vis(m) && !m.removed).length, 0);
+    const sel = selected();
+    const outdated = sel.filter(({ m }) => m.agentVersion && opts.latestAgent && m.agentVersion !== opts.latestAgent);
+    const tb = (ic, label, title, fn, disabled) => h('button', { class: 'bk-tool', disabled, title, onclick: action(fn) }, icon(ic), label);
+    const toolbar = h('div', { class: 'bk-toolbar' },
+      tb('backup', 'Back up now', 'Back up the selected computers now', async () => {
+        const r = await runFor(sel.filter(({ m }) => m.plans.length), 'run');
+        const noPlan = sel.filter(({ m }) => !m.plans.length).length;
+        toast(`Backing up ${r.done} computer${r.done === 1 ? '' : 's'}${noPlan ? ` · ${noPlan} without a plan skipped` : ''}${r.fails.length ? ` · ${r.fails.join('; ')}` : ''}`);
+        setTimeout(reload, 2500);
+      }, !sel.length),
+      tb('stop', 'Stop all current backups', 'Stop the backups running on the selected computers (or on every computer if none is selected)', async () => {
+        const list = sel.length ? sel : [...groupOf.values()].filter(({ m }) => m.state === 'running');
+        if (!list.length) return toast('No backups are running');
+        if (!confirm(`Stop the backups running on ${list.length} computer${list.length === 1 ? '' : 's'}?`)) return;
+        const r = await runFor(list, 'cancel');
+        toast(`Stopping backups on ${r.done} computer${r.done === 1 ? '' : 's'}${r.fails.length ? ` · ${r.fails.join('; ')}` : ''}`);
+        setTimeout(reload, 3000);
+      }, false),
+      tb('trash', 'Remove from backup', 'Take the selected computers out of their backup plans. Their backups are kept and can still be restored.', async () => {
+        if (!confirm(`Take ${sel.length} computer${sel.length === 1 ? '' : 's'} out of backup? Scheduled backups stop; existing backups are kept and can still be restored.`)) return;
+        const r = await runFor(sel, 'remove');
+        bkUI.sel.clear(); toast(`${r.done} removed from backup${r.fails.length ? ` · ${r.fails.join('; ')}` : ''}`); reload();
+      }, !sel.length),
+      tb('refresh', 'Update backup agent', 'Agents update themselves within a minute of a server update. Agents older than 1.1.0 need one reinstall.', async () => {
+        const old = outdated.filter(({ m }) => m.agentVersion < '1.1.0');
+        toast(old.length ? `${old.map(({ m }) => m.name).join(', ')}: too old to update itself; reinstall once with the customer's installer.` : 'Agents update themselves automatically; the selected ones will within a minute.');
+      }, !outdated.length),
+      h('span', { class: 'bk-selcount' }, sel.length ? `${sel.length} selected` : ''));
+    const tabs = h('div', { class: 'bk-tabs' }, BK_TABS.map(([k, label]) => h('button', { class: `bk-tab ${bkUI.tab === k ? 'on' : ''}`, onclick: () => { bkUI.tab = k; draw(); } }, `${label} (${counts[k]})`)));
+    const search = h('input', { type: 'search', class: 'bk-search', placeholder: 'Search computers', value: bkUI.q });
+    search.addEventListener('input', () => { bkUI.q = search.value; draw(); const s = box.querySelector('.bk-search'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); });
+
+    const filtering = bkUI.tab !== 'all' || bkUI.q.trim();
+    const shown = groups.map((g) => ({ g, ms: g.machines.filter((m) => vis(m) && match(m) && inTab(m, bkUI.tab)) }))
+      .filter(({ g, ms }) => ms.length || !filtering);
+    const sortBy = sortVal[bkUI.sort];
+    for (const x of shown) x.ms.sort((a, b) => { const p = sortBy(a), q = sortBy(b); return (p < q ? -1 : p > q ? 1 : a.name.localeCompare(b.name)) * bkUI.dir; });
+    const single = groups.length === 1;
+    const isOpen = (g) => single || bkUI.q.trim() || (bkUI.open[g.id] ?? bkUI.allOpen ?? (bkUI.tab !== 'all'));
+    const allKeys = shown.flatMap(({ g, ms }) => ms.map((m) => key(g, m)));
+    const check = (keys) => {
+      const on = keys.length > 0 && keys.every((k) => bkUI.sel.has(k)), some = keys.some((k) => bkUI.sel.has(k));
+      const c = h('input', { type: 'checkbox', checked: on, disabled: !keys.length, onclick: (e) => e.stopPropagation() });
+      c.indeterminate = some && !on;
+      c.addEventListener('change', () => { for (const k of keys) c.checked ? bkUI.sel.add(k) : bkUI.sel.delete(k); draw(); });
+      return c;
+    };
+    const chev = (open) => h('span', { class: `bk-chev ${open ? 'open' : ''}` }, icon('chevdown'));
+    const COLS = [['name', 'Name'], ['computer', 'Computer Status'], ['backup', 'Backup Status'], ['storage', 'Storage Usage'], ['version', 'Version'], ['last', 'Last Backup'], ['next', 'Next Backup']];
+    const head = h('tr', {}, h('th', { class: 'bk-cb' }), COLS.map(([k, label]) => h('th', { class: `bk-sort ${bkUI.sort === k ? 'on' : ''}`, onclick: () => { bkUI.dir = bkUI.sort === k ? -bkUI.dir : 1; bkUI.sort = k; draw(); } },
+      label, bkUI.sort === k ? h('span', { class: 'bk-arrow' }, bkUI.dir > 0 ? '↑' : '↓') : null)), h('th', {}));
+    const rows = [];
+    if (!single) {
+      const anyOpen = shown.some(({ g }) => isOpen(g));
+      rows.push(h('tr', { class: 'bk-group bk-all', onclick: () => { bkUI.allOpen = !anyOpen; bkUI.open = {}; draw(); } },
+        h('td', { class: 'bk-cb' }, check(allKeys)), h('td', { colspan: 7 }, h('b', {}, opts.provider ? 'All Computers' : 'All computers'), h('span', { class: 'bk-badge' }, String(allKeys.length))),
+        h('td', { class: 'bk-end' }, chev(anyOpen))));
+    }
+    for (const { g, ms } of shown) {
+      const keys = ms.map((m) => key(g, m));
+      const open = isOpen(g);
+      if (!single) {
+        rows.push(ms.length || filtering
+          ? h('tr', { class: 'bk-group', onclick: () => { bkUI.open[g.id] = !open; draw(); } },
+            h('td', { class: 'bk-cb' }, check(keys)), h('td', { colspan: 7 }, h('span', { class: 'bk-gname' }, g.name), h('span', { class: 'bk-badge' }, String(ms.length)),
+              g.provider ? h('span', { class: 'sub' }, ' (your organization)') : null),
+            h('td', { class: 'bk-end' }, chev(open)))
+          : h('tr', { class: 'bk-group bk-none' }, h('td', { class: 'bk-cb' }, h('input', { type: 'checkbox', disabled: true })), h('td', { colspan: 8 }, h('span', { class: 'bk-gname' }, g.name), ' ', h('i', { class: 'sub' }, '(No computers found in the group)'))));
+      }
+      if (!open) continue;
+      for (const m of ms) {
+        const k = key(g, m);
+        const [cls, label] = BK_STATE[m.state] || ['', m.state];
+        const st = bkStatusText(m);
+        const why = m.removed ? '' : m.state === 'blocked' ? 'Backup is off: switch on its Backup icon (Devices)' : !opts.storage ? 'Backup storage is not set up yet (Settings)' : !m.available ? `${m.name} is offline` : '';
+        const old = m.agentVersion && opts.latestAgent && m.agentVersion !== opts.latestAgent;
+        rows.push(h('tr', { class: `bk-row ${bkUI.sel.has(k) ? 'sel' : ''}` },
+          h('td', { class: 'bk-cb' }, check([k])),
+          h('td', {}, h('div', { class: 'name' }, m.name), h('div', { class: 'sub' }, m.removed ? 'removed' : m.os || '')),
+          h('td', {}, m.removed ? h('span', { class: 'sub' }, '—') : h('span', { class: 'bk-online' }, h('span', { class: `dot ${m.online ? 'on' : ''}` }), m.online ? 'Online' : 'Offline')),
+          h('td', {}, h('span', { class: `bk-state ${cls}` }, label), st ? h('div', { class: 'sub bk-why', title: st }, st) : null),
+          h('td', {}, m.storageBytes != null ? fmtBytes(m.storageBytes) : m.hasBackups && opts.storage ? h('span', { class: 'sub', title: 'Counted every few hours' }, 'counting…') : h('span', { class: 'sub' }, '—')),
+          h('td', {}, m.agentVersion || h('span', { class: 'sub' }, '—'), old ? h('div', { class: 'sub', title: m.agentVersion < '1.1.0' ? 'Too old to update itself: reinstall once' : 'Updates itself shortly' }, m.agentVersion < '1.1.0' ? 'reinstall to update' : `updating to ${opts.latestAgent}`) : null),
+          h('td', {}, m.last?.at ? [h('div', {}, fmtWhen(m.last.at)), h('div', { class: 'sub' }, ago(m.last.at))] : h('span', { class: 'sub' }, 'never')),
+          h('td', {}, bkNext(m)),
+          h('td', { class: 'bk-actions' }, m.removed ? null : !m.plans.length
+            ? h('button', { class: 'sm', title: why || 'Choose folders and a schedule', onclick: action(() => setupBackup(g, m)) }, why ? 'Set up…' : 'Back up…')
+            : m.state === 'running'
+              ? h('button', { class: 'sm', onclick: action(async () => { await api('POST', `/api/t/${g.id}/backup/machines/${m.id}/cancel`, {}); toast(`Stopping the backup on ${m.name}`); setTimeout(reload, 3000); }) }, 'Stop')
+              : h('span', { title: why }, h('button', { class: 'sm', disabled: !!why, onclick: action(async () => { const r = await api('POST', `/api/t/${g.id}/backup/machines/${m.id}/run`, {}); toast(`Backup started on ${m.name}: ${r.plans.join(', ')}`); setTimeout(reload, 2500); }), title: 'Back up now' }, 'Back up')),
+          m.hasBackups ? h('button', { class: 'sm ghost', disabled: !opts.resticOnServer, onclick: () => browseModal(ctx(g), m, g.machines) }, 'Restore') : null)));
+      }
+    }
+    if (!rows.length) rows.push(h('tr', {}, h('td', { colspan: 9, class: 'empty' }, filtering ? 'No computers match.' : 'No computers with the agent yet.')));
+    box.replaceChildren(
+      h('div', { class: 'bk-head' }, h('h2', {}, 'Computers'), h('span', { class: 'bk-total' }, `Total Computers / Servers: ${total}`), h('label', { class: 'bk-searchbox' }, icon('search'), search)),
+      toolbar, tabs,
+      h('div', { class: 'bk-tablewrap' }, h('table', { class: 'bk-table' }, h('thead', {}, head), h('tbody', {}, rows))));
+  }
+
+  // Keep it fresh while backups run.
+  let timer = null;
+  async function reload() {
+    try {
+      const fresh = opts.provider ? (await api('GET', '/api/provider/backup')).groups
+        : [{ id: t.id, name: t.name, machines: (await api('GET', `/api/t/${t.id}/backup`)).machines }];
+      groups.splice(0, groups.length, ...fresh);
+      groupOf.clear(); for (const g of groups) for (const m of g.machines) groupOf.set(key(g, m), { g, m });
+      for (const k of [...bkUI.sel]) if (!groupOf.has(k)) bkUI.sel.delete(k);
+      if (box.isConnected) draw();
+    } catch { /* keep the last view */ }
+  }
+  const tick = () => { if (!box.isConnected) { clearInterval(timer); return; } if (groups.some((g) => g.machines.some((m) => m.state === 'running'))) reload(); };
+  timer = setInterval(tick, 10_000);
+  draw();
+  return box;
+}
+
 async function backupPage(main, t, admin) {
   featureOff(main, t, 'backup');
   if (!admin) { main.append(header('Backup'), h('div', { class: 'empty' }, 'Only admins can manage backups.')); return; }
@@ -1018,8 +1209,13 @@ async function backupPage(main, t, admin) {
   else if (d.storage.kind === 'disk') main.append(h('div', { class: 'secret' }, 'Backups are stored on this server\'s disk. For real use, the platform admin should connect S3-compatible storage (Backblaze B2, Wasabi, Hetzner Object Storage…) under Settings.'));
   if (!d.resticOnServer) main.append(h('div', { class: 'secret' }, 'restic is not installed on this server, so browsing, downloads and old-backup cleanup are unavailable. The hosting installer adds it.'));
 
+  // Computers: every customer's (provider staff in the provider organization), or this organization's.
+  const all = staffAll(t) ? await api('GET', '/api/provider/backup').catch(() => null) : null;
+  const groups = all ? all.groups : [{ id: t.id, name: t.name, machines: d.machines, plans: d.plans.length }];
+  main.append(backupConsole(t, groups, { storage: d.storage, resticOnServer: d.resticOnServer, latestAgent: d.latestAgent, provider: !!all, thisNodes: nodes }));
+
   // Plans
-  main.append(h('h2', { style: 'margin:6px 0 10px' }, 'Plans'));
+  main.append(h('h2', { style: 'margin:6px 0 10px' }, all ? `Plans for ${t.name}` : 'Plans'));
   main.append(d.plans.length ? h('div', { class: 'rdgrid', style: 'margin-bottom:22px' }, d.plans.map((p) => h('div', { class: 'rdcard' },
     h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:nowrap' }, h('div', { class: 'name' }, p.name), !p.enabled && h('span', { class: 'chip' }, 'paused')),
     h('div', { class: 'sub mono', style: 'white-space:pre-line' }, p.paths.join('\n')),
@@ -1028,26 +1224,6 @@ async function backupPage(main, t, admin) {
     h('div', { class: 'row', style: 'margin-top:auto;padding-top:10px' }, h('button', { onclick: () => planModal(t, p, nodes) }, 'Edit')))))
     : h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, h('div', { class: 'empty' }, h('p', {}, 'No backup plans yet. A plan says which folders to back up, how often, how long to keep backups, and on which machines.'),
       h('button', { class: 'primary', onclick: () => planModal(t, null, nodes) }, 'Create a plan'))));
-
-  // Machines
-  const planName = Object.fromEntries(d.plans.map((p) => [p.id, p.name]));
-  main.append(h('h2', { style: 'margin:0 0 10px' }, 'Machines'), h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, h('table', {},
-    h('thead', {}, h('tr', {}, ['Machine', 'Plans', 'Last backup', 'Last success', ''].map((x) => h('th', {}, x)))),
-    h('tbody', {}, d.machines.filter((m) => !m.removed || m.hasBackups).map((m) => h('tr', {},
-      h('td', {}, h('div', { class: 'name' }, !m.removed && h('span', { class: `dot ${m.online ? 'on' : ''}` }), m.name), h('div', { class: 'sub' }, m.removed ? 'machine removed; backups kept' : m.os || '')),
-      h('td', {}, m.plans.map((id) => h('span', { class: 'chip' }, planName[id]))),
-      h('td', {}, m.last ? [runChip(m.last.status), h('span', { class: 'sub', style: 'margin-left:6px' }, ago(m.last.at)),
-        m.last.bytesAdded != null && h('div', { class: 'sub' }, `${fmtBytes(m.last.bytesAdded)} new of ${fmtBytes(m.last.bytesTotal)}`),
-        m.last.status === 'failed' && h('div', { class: 'sub', style: 'color:var(--bad)' }, m.last.message)] : h('span', { class: 'sub' }, m.plans.length ? 'waiting for first backup' : 'no backup plan yet')),
-      h('td', { class: 'sub' }, m.lastSuccessAt ? fmtDate(m.lastSuccessAt) : '—'),
-      h('td', {}, h('div', { class: 'row', style: 'flex-wrap:nowrap' },
-        !m.removed && (() => {
-          const why = m.backupOn === false ? 'Backup is off for this device: switch on its Backup icon (Devices)' : !d.storage ? 'Backup storage is not set up yet (Settings)' : !m.available ? `${m.name} is offline` : '';
-          if (!m.plans.length) return h('button', { class: 'sm', title: 'Choose folders and a schedule, then back up', onclick: () => planModal(t, null, nodes, { name: `${m.name} backup`, nodeIds: [m.id], paths: ['C:\\Users'], runNow: why ? null : m.id }) }, why ? 'Set up backup…' : 'Back up now…');
-          return h('span', { title: why }, h('button', { class: 'sm', disabled: !!why, onclick: action(async () => { const r = await api('POST', `/api/t/${t.id}/backup/machines/${m.id}/run`, {}); toast(`Backup started: ${r.plans.join(', ')}`); setTimeout(render, 2500); }) }, 'Back up now'));
-        })(),
-        m.hasBackups && h('button', { class: 'sm', disabled: !d.resticOnServer, onclick: () => browseModal(t, m, d.machines) }, 'Browse & restore'))))))),
-    !d.machines.length && h('div', { class: 'empty' }, 'No machines with the agent yet.')));
 
   // Activity
   main.append(h('h2', { style: 'margin:0 0 10px' }, 'Recent activity'), h('div', { class: 'tablewrap' }, d.runs.length ? h('table', {},

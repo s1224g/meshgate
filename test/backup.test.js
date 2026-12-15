@@ -180,6 +180,29 @@ test('a failed backup raises a critical alert; the next success clears it', asyn
   assert.ok(!(await admin.get(`/api/t/${acme}/alerts`)).data.some((a) => a.rule === 'backup'), 'alert cleared');
 });
 
+test('the Backup console: stop a running backup, computer state, provider view', async () => {
+  fs.mkdirSync(path.join(tmp, 'SLOWME'), { recursive: true });
+  await admin.patch(`/api/t/${acme}/backup/plans/${plan.id}`, { paths: [path.join(tmp, 'SLOWME')] });
+  await admin.post(`/api/t/${acme}/backup/machines/${pcNode.id}/run`, { planId: plan.id });
+  await waitFor(async () => (await runs()).find((x) => x.status === 'running'));
+  assert.equal((await admin.post(`/api/t/${acme}/backup/machines/${pcNode.id}/cancel`, {})).status, 200);
+  const stopped = await waitFor(async () => (await runs()).find((x) => x.canceled));
+  assert.equal(stopped.status, 'failed');
+  assert.match(stopped.message, /Canceled by/);
+  const d = (await admin.get(`/api/t/${acme}/backup`)).data;
+  const m = d.machines.find((x) => x.id === pcNode.id);
+  assert.equal(m.state, 'canceled');
+  assert.ok(m.next && m.next.at > 0, 'next backup time');
+  assert.equal(typeof d.latestAgent, 'string');
+  assert.ok(!(await admin.get(`/api/t/${acme}/alerts`)).data.some((a) => a.rule === 'backup'), 'stopping is not an alert');
+  await admin.patch(`/api/t/${acme}/backup/plans/${plan.id}`, { paths: [docs] });
+  // Provider view: every organization, superadmin can see it.
+  const all = await admin.get('/api/provider/backup');
+  assert.equal(all.status, 200, JSON.stringify(all.data));
+  assert.ok(all.data.groups.find((g) => g.id === acme).machines.some((x) => x.id === pcNode.id));
+  assert.notEqual((await member.get('/api/provider/backup')).status, 200);
+});
+
 test('retention runs on the server (agents cannot delete)', async () => {
   await admin.patch(`/api/t/${acme}/backup/plans/${plan.id}`, { retention: { daily: 1 } });
   app.db.run('UPDATE backup_repos SET last_retention_at = NULL');

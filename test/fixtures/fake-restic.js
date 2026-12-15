@@ -43,6 +43,7 @@ async function blob(id) { const r = await call('GET', `data/${id}`); if (!r.ok) 
   }
   if (cmd === 'backup') {
     const paths = []; for (let i = 1; i < argv.length; i++) { if (argv[i].startsWith('--')) { if (!['--json', '--use-fs-snapshot'].includes(argv[i])) i++; continue; } paths.push(argv[i]); }
+    if (paths.some((p) => p.includes('SLOWME'))) await new Promise((r) => setTimeout(r, 60_000)); // a long backup, to stop
     if (paths.some((p) => p.includes('FAILME'))) { out({ message_type: 'error', error: { message: 'access denied' }, during: 'scan' }); die('unable to back up', 1); }
     const files = {}; let added = 0, bytes = 0;
     const walk = (p) => { for (const e of fs.readdirSync(p, { withFileTypes: true })) { const f = path.join(p, e.name); if (e.isDirectory()) walk(f); else files[f] = fs.readFileSync(f); } };
