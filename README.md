@@ -202,7 +202,9 @@ Each customer row on **Customers** (and the customer's **Settings → Services**
 - **Assignment:** Group (add your own) and technician.
 - **Ticket properties:** Type (Incident, Problem, Request, Change), Priority (Low, Medium, High, Critical) and Impact.
 
-The footer lists the required fields still missing. On a ticket, technicians also change the group, type, impact and due date, log work time, and attach files (optionally internal). Customers see neither internal files nor work time.
+The footer lists the required fields still missing. On a ticket, technicians also change the group, type, impact and due date, attach files (optionally internal), and **+ Add time entry**: a duration (hh:mm:ss) or a start and end (12 h or 24 h clock), a description, billable at a labor rate or not, and the technician. Entries can be edited and deleted.
+
+**Labor rates** (Billing → Prices, per hour; the first is the default) price billable time. Each month's bill adds a "Labor: <rate>" line per customer with the hours started that month, at the rate each entry was logged with. Customers see neither internal files nor work time.
 
 A helpdesk built into the console. Technicians (the provider's admins and owners) see every customer's tickets under **Tickets**. They assign tickets, set status and priority, and write **internal notes** that customers never see. Customers with a login open tickets and follow their own (a customer's admins see all of their organization's), and they can reply, mark tickets solved or reopen them. A customer reply reopens a ticket that is waiting on them.
 

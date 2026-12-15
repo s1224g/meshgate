@@ -338,3 +338,39 @@ test('new ticket form: contacts, devices, type/impact/group, schedule, work time
   assert.equal((await acmeAdmin.get(`/api/tickets/${r.data.id}/files/${f1.data.id}`)).status, 200);
   assert.equal((await acmeAdmin.post(`/api/tickets/${r.data.id}/time`, { seconds: 60 })).status, 403);
 });
+
+test('time entries: start/end or duration, billable at a labor rate, edit and delete; labor on the monthly bill', async () => {
+  assert.equal((await owner.put('/api/billing/prices', { rates: [{ id: 'rt_hourly', name: 'Hourly Rate', price: 100 }, { name: 'After hours', price: 150 }] })).status, 200);
+  const rates = (await owner.get('/api/billing')).data.rates;
+  const after = rates.find((r) => r.name === 'After hours');
+  const k = (await tech.post(`/api/t/${sbs}/tickets`, { tenantId: acme, contactId: `u:${(await acmeAdmin.get('/api/me')).data.user.id}`, subject: 'Server patching' })).data;
+  const start = Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 2, 22, 0, 0);
+  // 1.5 h after hours, given as start and end, by another technician
+  const techs = (await tech.get(`/api/tickets/${k.id}`)).data.technicians;
+  const other = techs.find((u) => u.email !== 'tech@sbsva.com');
+  let r = await tech.post(`/api/tickets/${k.id}/time`, { startAt: start, endAt: start + 90 * 60_000, note: 'Patched and rebooted', billable: true, rateId: after.id, userId: other.id });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  // 15 minutes, default rate; and 30 minutes not billable
+  await tech.post(`/api/tickets/${k.id}/time`, { seconds: 900, startAt: start + 2 * 3600_000 });
+  await tech.post(`/api/tickets/${k.id}/time`, { seconds: 1800, billable: false, startAt: start + 3 * 3600_000 });
+  let d = (await tech.get(`/api/tickets/${k.id}`)).data;
+  assert.equal(d.workSeconds, 5400 + 900 + 1800);
+  const e1 = d.time.find((x) => x.note === 'Patched and rebooted');
+  assert.equal(e1.by, other.name || other.email);
+  assert.equal(e1.rate.name, 'After hours');
+  assert.equal(e1.endAt - e1.startAt, 5400_000);
+  assert.equal(d.time.find((x) => x.seconds === 1800).rate, null);
+  assert.equal((await tech.post(`/api/tickets/${k.id}/time`, { seconds: 0 })).status, 400);
+  // Edit: 2 hours instead
+  assert.equal((await tech.patch(`/api/tickets/${k.id}/time/${e1.id}`, { seconds: 7200 })).data.workSeconds, 7200 + 900 + 1800);
+  // The bill: labor per rate, at the rate's price
+  const month = new Date().toISOString().slice(0, 7);
+  const acmeBill = (await owner.get(`/api/billing?month=${month}`)).data.customers.find((c) => c.name === 'Acme Dental');
+  const ah = acmeBill.lines.find((l) => l.label === 'Labor: After hours');
+  assert.deepEqual([ah.quantity, ah.price, ah.amount, ah.unit], [2, 150, 300, 'hour']);
+  assert.ok(acmeBill.lines.some((l) => l.label === 'Labor: Hourly Rate'), 'creation time and the 15 minutes at the default rate');
+  // Delete
+  const del = d.time.find((x) => x.seconds === 1800);
+  assert.equal((await tech.del(`/api/tickets/${k.id}/time/${del.id}`)).data.workSeconds, 7200 + 900);
+  assert.equal((await acmeAdmin.del(`/api/tickets/${k.id}/time/${e1.id}`)).status, 403);
+});

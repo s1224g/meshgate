@@ -387,3 +387,20 @@ a.att:hover { border-color: var(--accent); }
 .att-x { border: 0; background: none; padding: 0 6px; font-size: 16px; line-height: 1; color: var(--muted); }
 .md div { min-height: 1.2em; }
 .md .md-gap { height: .6em; }
+/* Add time entry */
+.te-help { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; background: #94a3b8; color: #fff; font-size: 11px; font-weight: 700; cursor: help; margin-left: 4px; }
+.te-count { text-align: right; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.te-sep { display: flex; align-items: center; gap: 10px; margin: 14px 0 8px; }
+.te-sep::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.te-toggle { font-weight: 400; }
+.te-clockrow { display: flex; justify-content: flex-end; }
+.te-clockrow select { width: auto; border: 0; background: none; font-weight: 500; padding-right: 22px; }
+.te-l { display: block; font-size: 13px; font-weight: 500; color: #334155; margin: 8px 0 6px; }
+.te-dt { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+.te-list { margin: 4px 0 12px; }
+.te-list td, .te-list th { padding: 7px 10px; font-size: 13px; }
+.te-note { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.modal textarea[maxlength="4000"] { font-family: inherit; font-size: 14px; }
+.te-dt input[type=date] { height: 40px; padding: 0 10px; width: 100%; }
+.te-list td { white-space: nowrap; vertical-align: top; }
+.te-note { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }

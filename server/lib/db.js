@@ -380,9 +380,16 @@ CREATE TABLE IF NOT EXISTS ticket_time (
   user_name TEXT NOT NULL DEFAULT '',
   seconds INTEGER NOT NULL,
   note TEXT NOT NULL DEFAULT '',
+  billable INTEGER NOT NULL DEFAULT 1,
+  rate_id TEXT,                    -- a labor rate from Billing → Prices
+  rate_name TEXT NOT NULL DEFAULT '',
+  rate_price REAL,                 -- per hour, as it was when the time was logged
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL,
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ticket_time_ticket ON ticket_time(ticket_id);
+CREATE INDEX IF NOT EXISTS ticket_time_started ON ticket_time(started_at);
 -- Files attached to a ticket.
 CREATE TABLE IF NOT EXISTS ticket_files (
   id TEXT PRIMARY KEY,

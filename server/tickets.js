@@ -97,11 +97,42 @@ function install(deps) {
     return out;
   }
   const workSeconds = (id) => db.get('SELECT COALESCE(SUM(seconds), 0) AS s FROM ticket_time WHERE ticket_id = ?', id).s;
-  function addTime(t, user, seconds, note = '') {
-    const sec = Math.round(+seconds);
-    if (!Number.isFinite(sec) || sec <= 0 || sec > 24 * 3600) throw bad('time must be between 1 second and 24 hours');
-    db.run('INSERT INTO ticket_time (id, ticket_id, user_id, user_name, seconds, note, created_at) VALUES (?,?,?,?,?,?,?)', U.id('ttm'), t.id, user.id, user.name || user.email, sec, str(note, 300), U.now());
+  // Labor rates come from Billing → Prices (hourly). The first one is the default.
+  const laborRates = () => {
+    try { const r = JSON.parse(db.get("SELECT value FROM platform_settings WHERE key = 'billing'")?.value || '{}').rates; if (Array.isArray(r) && r.length) return r; } catch { /* default */ }
+    return [{ id: 'rt_hourly', name: 'Hourly Rate', price: 100 }];
+  };
+  // One time entry: a duration, or a start and end; billable at a labor rate; for a technician.
+  function readTime(body, cur = null) {
+    const num = (v) => (v === undefined || v === null || v === '' ? null : Math.round(+v));
+    let start = num(body.startAt), end = num(body.endAt), sec = num(body.seconds);
+    if (start != null && end != null) sec = Math.round((end - start) / 1000);
+    else if (sec != null) { end = end ?? cur?.ended_at ?? U.now(); start = start ?? end - sec * 1000; }
+    else if (cur) { start = cur.started_at; end = cur.ended_at; sec = cur.seconds; }
+    if (!Number.isFinite(sec) || sec <= 0 || sec > 24 * 3600) throw bad('the time must be between 1 second and 24 hours');
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end - start !== sec * 1000) end = start + sec * 1000;
+    const billable = body.billable === undefined ? (cur ? !!cur.billable : true) : !!body.billable;
+    let rate = null;
+    if (billable) {
+      const rates = laborRates();
+      const id = body.rateId ?? cur?.rate_id;
+      rate = rates.find((r) => r.id === id) || (cur && cur.rate_id === id && cur.rate_name ? { id: cur.rate_id, name: cur.rate_name, price: cur.rate_price } : null) || rates[0];
+    }
+    const userId = body.userId ?? cur?.user_id;
+    const tech = userId ? technicians().find((u) => u.id === userId) : null;
+    if (body.userId !== undefined && !tech) throw bad('that person is not a technician');
+    const note = body.note === undefined ? (cur?.note || '') : String(body.note || '').replace(/\r\n/g, '\n').slice(0, 4000);
+    return { sec, start, end, billable, rate, tech, note };
   }
+  function addTime(t, user, body) {
+    const v = readTime(body);
+    const who = v.tech || { id: user.id, name: user.name, email: user.email };
+    db.run(`INSERT INTO ticket_time (id, ticket_id, user_id, user_name, seconds, note, billable, rate_id, rate_name, rate_price, started_at, ended_at, created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, U.id('ttm'), t.id, who.id, who.name || who.email, v.sec, v.note, v.billable ? 1 : 0,
+    v.rate?.id || null, v.rate?.name || '', v.rate?.price ?? null, v.start, v.end, U.now());
+  }
+  const publicTime = (x) => ({ id: x.id, userId: x.user_id, by: x.user_name, seconds: x.seconds, note: x.note, billable: !!x.billable,
+    rate: x.billable ? { id: x.rate_id, name: x.rate_name, price: x.rate_price } : null, startAt: x.started_at, endAt: x.ended_at, at: x.created_at });
   // A customer's contacts: people with a login there, saved contacts, and earlier requesters.
   function contactsOf(tid) {
     const out = [], seen = new Set();
@@ -150,7 +181,7 @@ function install(deps) {
           U.id('tcm'), id, author?.id || null, author?.name || requester.name || '', author?.email || requester.email || '', body, source, U.now());
       }
       if (extra && Object.keys(extra).length) setProps(id, extra);
-      if (work > 0 && author) addTime({ id }, author, work, 'ticket creation');
+      if (work > 0 && author) addTime({ id }, author, { seconds: work, note: 'Ticket creation' });
       changed(tid);
       event({ type: 'created', ticketId: id });
       return db.get('SELECT t.*, n.name AS tenant_name FROM tickets t JOIN tenants n ON n.id = t.tenant_id WHERE t.id = ?', id);
@@ -225,8 +256,8 @@ function install(deps) {
       .map((c) => ({ id: c.id, author: c.author_name || c.author_email, email: c.author_email, body: c.body, internal: !!c.internal, via: c.via, at: c.created_at, mine: c.author_id === user.id }));
     const files = db.all(`SELECT id, name, type, size, internal, uploaded_by, created_at FROM ticket_files WHERE ticket_id = ? ${tech ? '' : 'AND internal = 0'} ORDER BY created_at`, t.id)
       .map((f) => ({ id: f.id, name: f.name, type: f.type, size: f.size, internal: !!f.internal, by: f.uploaded_by, at: f.created_at }));
-    const time = tech ? db.all('SELECT user_name, seconds, note, created_at FROM ticket_time WHERE ticket_id = ? ORDER BY created_at', t.id).map((x) => ({ by: x.user_name, seconds: x.seconds, note: x.note, at: x.created_at })) : [];
-    return { ticket: publicTicket(t, tech), comments, files, time, workSeconds: tech ? workSeconds(t.id) : undefined, tech, technicians: tech ? technicians() : [], groups: tech ? groups() : [] };
+    const time = tech ? db.all('SELECT * FROM ticket_time WHERE ticket_id = ? ORDER BY started_at', t.id).map(publicTime) : [];
+    return { ticket: publicTicket(t, tech), comments, files, time, workSeconds: tech ? workSeconds(t.id) : undefined, tech, technicians: tech ? technicians() : [], groups: tech ? groups() : [], rates: tech ? laborRates() : [] };
   });
 
   route('PATCH', '/api/tickets/:id', ({ req, p, body }) => {
@@ -364,11 +395,31 @@ function install(deps) {
       'content-disposition': `attachment; filename="${f.name.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(f.name)}` });
     res.end(Buffer.from(f.data));
   });
-  route('POST', '/api/tickets/:id/time', ({ req, p, body }) => {
+  const timeTicket = (req, id) => {
     const user = requireUser(req);
-    const t = getTicket(user, p.id);
+    const t = getTicket(user, id);
     if (!isTech(user, t.tenant_id)) throw new HttpError(403, 'only technicians log time');
-    addTime(t, user, body.seconds, body.note);
+    return { user, t };
+  };
+  route('POST', '/api/tickets/:id/time', ({ req, p, body }) => {
+    const { user, t } = timeTicket(req, p.id);
+    addTime(t, user, body);
+    touch(t.id);
+    return { workSeconds: workSeconds(t.id) };
+  });
+  route('PATCH', '/api/tickets/:id/time/:eid', ({ req, p, body }) => {
+    const { t } = timeTicket(req, p.id);
+    const cur = db.get('SELECT * FROM ticket_time WHERE id = ? AND ticket_id = ?', p.eid, t.id);
+    if (!cur) throw new HttpError(404, 'time entry not found');
+    const v = readTime(body, cur);
+    db.run('UPDATE ticket_time SET user_id = ?, user_name = ?, seconds = ?, note = ?, billable = ?, rate_id = ?, rate_name = ?, rate_price = ?, started_at = ?, ended_at = ? WHERE id = ?',
+      v.tech?.id ?? cur.user_id, v.tech ? (v.tech.name || v.tech.email) : cur.user_name, v.sec, v.note, v.billable ? 1 : 0, v.rate?.id || null, v.rate?.name || '', v.rate?.price ?? null, v.start, v.end, cur.id);
+    touch(t.id);
+    return { workSeconds: workSeconds(t.id) };
+  });
+  route('DELETE', '/api/tickets/:id/time/:eid', ({ req, p }) => {
+    const { t } = timeTicket(req, p.id);
+    db.run('DELETE FROM ticket_time WHERE id = ? AND ticket_id = ?', p.eid, t.id);
     touch(t.id);
     return { workSeconds: workSeconds(t.id) };
   });

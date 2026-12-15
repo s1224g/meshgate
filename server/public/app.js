@@ -1616,6 +1616,14 @@ function pricesModal(d) {
     h('span', { class: 'sub', style: 'white-space:nowrap' }, 'per device per month'),
     h('button', { class: 'ghost', title: 'Remove', onclick: () => { addons.splice(i, 1); drawAddons(); } }, '✕'))));
   drawAddons();
+  const rates = (d.rates || []).map((r) => ({ ...r }));
+  const rateList = h('div');
+  const drawRates = () => rateList.replaceChildren(...rates.map((r, i) => h('div', { class: 'row', style: 'margin-bottom:6px;flex-wrap:nowrap' },
+    h('input', { type: 'text', value: r.name, placeholder: 'Hourly Rate', oninput: (e) => { r.name = e.target.value; } }),
+    h('input', { type: 'number', min: 0, step: '0.01', value: r.price, style: 'width:110px', oninput: (e) => { r.price = e.target.value; } }),
+    h('span', { class: 'sub', style: 'white-space:nowrap' }, i === 0 ? 'per hour (default)' : 'per hour'),
+    h('button', { class: 'ghost', title: 'Remove', disabled: rates.length === 1, onclick: () => { rates.splice(i, 1); drawRates(); } }, '✕'))));
+  drawRates();
   openModal('Prices', err,
     h('p', { class: 'muted small' }, 'Your default monthly prices. Each device is billed for every service icon switched on for it. Give a customer different prices with "Special prices".'),
     h('table', {}, h('tbody', {}, Object.entries(d.builtin).map(([k, b]) => h('tr', {}, h('td', {}, b.label), h('td', {}, inputs[k]), h('td', { class: 'sub' }, `per ${b.unit} per month`,
@@ -1623,8 +1631,11 @@ function pricesModal(d) {
     h('h3', { style: 'margin-top:16px' }, 'Your own add-ons'),
     h('p', { class: 'muted small' }, 'Services you provide outside SBS Command Center, like DriveStrike. Each add-on gets its own icon on every customer and device; switch it on where you provide it.'),
     list, h('button', { class: 'sm', onclick: () => { addons.push({ name: '', price: 0, unit: 'device' }); drawAddons(); } }, '+ Add-on'),
+    h('h3', { style: 'margin-top:16px' }, 'Labor rates'),
+    h('p', { class: 'muted small' }, 'For billable time on tickets ("Add time entry"). Each month\'s bill adds the hours per rate. The first rate is the default.'),
+    rateList, h('button', { class: 'sm', onclick: () => { rates.push({ name: '', price: 0 }); drawRates(); } }, '+ Rate'),
     h('div', { class: 'row', style: 'margin-top:16px' }, h('button', { class: 'primary', onclick: action(async () => {
-      await api('PUT', '/api/billing/prices', { prices: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, +i.value || 0])), addons: addons.map((a) => ({ id: a.id, name: a.name, price: +a.price || 0, unit: 'device' })) });
+      await api('PUT', '/api/billing/prices', { prices: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, +i.value || 0])), addons: addons.map((a) => ({ id: a.id, name: a.name, price: +a.price || 0, unit: 'device' })), rates: rates.map((r) => ({ id: r.id, name: r.name, price: +r.price || 0 })) });
       toast('Prices saved'); closeModal(); render();
     }, err) }, 'Save')));
 }
@@ -1987,8 +1998,19 @@ async function ticketModal(id) {
       [h('dt', {}, 'Requested by'), h('dd', {}, [k.requester.name, k.requester.email && `<${k.requester.email}>`].filter(Boolean).join(' ') || '—')],
       k.machine && [h('dt', {}, 'Computer'), h('dd', {}, k.nodeId ? h('a', { href: `#/t/${k.tenantId}/machines`, onclick: () => closeModal() }, k.machine) : k.machine)],
       k.dueAt && [h('dt', {}, 'Due'), h('dd', { style: k.dueAt < Date.now() && !['resolved', 'closed'].includes(k.status) ? 'color:var(--bad);font-weight:600' : '' }, `${fmtDate(k.dueAt)}${k.dueAt < Date.now() && !['resolved', 'closed'].includes(k.status) ? ' (overdue)' : ''}`)],
-      d.tech && [h('dt', {}, 'Work time'), h('dd', {}, fmtDur(d.workSeconds || 0), ' ', h('button', { class: 'sm', style: 'margin-left:8px', onclick: () => logTime(id) }, '+ Log time'),
-        d.time.length ? h('span', { class: 'sub', style: 'margin-left:8px' }, d.time.map((x) => `${x.by} ${fmtDur(x.seconds)}${x.note ? ` (${x.note})` : ''}`).join(' · ')) : null)]),
+      d.tech && [h('dt', {}, 'Work time'), h('dd', {}, fmtDur(d.workSeconds || 0),
+        h('span', { class: 'sub', style: 'margin-left:8px' }, `billable ${fmtDur(d.time.filter((x) => x.billable).reduce((n, x) => n + x.seconds, 0))}`),
+        h('button', { class: 'sm', style: 'margin-left:10px', onclick: () => timeEntryModal(id, d) }, '+ Add time entry'))]),
+    d.tech && d.time.length ? h('div', { class: 'tablewrap te-list' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Technician', 'Description', 'Duration', 'Billable', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, d.time.map((x) => h('tr', {},
+        h('td', {}, x.by, h('div', { class: 'sub' }, fmtWhen(x.startAt))),
+        h('td', { class: 'te-note', title: x.note }, x.note || h('span', { class: 'sub' }, '—')),
+        h('td', { class: 'mono' }, fmtDur(x.seconds)),
+        h('td', { title: x.rate?.price != null ? `${x.rate.price} $ per hour` : '' }, x.billable ? x.rate?.name || 'Billable' : h('span', { class: 'sub' }, 'No')),
+        h('td', { style: 'white-space:nowrap;text-align:right' },
+          h('button', { class: 'sm ghost', title: 'Edit', onclick: () => timeEntryModal(id, d, x) }, '✎'),
+          h('button', { class: 'sm ghost', title: 'Delete', onclick: action(async () => { if (!confirm('Delete this time entry?')) return; await api('DELETE', `/api/tickets/${id}/time/${x.id}`); await ticketModal(id); }, err) }, '✕'))))))) : null,
     d.tech ? h('div', { class: 'row', style: 'margin-bottom:12px' },
       h('label', { class: 'small' }, 'Status ', sel(k.status, Object.entries(T_STATUS), 'status')),
       h('label', { class: 'small' }, 'Priority ', sel(k.priority, Object.entries(T_PRIO), 'priority')),
@@ -2015,13 +2037,76 @@ async function ticketModal(id) {
       d.tech && !['resolved', 'closed'].includes(k.status) && h('button', { onclick: update({ status: 'resolved' }) }, 'Resolve')));
 }
 
-function logTime(id) {
+// "Add time entry" (Atera-style): a duration, or a start and end; billable at a rate; for a technician.
+const parseDur = (v) => { const m = /^\s*(\d{1,2}):([0-5]?\d)(?::([0-5]?\d))?\s*$/.exec(v); return m ? (+m[1]) * 3600 + (+m[2]) * 60 + (+(m[3] || 0)) : null; };
+function timeEntryModal(ticketId, d, entry = null) {
   const err = h('div');
-  const mins = h('input', { type: 'number', min: 1, max: 1440, value: 15 });
-  const note = h('input', { type: 'text', placeholder: 'What you did (optional)' });
-  openModal('Log work time', err, h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Minutes'), mins), h('div', { class: 'field' }, h('label', {}, 'Note'), note)),
-    h('button', { class: 'primary', onclick: action(async () => { await api('POST', `/api/tickets/${id}/time`, { seconds: Math.round(+mins.value * 60), note: note.value }); toast('Time logged'); await ticketModal(id); }, err) }, 'Log time'));
-  mins.focus();
+  const clock = { h12: localStorage.getItem('clock24') !== '1' };
+  const now = Date.now();
+  let start = entry ? entry.startAt : now - 15 * 60_000, end = entry ? entry.endAt : now;
+  const dur = h('input', { type: 'text', value: fmtDur(Math.round((end - start) / 1000)), placeholder: '00:15:00' });
+  const note = h('textarea', { rows: 2, maxlength: 4000, placeholder: 'Enter your description' }, entry?.note || '');
+  const count = h('div', { class: 'te-count' }, `${note.value.length}/4000`);
+  note.addEventListener('input', () => { count.textContent = `${note.value.length}/4000`; });
+  const billable = h('input', { type: 'checkbox', checked: entry ? entry.billable : true });
+  const rate = h('select', {}, d.rates.map((r) => h('option', { value: r.id, selected: entry?.rate ? r.id === entry.rate.id : false }, `${r.name} - ${r.price} $`)));
+  if (entry?.rate && !d.rates.some((r) => r.id === entry.rate.id)) rate.prepend(h('option', { value: entry.rate.id, selected: true }, `${entry.rate.name} - ${entry.rate.price} $ (old rate)`));
+  const rateField = h('div', { class: 'field' }, h('label', {}, 'Rate'), rate);
+  billable.addEventListener('change', () => { rateField.style.display = billable.checked ? '' : 'none'; });
+  if (!billable.checked) rateField.style.display = 'none';
+  // Start / end, in a 12 h or 24 h clock
+  const sd = h('input', { type: 'date' }), st = h('input', { type: 'text' }), ed = h('input', { type: 'date' }), et = h('input', { type: 'text' });
+  const pad = (n) => String(n).padStart(2, '0');
+  const dateStr = (t) => { const x = new Date(t); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`; };
+  const timeStr = (t) => { const x = new Date(t); const hh = x.getHours(); return clock.h12 ? `${pad(hh % 12 || 12)}:${pad(x.getMinutes())}:${pad(x.getSeconds())} ${hh < 12 ? 'AM' : 'PM'}` : `${pad(hh)}:${pad(x.getMinutes())}:${pad(x.getSeconds())}`; };
+  const parseAt = (dateEl, timeEl) => {
+    const m = /^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?\s*$/i.exec(timeEl.value);
+    if (!dateEl.value || !m) return null;
+    let hh = +m[1];
+    if (m[4]) { if (hh < 1 || hh > 12) return null; hh = (hh % 12) + (/pm/i.test(m[4]) ? 12 : 0); } else if (hh > 23) return null;
+    const [y, mo, dd] = dateEl.value.split('-').map(Number);
+    return new Date(y, mo - 1, dd, hh, +m[2], +(m[3] || 0)).getTime();
+  };
+  const fill = () => { sd.value = dateStr(start); st.value = timeStr(start); ed.value = dateStr(end); et.value = timeStr(end); for (const x of [st, et]) x.placeholder = clock.h12 ? 'hh:mm:ss AM' : 'hh:mm:ss'; };
+  fill();
+  // Duration and start/end stay in step: a new duration moves the end; a new start or end changes the duration.
+  dur.addEventListener('change', () => { const sec = parseDur(dur.value); if (sec) { end = start + sec * 1000; dur.value = fmtDur(sec); fill(); } });
+  const onEdge = () => {
+    const a = parseAt(sd, st), b = parseAt(ed, et);
+    if (a == null || b == null) return;
+    start = a; end = b;
+    if (end > start) dur.value = fmtDur(Math.round((end - start) / 1000));
+  };
+  for (const x of [sd, st, ed, et]) x.addEventListener('change', onEdge);
+  const clockSel = h('select', { class: 'te-clock' }, h('option', { value: '12', selected: clock.h12 }, '12h clock'), h('option', { value: '24', selected: !clock.h12 }, '24h clock'));
+  clockSel.addEventListener('change', () => { onEdge(); clock.h12 = clockSel.value === '12'; try { localStorage.setItem('clock24', clock.h12 ? '0' : '1'); } catch { /* private mode */ } fill(); });
+  const tech = h('select', {}, d.technicians.map((u) => h('option', { value: u.id, selected: u.id === (entry ? entry.userId : state.me.user.id) }, u.name || u.email)));
+  const more = h('div', { class: 'te-more', style: entry ? '' : 'display:none' },
+    h('div', { class: 'te-clockrow' }, clockSel),
+    h('label', { class: 'te-l' }, 'Start date'), h('div', { class: 'te-dt' }, sd, h('div', {}, st, h('div', { class: 'hint' }, clock.h12 ? 'hh:mm:ss AM/PM' : 'hh:mm:ss'))),
+    h('label', { class: 'te-l' }, 'End date'), h('div', { class: 'te-dt' }, ed, h('div', {}, et, h('div', { class: 'hint' }, clock.h12 ? 'hh:mm:ss AM/PM' : 'hh:mm:ss'))),
+    h('div', { class: 'field', style: 'margin-top:12px' }, h('label', {}, 'Technician'), tech));
+  const toggle = h('button', { type: 'button', class: 'linkbtn te-toggle', onclick: () => { const open = more.style.display === 'none'; more.style.display = open ? '' : 'none'; toggle.textContent = open ? '⌃ Show less' : '⌄ Show more'; } }, entry ? '⌃ Show less' : '⌄ Show more');
+  const save = action(async () => {
+    const sec = parseDur(dur.value);
+    if (!sec) throw new Error('enter the duration as hh:mm:ss, for example 00:15:00');
+    if (more.style.display !== 'none') { onEdge(); if (end <= start) throw new Error('the end must be after the start'); }
+    const body = { seconds: sec, startAt: start, note: note.value, billable: billable.checked, rateId: billable.checked ? rate.value : undefined, userId: tech.value };
+    if (entry) await api('PATCH', `/api/tickets/${ticketId}/time/${entry.id}`, body); else await api('POST', `/api/tickets/${ticketId}/time`, body);
+    toast(entry ? 'Time entry saved' : 'Time entry added');
+    await ticketModal(ticketId);
+  }, err);
+  openModal(entry ? 'Edit time entry' : 'Add time entry', err,
+    h('div', { class: 'field' }, h('label', {}, 'Duration ', h('span', { class: 'te-help', title: 'How long you worked. Changing it moves the end time; changing the start or end changes it.' }, '?')), dur, h('div', { class: 'hint' }, 'hh:mm:ss')),
+    h('div', { class: 'field' }, h('label', {}, 'Description'), note, count),
+    h('label', { class: 'check' }, billable, h('span', {}, 'Billable')),
+    rateField,
+    h('div', { class: 'te-sep' }, toggle),
+    more,
+    h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:18px' },
+      h('button', { onclick: () => ticketModal(ticketId) }, 'Cancel'),
+      h('button', { class: 'primary', onclick: save }, entry ? 'Save' : 'Add time entry')));
+  dur.focus(); dur.select();
 }
 
 // ---------- network discovery ----------
