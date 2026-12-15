@@ -122,7 +122,7 @@ async function render() {
   if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)/.exec(hash))) {
     const page = m[2] || 'machines';
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, monitoring: monitoringPage, protect: protectPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, monitoring: monitoringPage, protect: protectPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -211,6 +211,11 @@ const ICON = {
   admin: () => [svg('path', { d: 'M4 7h4.5M12.5 7H20M4 17h9.5M17.5 17H20' }), svg('circle', { cx: 10.5, cy: 7, r: 2 }), svg('circle', { cx: 15.5, cy: 17, r: 2 })],
   add: () => [svg('path', { d: 'M12 5v14M5 12h14' })],
   search: () => [svg('circle', { cx: 11, cy: 11, r: 6.5 }), svg('path', { d: 'm20 20-4.2-4.2' })],
+  user: () => [svg('circle', { cx: 12, cy: 8, r: 3.6 }), svg('path', { d: 'M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5' })],
+  users: () => [svg('circle', { cx: 12, cy: 12, r: 8.5 }), svg('circle', { cx: 12, cy: 12, r: 3 })],
+  clock: () => [svg('circle', { cx: 12, cy: 13, r: 7.5 }), svg('path', { d: 'M12 9.5V13l2.5 1.5M10 3h4' })],
+  ticket: () => [svg('path', { d: 'M4 7.5h16v3a2 2 0 0 0 0 3v3H4v-3a2 2 0 0 0 0-3z' }), svg('path', { d: 'M14 7.5v9' })],
+  sliders: () => [svg('path', { d: 'M4 8h9M17 8h3M4 16h3M11 16h9' }), svg('circle', { cx: 15, cy: 8, r: 2 }), svg('circle', { cx: 9, cy: 16, r: 2 })],
   stop: () => [svg('circle', { cx: 12, cy: 12, r: 8.5 }), svg('rect', { x: 9.2, y: 9.2, width: 5.6, height: 5.6, rx: 1 })],
   trash: () => [svg('path', { d: 'M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5' })],
   refresh: () => [svg('path', { d: 'M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4' })],
@@ -228,7 +233,7 @@ const landing = () => 'dashboard';
 function navMenu(t, tid, page, admin) {
   const staff = state.me.provider?.staff;
   const prov = state.me.provider?.id;
-  const item = ({ p, label, ic, count, href, off, isNew }) => h('a', { href: href || `#/t/${tid}/${p}`, class: `item ${page === p ? 'on' : ''}`, title: off ? `${label} is turned off for ${t.name}` : '' },
+  const item = ({ p, label, ic, count, href, off, isNew }) => h('a', { href: href || `#/t/${tid}/${p}`, class: `item ${page === p || (p === 'tickets' && page === 'newticket') ? 'on' : ''}`, title: off ? `${label} is turned off for ${t.name}` : '' },
     icon(ic), h('span', { class: 'lbl' }, label), off && h('span', { class: 'offtag' }, 'off'), isNew && h('span', { class: 'newtag' }, 'New'), count ? h('span', { class: 'count' }, count) : null);
   // A group that opens in place (VPN, Admin).
   const group = (key, label, ic, pages, { off, up } = {}) => {
@@ -1611,6 +1616,14 @@ function pricesModal(d) {
     h('span', { class: 'sub', style: 'white-space:nowrap' }, 'per device per month'),
     h('button', { class: 'ghost', title: 'Remove', onclick: () => { addons.splice(i, 1); drawAddons(); } }, '✕'))));
   drawAddons();
+  const rates = (d.rates || []).map((r) => ({ ...r }));
+  const rateList = h('div');
+  const drawRates = () => rateList.replaceChildren(...rates.map((r, i) => h('div', { class: 'row', style: 'margin-bottom:6px;flex-wrap:nowrap' },
+    h('input', { type: 'text', value: r.name, placeholder: 'Hourly Rate', oninput: (e) => { r.name = e.target.value; } }),
+    h('input', { type: 'number', min: 0, step: '0.01', value: r.price, style: 'width:110px', oninput: (e) => { r.price = e.target.value; } }),
+    h('span', { class: 'sub', style: 'white-space:nowrap' }, i === 0 ? 'per hour (default)' : 'per hour'),
+    h('button', { class: 'ghost', title: 'Remove', disabled: rates.length === 1, onclick: () => { rates.splice(i, 1); drawRates(); } }, '✕'))));
+  drawRates();
   openModal('Prices', err,
     h('p', { class: 'muted small' }, 'Your default monthly prices. Each device is billed for every service icon switched on for it. Give a customer different prices with "Special prices".'),
     h('table', {}, h('tbody', {}, Object.entries(d.builtin).map(([k, b]) => h('tr', {}, h('td', {}, b.label), h('td', {}, inputs[k]), h('td', { class: 'sub' }, `per ${b.unit} per month`,
@@ -1618,8 +1631,11 @@ function pricesModal(d) {
     h('h3', { style: 'margin-top:16px' }, 'Your own add-ons'),
     h('p', { class: 'muted small' }, 'Services you provide outside SBS Command Center, like DriveStrike. Each add-on gets its own icon on every customer and device; switch it on where you provide it.'),
     list, h('button', { class: 'sm', onclick: () => { addons.push({ name: '', price: 0, unit: 'device' }); drawAddons(); } }, '+ Add-on'),
+    h('h3', { style: 'margin-top:16px' }, 'Labor rates'),
+    h('p', { class: 'muted small' }, 'For billable time on tickets ("Add time entry"). Each month\'s bill adds the hours per rate. The first rate is the default.'),
+    rateList, h('button', { class: 'sm', onclick: () => { rates.push({ name: '', price: 0 }); drawRates(); } }, '+ Rate'),
     h('div', { class: 'row', style: 'margin-top:16px' }, h('button', { class: 'primary', onclick: action(async () => {
-      await api('PUT', '/api/billing/prices', { prices: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, +i.value || 0])), addons: addons.map((a) => ({ id: a.id, name: a.name, price: +a.price || 0, unit: 'device' })) });
+      await api('PUT', '/api/billing/prices', { prices: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, +i.value || 0])), addons: addons.map((a) => ({ id: a.id, name: a.name, price: +a.price || 0, unit: 'device' })), rates: rates.map((r) => ({ id: r.id, name: r.name, price: +r.price || 0 })) });
       toast('Prices saved'); closeModal(); render();
     }, err) }, 'Save')));
 }
@@ -1645,7 +1661,9 @@ async function customerPricesModal(d, c) {
 
 // ---------- tickets ----------
 const T_STATUS = { open: 'Open', in_progress: 'In progress', waiting: 'Waiting on customer', resolved: 'Resolved', closed: 'Closed' };
-const T_PRIO = { urgent: 'Urgent', high: 'High', normal: 'Normal', low: 'Low' };
+const T_PRIO = { urgent: 'Critical', high: 'High', normal: 'Medium', low: 'Low' };
+const T_TYPE = { incident: 'Incident', problem: 'Problem', request: 'Request', change: 'Change' };
+const T_IMPACT = { none: 'No impact', minor: 'Minor', major: 'Major', site_down: 'Site down', server_issue: 'Server issue', crisis: 'Crisis' };
 const T_SOURCE = { web: 'Technician', portal: 'Customer', alert: 'Monitoring alert', tray: 'Request support (tray)', email: 'Email' };
 const statusChip = (s) => h('span', { class: `chip ${s === 'open' ? 'accent' : s === 'waiting' ? 'warn' : ['resolved', 'closed'].includes(s) ? 'ok' : ''}` }, T_STATUS[s] || s);
 const prioChip = (p) => h('span', { class: `chip ${p === 'urgent' ? 'bad' : p === 'high' ? 'warn' : ''}` }, T_PRIO[p] || p);
@@ -1655,7 +1673,7 @@ async function ticketsPage(main, t) {
   const d = await api('GET', `/api/t/${t.id}/tickets?status=${ticketState.status === 'active' ? 'active' : 'all'}`);
   const me = state.me.user.id;
   main.append(header('Tickets', d.tech ? (d.all ? 'Support requests from every customer.' : `Support requests for ${t.name}.`) : `Ask ${t.managedBy || 'your IT team'} for help, and follow your requests.`,
-    h('button', { class: 'primary', onclick: () => newTicketModal(t, d) }, '+ New ticket')));
+    h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/newticket`) }, '+ New ticket')));
   if (d.tech) {
     main.append(h('div', { class: 'stats' }, [['Assigned to me', d.counts.mine], ['Unassigned', d.counts.unassigned, d.counts.unassigned ? 'warn' : ''], ['Active', d.tickets.filter((x) => !['resolved', 'closed'].includes(x.status)).length]]
       .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
@@ -1671,7 +1689,8 @@ async function ticketsPage(main, t) {
       h('thead', {}, h('tr', {}, ['Ticket', d.all && 'Customer', 'Status', 'Priority', d.tech && 'Assigned to', 'Updated'].filter(Boolean).map((x) => h('th', {}, x)))),
       h('tbody', {}, list.map((x) => h('tr', { class: 'click', onclick: () => ticketModal(x.id) },
         h('td', {}, h('div', { class: 'name' }, h('span', { class: 'sub mono', style: 'margin-right:8px' }, `#${x.number}`), x.subject),
-          h('div', { class: 'sub' }, [x.requester.name || x.requester.email, x.machine, T_SOURCE[x.source]].filter(Boolean).join(' · '))),
+          h('div', { class: 'sub' }, [x.requester.name || x.requester.email, x.machine, x.group, x.type && x.type !== 'incident' ? T_TYPE[x.type] : '', T_SOURCE[x.source]].filter(Boolean).join(' · '),
+            x.dueAt && !['resolved', 'closed'].includes(x.status) ? h('span', { style: x.dueAt < Date.now() ? 'color:var(--bad);font-weight:600' : '' }, ` · due ${x.dueAt < Date.now() ? 'overdue' : fmtWhen(x.dueAt)}`) : null)),
         d.all && h('td', {}, x.customer),
         h('td', {}, statusChip(x.status)),
         h('td', {}, prioChip(x.priority)),
@@ -1689,32 +1708,271 @@ async function ticketsPage(main, t) {
   state.timer = setInterval(() => { if (!modal.open) render(); }, 30_000);
 }
 
-function newTicketModal(t, d) {
-  const err = h('div');
-  const customer = d.all ? h('select', {}, d.customers.map((c) => h('option', { value: c.id, selected: c.id === t.id }, c.name))) : null;
-  const subject = h('input', { type: 'text', placeholder: 'Printer in reception will not print' });
-  const body = h('textarea', { rows: 5, placeholder: 'What happened, when it started, what you tried…' });
-  const prio = h('select', {}, Object.entries(T_PRIO).reverse().map(([v, l]) => h('option', { value: v, selected: v === 'normal' }, l)));
-  const machine = h('select', {}, h('option', { value: '' }, '(none)'), d.machines.map((m) => h('option', { value: m.id }, m.name)));
-  const assignee = d.tech ? h('select', {}, h('option', { value: '' }, 'Unassigned'), d.technicians.map((u) => h('option', { value: u.id, selected: u.id === state.me.user.id }, u.name || u.email))) : null;
-  const rname = d.tech ? h('input', { type: 'text', placeholder: 'Who asked (optional)' }) : null;
-  const remail = d.tech ? h('input', { type: 'email', placeholder: 'their email (optional)' }) : null;
-  if (customer) customer.addEventListener('change', () => { machine.disabled = customer.value !== t.id; machine.value = ''; });
-  openModal('New ticket', err,
-    customer && h('div', { class: 'field' }, h('label', {}, 'Customer'), customer),
-    h('div', { class: 'field' }, h('label', {}, 'Subject'), subject),
-    h('div', { class: 'field' }, h('label', {}, 'Details'), body),
-    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Priority'), prio), h('div', { class: 'field' }, h('label', {}, 'Computer'), machine)),
-    d.tech && h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Requested by'), rname), h('div', { class: 'field' }, h('label', {}, 'Email'), remail)),
-    assignee && h('div', { class: 'field' }, h('label', {}, 'Assign to'), assignee),
-    h('button', { class: 'primary', onclick: action(async () => {
-      const k = await api('POST', `/api/t/${t.id}/tickets`, {
-        tenantId: customer?.value, subject: subject.value, body: body.value, priority: prio.value, nodeId: machine.value || null,
-        assigneeId: assignee?.value || null, requesterName: rname?.value, requesterEmail: remail?.value || undefined,
-      });
-      toast(`Ticket #${k.number} created`); closeModal(); render();
-    }, err) }, 'Create ticket'));
-  subject.focus();
+// ---------- formatted text (the description editor) ----------
+// The editor turns formatting into light markup (**bold**, *italic*, __underline__, ~~strike~~, [link](url),
+// "- " and "1. " lists), which reads fine in emails too; mdView turns it back into formatting, building
+// elements (never HTML strings), so nothing a customer types can run in the page.
+function editorToMd(root) {
+  const out = [];
+  const inline = (n) => {
+    if (n.nodeType === 3) return n.textContent.replace(/ /g, ' ');
+    if (n.nodeType !== 1) return '';
+    const tag = n.tagName.toLowerCase();
+    if (tag === 'br') return '\n';
+    const inner = [...n.childNodes].map(inline).join('');
+    if (!inner.trim()) return inner;
+    const st = n.style || {};
+    const wrap = (m) => { const lead = inner.match(/^\s*/)[0], tail = inner.match(/\s*$/)[0]; return `${lead}${m}${inner.trim()}${m}${tail}`; };
+    if (tag === 'b' || tag === 'strong' || +st.fontWeight >= 600 || st.fontWeight === 'bold') return wrap('**');
+    if (tag === 'i' || tag === 'em' || st.fontStyle === 'italic') return wrap('*');
+    if (tag === 'u' || /underline/.test(st.textDecoration || '')) return wrap('__');
+    if (tag === 's' || tag === 'strike' || tag === 'del' || /line-through/.test(st.textDecoration || '')) return wrap('~~');
+    if (tag === 'a' && /^(https?:|mailto:)/i.test(n.getAttribute('href') || '')) return `[${inner.trim()}](${n.getAttribute('href')})`;
+    if (tag === 'ul' || tag === 'ol') return '\n' + [...n.children].map((li, i) => `${tag === 'ol' ? `${i + 1}.` : '-'} ${[...li.childNodes].map(inline).join('').trim()}`).join('\n') + '\n';
+    if (tag === 'div' || tag === 'p') return `\n${inner}`;
+    return inner;
+  };
+  out.push([...root.childNodes].map(inline).join(''));
+  return out.join('').replace(/\n{3,}/g, '\n\n').trim();
+}
+function mdView(text) {
+  const box = h('div', { class: 'md' });
+  const inlineMd = (str) => {
+    const parts = [];
+    const re = /\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*(?!\s)(.+?)\*|\[([^\]]+)\]\(((?:https?:|mailto:)[^)\s]+)\)|(https?:\/\/[^\s<>()]+)/g;
+    let last = 0, m;
+    while ((m = re.exec(str))) {
+      if (m.index > last) parts.push(str.slice(last, m.index));
+      if (m[1] != null) parts.push(h('b', {}, ...inlineMd(m[1])));
+      else if (m[2] != null) parts.push(h('u', {}, ...inlineMd(m[2])));
+      else if (m[3] != null) parts.push(h('s', {}, ...inlineMd(m[3])));
+      else if (m[4] != null) parts.push(h('i', {}, ...inlineMd(m[4])));
+      else if (m[5] != null) parts.push(h('a', { href: m[6], target: '_blank', rel: 'noopener noreferrer' }, m[5]));
+      else parts.push(h('a', { href: m[7], target: '_blank', rel: 'noopener noreferrer' }, m[7]));
+      last = re.lastIndex;
+    }
+    if (last < str.length) parts.push(str.slice(last));
+    return parts;
+  };
+  let list = null, kind = null;
+  for (const line of String(text || '').split('\n')) {
+    const li = /^\s*(-|\*|\d+\.)\s+(.*)$/.exec(line);
+    if (li) {
+      const k = /\d/.test(li[1]) ? 'ol' : 'ul';
+      if (!list || kind !== k) { list = h(k, {}); kind = k; box.append(list); }
+      list.append(h('li', {}, ...inlineMd(li[2])));
+      continue;
+    }
+    list = null;
+    box.append(line.trim() ? h('div', {}, ...inlineMd(line)) : h('div', { class: 'md-gap' }));
+  }
+  return box;
+}
+function richEditor(placeholder) {
+  const ed = h('div', { class: 'rte-body', contenteditable: 'true', 'data-placeholder': placeholder, role: 'textbox', 'aria-multiline': 'true' });
+  const cmd = (c, v) => (e) => { e.preventDefault(); ed.focus(); document.execCommand(c, false, v); sync(); };
+  const btn = (label, title, fn, cls = '') => h('button', { type: 'button', class: `rte-btn ${cls}`, title, onmousedown: fn }, label);
+  const sync = () => ed.classList.toggle('is-empty', !ed.textContent.trim() && !ed.querySelector('li'));
+  ed.addEventListener('input', sync);
+  ed.addEventListener('paste', (e) => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')); });
+  const bar = h('div', { class: 'rte-bar' },
+    btn(h('b', {}, 'B'), 'Bold (Ctrl+B)', cmd('bold')), btn(h('i', {}, 'I'), 'Italic (Ctrl+I)', cmd('italic')),
+    btn(h('u', {}, 'U'), 'Underline (Ctrl+U)', cmd('underline')), btn(h('s', {}, 'S'), 'Strikethrough', cmd('strikeThrough')),
+    h('span', { class: 'rte-sep' }),
+    btn('1.', 'Numbered list', cmd('insertOrderedList')), btn('•', 'Bulleted list', cmd('insertUnorderedList')),
+    h('span', { class: 'rte-sep' }),
+    btn('🔗', 'Link', (e) => { e.preventDefault(); const u = prompt('Link address (https://…)', 'https://'); if (u && /^(https?:|mailto:)/i.test(u)) cmd('createLink', u)(e); }),
+    btn('Tx', 'Clear formatting', cmd('removeFormat')));
+  sync();
+  const el = h('div', { class: 'rte' }, ed, bar);
+  return { el, ed, value: () => editorToMd(ed), clear: () => { ed.replaceChildren(); sync(); } };
+}
+// Files picked to attach (sent after the ticket is created).
+function filePicker() {
+  const files = [];
+  const list = h('div', { class: 'att-list' });
+  const input = h('input', { type: 'file', multiple: true, style: 'display:none' });
+  const draw = () => list.replaceChildren(...files.map((f, i) => h('span', { class: 'att' }, `📎 ${f.name} (${fmtBytes(f.size)})`,
+    h('button', { type: 'button', class: 'att-x', title: 'Remove', onclick: () => { files.splice(i, 1); draw(); } }, '×'))));
+  input.addEventListener('change', () => {
+    for (const f of input.files) { if (f.size > 10 * 1024 * 1024) toast(`${f.name} is over 10 MB`); else files.push(f); }
+    input.value = ''; draw();
+  });
+  const link = h('button', { type: 'button', class: 'linkbtn', onclick: () => input.click() }, '📎 Attach files');
+  return { el: h('div', {}, link, input, list), files };
+}
+const readB64 = (f) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(new Error(`could not read ${f.name}`)); r.readAsDataURL(f); });
+async function uploadFiles(ticketId, files, internal = false) {
+  const failed = [];
+  for (const f of files) {
+    try { await api('POST', `/api/tickets/${ticketId}/files`, { name: f.name, type: f.type, data: await readB64(f), internal }); } catch (e) { failed.push(`${f.name}: ${e.message}`); }
+  }
+  return failed;
+}
+const fmtDur = (sec) => [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60].map((x) => String(x).padStart(2, '0')).join(':');
+
+// A searchable list (contacts): type to filter, click to pick.
+function comboBox({ placeholder, items, label, sub, onPick }) {
+  let picked = null, open = false;
+  const input = h('input', { type: 'text', placeholder, autocomplete: 'off' });
+  const menu = h('div', { class: 'combo-menu' });
+  const wrap = h('div', { class: 'combo' }, input, h('span', { class: 'combo-caret' }, icon('chevdown')), menu);
+  const draw = () => {
+    const q = input.value.trim().toLowerCase();
+    const list = items().filter((x) => !q || label(x).toLowerCase().includes(q) || (sub(x) || '').toLowerCase().includes(q)).slice(0, 50);
+    menu.replaceChildren(...(list.length ? list.map((x) => h('div', { class: `combo-item ${picked === x ? 'on' : ''}`, onmousedown: (e) => { e.preventDefault(); pick(x); } },
+      h('div', {}, label(x)), sub(x) ? h('div', { class: 'sub' }, sub(x)) : null)) : [h('div', { class: 'combo-none' }, 'No matches')]));
+    menu.style.display = open ? 'block' : 'none';
+  };
+  const pick = (x) => { picked = x; input.value = x ? label(x) : ''; open = false; draw(); onPick(x); };
+  input.addEventListener('focus', () => { open = true; input.select(); draw(); });
+  input.addEventListener('input', () => { open = true; if (picked) { picked = null; onPick(null); } draw(); });
+  input.addEventListener('blur', () => { open = false; if (picked) input.value = label(picked); draw(); });
+  draw();
+  return { el: wrap, input, pick, value: () => picked, refresh: draw };
+}
+
+// ---------- New ticket (full page, like Atera's) ----------
+async function newTicketPage(main, t) {
+  const base = await api('GET', `/api/t/${t.id}/tickets?status=active`);
+  const tech = base.tech, all = base.all;
+  const started = Date.now();
+  let form = null, contact = null;
+  const errBox = h('div');
+  const section = (ic, title, ...body) => h('section', { class: 'nt-sec' }, h('h3', { class: 'nt-h' }, icon(ic), title), ...body);
+  const field = (label, control, { req, hint } = {}) => h('div', { class: 'field' }, h('label', {}, label, req ? h('span', { class: 'req' }, ' *') : null), control, hint || null);
+
+  // Requester
+  const customer = all ? h('select', {}, h('option', { value: '' }, 'Select customer'), base.customers.map((c) => h('option', { value: c.id }, c.name))) : null;
+  const custId = () => (all ? customer.value : t.id);
+  const contactBox = comboBox({
+    placeholder: 'Search contacts by name or email', items: () => form?.contacts || [],
+    label: (c) => c.name || c.email, sub: (c) => (c.name ? c.email : '') + (c.kind === 'login' ? ' · has a login' : ''),
+    onPick: (c) => { contact = c; drawDevices(); check(); },
+  });
+  const device = h('select', { disabled: true }, h('option', { value: '' }, 'Select a related device to associate with this ticket'));
+  const deviceHint = h('div', { class: 'hint nt-hint' }, 'ⓘ Select a contact to choose a device');
+  function drawDevices() {
+    const ds = form?.devices || [];
+    const mine = contact ? ds.filter((d) => d.owner && d.owner.toLowerCase() === (contact.email || '').toLowerCase()) : [];
+    const rest = ds.filter((d) => !mine.includes(d));
+    device.replaceChildren(h('option', { value: '' }, ds.length ? 'Select a related device to associate with this ticket' : 'No devices for this customer'),
+      mine.length ? h('optgroup', { label: `${contact.name || contact.email}'s devices` }, mine.map((d) => h('option', { value: d.id }, `${d.name}${d.os ? ` · ${d.os}` : ''}`))) : null,
+      rest.length ? h('optgroup', { label: mine.length ? 'Other devices' : 'Devices' }, rest.map((d) => h('option', { value: d.id }, `${d.name}${d.os ? ` · ${d.os}` : ''}`))) : null);
+    device.disabled = tech ? !contact : !ds.length;
+    deviceHint.style.display = tech && !contact ? '' : 'none';
+  }
+  // Add contact (inline)
+  const cName = h('input', { type: 'text', placeholder: 'Full name' }), cEmail = h('input', { type: 'email', placeholder: 'Email' }), cPhone = h('input', { type: 'tel', placeholder: 'Phone (optional)' });
+  const addBox = h('div', { class: 'nt-add', style: 'display:none' }, h('div', { class: 'grid3' }, cName, cEmail, cPhone),
+    h('div', { class: 'row', style: 'margin-top:8px' },
+      h('button', { type: 'button', class: 'sm primary', onclick: action(async () => {
+        if (!custId()) throw new Error('select the customer first');
+        const c = await api('POST', `/api/t/${t.id}/contacts`, { tenantId: custId(), name: cName.value, email: cEmail.value, phone: cPhone.value });
+        if (!form.contacts.some((x) => x.id === c.id)) form.contacts.unshift(c);
+        contactBox.pick(c); addBox.style.display = 'none'; cName.value = cEmail.value = cPhone.value = '';
+      }) }, 'Add'),
+      h('button', { type: 'button', class: 'sm', onclick: () => { addBox.style.display = 'none'; } }, 'Cancel')));
+  const addLink = h('button', { type: 'button', class: 'linkbtn', onclick: () => { addBox.style.display = ''; cName.focus(); } }, '+ Add contact');
+
+  // Details
+  const title = h('input', { type: 'text', placeholder: 'Add brief ticket summary', maxlength: 200 });
+  const editor = richEditor('Enter ticket details here');
+  const files = filePicker();
+
+  // Time & scheduling
+  const inWork = h('input', { type: 'checkbox', checked: true });
+  const clock = h('span', { class: 'nt-clock' }, icon('clock'), h('span', {}, '00:00:00'));
+  const tick = setInterval(() => { if (!clock.isConnected) return clearInterval(tick); clock.lastChild.textContent = fmtDur(Math.floor((Date.now() - started) / 1000)); }, 1000);
+  const dueAt = h('input', { type: 'datetime-local' });
+  const sched = h('div', { class: 'nt-sched', style: 'display:none' }, field('Due', dueAt, { hint: h('div', { class: 'hint' }, 'When this should be done by. Shown on the ticket and in the list.') }));
+  const schedLink = h('button', { type: 'button', class: 'linkbtn nt-expand', onclick: () => { const open = sched.style.display === 'none'; sched.style.display = open ? '' : 'none'; schedLink.firstChild.textContent = open ? '⌄ ' : '› '; } }, h('span', {}, '› '), 'Schedule ticket');
+
+  // Assignment & properties (technicians)
+  const group = h('select', {});
+  const drawGroups = (gs, sel = '') => group.replaceChildren(h('option', { value: '' }, 'Unassigned'), gs.map((g) => h('option', { value: g, selected: g === sel }, g)), h('option', { value: '__new' }, '+ New group…'));
+  drawGroups([]);
+  group.addEventListener('change', action(async () => {
+    if (group.value !== '__new') return;
+    const name = prompt('Name of the new group (for example Projects or On-site)');
+    if (!name) { group.value = ''; return; }
+    const r = await api('POST', '/api/tickets/groups', { name });
+    drawGroups(r.groups, name.trim());
+  }));
+  const assignee = h('select', {}, h('option', { value: '' }, 'Unassigned'), (base.technicians || []).map((u) => h('option', { value: u.id, selected: u.id === state.me.user.id }, u.name || u.email)));
+  const sel = (map, v) => h('select', {}, Object.entries(map).map(([k, l]) => h('option', { value: k, selected: k === v }, l)));
+  const type = sel(T_TYPE, 'incident'), impact = sel(T_IMPACT, 'none');
+  const prio = h('select', {}, ['low', 'normal', 'high', 'urgent'].map((k) => h('option', { value: k, selected: k === (tech ? 'low' : 'normal') }, T_PRIO[k])));
+
+  // Required fields
+  const missing = h('div', { class: 'nt-missing' });
+  const create = h('button', { class: 'primary nt-create' }, 'Create');
+  function check() {
+    const need = [];
+    if (all && !customer.value) need.push(['Customer', customer]);
+    if (tech && !contact) need.push(['Contact', contactBox.input]);
+    if (!title.value.trim()) need.push(['Ticket Title', title]);
+    missing.replaceChildren(...(need.length ? [h('span', { class: 'nt-x' }, '⊘'), ` ${need.length} required field${need.length > 1 ? 's' : ''} missing: `,
+      ...need.flatMap(([l, el], i) => [i ? ', ' : '', h('a', { href: '#', onclick: (e) => { e.preventDefault(); el.focus(); el.scrollIntoView({ block: 'center' }); } }, l)])] : []));
+    create.disabled = need.length > 0;
+  }
+  title.addEventListener('input', check);
+
+  async function loadForm() {
+    contact = null; contactBox.pick(null); form = null; drawDevices();
+    const cid = custId();
+    contactBox.input.disabled = !cid; addLink.disabled = !cid;
+    if (!cid) { check(); return; }
+    form = await api('GET', `/api/t/${t.id}/ticket-form/${cid}`);
+    if (!tech) { contact = form.contacts[0]; }
+    drawGroups(form.groups || base.groups || []);
+    drawDevices(); contactBox.refresh(); check();
+  }
+  if (customer) customer.addEventListener('change', action(loadForm));
+
+  create.addEventListener('click', action(async () => {
+    const work = inWork.checked ? Math.floor((Date.now() - started) / 1000) : 0;
+    const k = await api('POST', `/api/t/${t.id}/tickets`, {
+      tenantId: all ? customer.value : undefined, contactId: tech ? contact?.id : undefined, nodeId: device.value || null,
+      subject: title.value, body: editor.value(), priority: prio.value,
+      ...(tech ? { assigneeId: assignee.value || null, type: type.value, impact: impact.value, group: group.value === '__new' ? '' : group.value, dueAt: dueAt.value ? new Date(dueAt.value).getTime() : null, workSeconds: work } : {}),
+    });
+    const failed = await uploadFiles(k.id, files.files);
+    toast(`Ticket #${k.number} created${failed.length ? ` · not attached: ${failed.join('; ')}` : ''}`);
+    go(`#/t/${t.id}/tickets`);
+    setTimeout(() => ticketModal(k.id), 400);
+  }, errBox));
+
+  const left = h('div', { class: 'nt-col' },
+    section('user', 'Requester',
+      customer && field('Customer', customer),
+      tech ? h('div', { class: 'grid2' },
+        field('Contact', contactBox.el, { req: true }),
+        field('Device', device, { hint: deviceHint }))
+        : h('div', { class: 'grid2' }, field('From', h('input', { type: 'text', value: `${state.me.user.name || ''} <${state.me.user.email}>`, disabled: true })), field('Device', device)),
+      tech && addLink, tech && addBox),
+    section('ticket', 'Ticket details',
+      field('Ticket Title', title, { req: true }),
+      field('Description', editor.el),
+      files.el),
+    tech && section('clock', 'Time and scheduling',
+      h('div', { class: 'row', style: 'justify-content:space-between' }, h('label', { class: 'check', style: 'margin:0' }, inWork, h('span', {}, 'Include ticket creation in work time')), clock),
+      schedLink, sched));
+  const right = tech ? h('div', { class: 'nt-col' },
+    section('users', 'Assignment', field('Group', group), field('Assign technician', assignee)),
+    section('sliders', 'Ticket properties',
+      h('div', { class: 'grid2' }, field('Type', type), field('Priority', prio)),
+      h('div', { class: 'grid2' }, field('Impact', impact), h('div'))))
+    : h('div', { class: 'nt-col' }, section('sliders', 'Ticket properties', field('Priority', prio)));
+
+  main.append(
+    h('div', { class: 'nt-crumb' }, h('a', { href: `#/t/${t.id}/tickets` }, 'Tickets')),
+    h('h1', { class: 'nt-title' }, 'New ticket'),
+    errBox,
+    h('div', { class: 'nt-grid' }, left, right),
+    h('div', { class: 'nt-foot' }, missing, h('div', { class: 'row' }, h('button', { onclick: () => go(`#/t/${t.id}/tickets`) }, 'Cancel'), create)));
+  await loadForm();
+  (all ? customer : tech ? contactBox.input : title).focus();
 }
 
 async function ticketModal(id) {
@@ -1722,10 +1980,15 @@ async function ticketModal(id) {
   const k = d.ticket;
   const err = h('div');
   const update = (patch) => action(async () => { await api('PATCH', `/api/tickets/${id}`, patch); await ticketModal(id); }, err);
-  const reply = h('textarea', { rows: 4, placeholder: d.tech ? 'Reply to the customer, or write an internal note' : 'Add a reply' });
+  const reply = richEditor(d.tech ? 'Reply to the customer, or write an internal note' : 'Add a reply');
+  const replyFiles = filePicker();
   const internal = h('input', { type: 'checkbox' });
   const sendReply = action(async () => {
-    await api('POST', `/api/tickets/${id}/comments`, { body: reply.value, internal: internal.checked });
+    const text = reply.value();
+    if (text) await api('POST', `/api/tickets/${id}/comments`, { body: text, internal: internal.checked });
+    else if (!replyFiles.files.length) throw new Error('write something first');
+    const failed = await uploadFiles(id, replyFiles.files, internal.checked);
+    if (failed.length) toast(`Not attached: ${failed.join('; ')}`);
     await ticketModal(id);
   }, err);
   const sel = (value, opts, key) => h('select', { style: 'width:auto', onchange: (e) => update({ [key]: e.target.value || null })() }, opts.map(([v, l]) => h('option', { value: v, selected: v === (value || '') }, l)));
@@ -1733,11 +1996,30 @@ async function ticketModal(id) {
     h('div', { class: 'row', style: 'margin-bottom:10px' }, statusChip(k.status), prioChip(k.priority), h('span', { class: 'sub' }, `${k.customer} · ${T_SOURCE[k.source] || k.source} · opened ${fmtDate(k.createdAt)}`)),
     h('dl', { class: 'kv' },
       [h('dt', {}, 'Requested by'), h('dd', {}, [k.requester.name, k.requester.email && `<${k.requester.email}>`].filter(Boolean).join(' ') || '—')],
-      k.machine && [h('dt', {}, 'Computer'), h('dd', {}, k.nodeId ? h('a', { href: `#/t/${k.tenantId}/machines`, onclick: () => closeModal() }, k.machine) : k.machine)]),
+      k.machine && [h('dt', {}, 'Computer'), h('dd', {}, k.nodeId ? h('a', { href: `#/t/${k.tenantId}/machines`, onclick: () => closeModal() }, k.machine) : k.machine)],
+      k.dueAt && [h('dt', {}, 'Due'), h('dd', { style: k.dueAt < Date.now() && !['resolved', 'closed'].includes(k.status) ? 'color:var(--bad);font-weight:600' : '' }, `${fmtDate(k.dueAt)}${k.dueAt < Date.now() && !['resolved', 'closed'].includes(k.status) ? ' (overdue)' : ''}`)],
+      d.tech && [h('dt', {}, 'Work time'), h('dd', {}, fmtDur(d.workSeconds || 0),
+        h('span', { class: 'sub', style: 'margin-left:8px' }, `billable ${fmtDur(d.time.filter((x) => x.billable).reduce((n, x) => n + x.seconds, 0))}`),
+        h('button', { class: 'sm', style: 'margin-left:10px', onclick: () => timeEntryModal(id, d) }, '+ Add time entry'))]),
+    d.tech && d.time.length ? h('div', { class: 'tablewrap te-list' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Technician', 'Description', 'Duration', 'Billable', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, d.time.map((x) => h('tr', {},
+        h('td', {}, x.by, h('div', { class: 'sub' }, fmtWhen(x.startAt))),
+        h('td', { class: 'te-note', title: x.note }, x.note || h('span', { class: 'sub' }, '—')),
+        h('td', { class: 'mono' }, fmtDur(x.seconds)),
+        h('td', { title: x.rate?.price != null ? `${x.rate.price} $ per hour` : '' }, x.billable ? x.rate?.name || 'Billable' : h('span', { class: 'sub' }, 'No')),
+        h('td', { style: 'white-space:nowrap;text-align:right' },
+          h('button', { class: 'sm ghost', title: 'Edit', onclick: () => timeEntryModal(id, d, x) }, '✎'),
+          h('button', { class: 'sm ghost', title: 'Delete', onclick: action(async () => { if (!confirm('Delete this time entry?')) return; await api('DELETE', `/api/tickets/${id}/time/${x.id}`); await ticketModal(id); }, err) }, '✕'))))))) : null,
     d.tech ? h('div', { class: 'row', style: 'margin-bottom:12px' },
       h('label', { class: 'small' }, 'Status ', sel(k.status, Object.entries(T_STATUS), 'status')),
       h('label', { class: 'small' }, 'Priority ', sel(k.priority, Object.entries(T_PRIO), 'priority')),
       h('label', { class: 'small' }, 'Assigned to ', sel(k.assigneeId, [['', 'Unassigned'], ...d.technicians.map((u) => [u.id, u.name || u.email])], 'assigneeId')),
+      h('label', { class: 'small' }, 'Group ', sel(k.group, [['', 'Unassigned'], ...d.groups.map((g) => [g, g])], 'group')),
+      h('label', { class: 'small' }, 'Type ', sel(k.type, Object.entries(T_TYPE), 'type')),
+      h('label', { class: 'small' }, 'Impact ', sel(k.impact, Object.entries(T_IMPACT), 'impact')),
+      h('label', { class: 'small' }, 'Due ', (() => { const x = h('input', { type: 'datetime-local', style: 'width:auto', value: k.dueAt ? new Date(k.dueAt - new Date(k.dueAt).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '' });
+        x.addEventListener('change', () => update({ dueAt: x.value ? new Date(x.value).getTime() : null })()); return x; })()),
       k.assigneeId !== state.me.user.id && h('button', { class: 'sm', onclick: update({ assigneeId: state.me.user.id, status: k.status === 'open' ? 'in_progress' : k.status }) }, 'Take it'),
       state.me.provider && h('label', { class: 'small' }, 'Customer ', sel(k.tenantId, state.me.tenants.map((x) => [x.id, x.name]), 'tenantId')))
       : h('div', { class: 'row', style: 'margin-bottom:12px' },
@@ -1746,11 +2028,85 @@ async function ticketModal(id) {
       ? h('div', { class: 'tevent' }, `${c.author}: ${c.body} · ${ago(c.at)}`)
       : h('div', { class: `tmsg ${c.internal ? 'internal' : ''} ${c.mine ? 'mine' : ''}` },
         h('div', { class: 'tmeta' }, h('b', {}, c.author), c.internal && h('span', { class: 'chip warn', style: 'margin-left:6px' }, 'internal note'), h('span', { class: 'sub', style: 'margin-left:8px' }, fmtDate(c.at))),
-        h('div', { class: 'tbody' }, c.body))))),
-    h('div', { class: 'field', style: 'margin-top:12px' }, reply),
+        h('div', { class: 'tbody' }, mdView(c.body)))))),
+    d.files.length ? h('div', { class: 'att-list', style: 'margin-top:10px' }, d.files.map((f) => h('a', { class: 'att', href: `/api/tickets/${id}/files/${f.id}`, download: f.name, title: `${f.by} · ${fmtDate(f.at)}` },
+      `📎 ${f.name} (${fmtBytes(f.size)})`, f.internal ? h('span', { class: 'chip warn', style: 'margin-left:4px' }, 'internal') : null))) : null,
+    h('div', { class: 'field', style: 'margin-top:12px' }, reply.el, replyFiles.el),
     h('div', { class: 'row' }, h('button', { class: 'primary', onclick: sendReply }, 'Send'),
       d.tech && h('label', { class: 'check', style: 'margin:0' }, internal, h('span', {}, 'Internal note (technicians only)')),
       d.tech && !['resolved', 'closed'].includes(k.status) && h('button', { onclick: update({ status: 'resolved' }) }, 'Resolve')));
+}
+
+// "Add time entry" (Atera-style): a duration, or a start and end; billable at a rate; for a technician.
+const parseDur = (v) => { const m = /^\s*(\d{1,2}):([0-5]?\d)(?::([0-5]?\d))?\s*$/.exec(v); return m ? (+m[1]) * 3600 + (+m[2]) * 60 + (+(m[3] || 0)) : null; };
+function timeEntryModal(ticketId, d, entry = null) {
+  const err = h('div');
+  const clock = { h12: localStorage.getItem('clock24') !== '1' };
+  const now = Date.now();
+  let start = entry ? entry.startAt : now - 15 * 60_000, end = entry ? entry.endAt : now;
+  const dur = h('input', { type: 'text', value: fmtDur(Math.round((end - start) / 1000)), placeholder: '00:15:00' });
+  const note = h('textarea', { rows: 2, maxlength: 4000, placeholder: 'Enter your description' }, entry?.note || '');
+  const count = h('div', { class: 'te-count' }, `${note.value.length}/4000`);
+  note.addEventListener('input', () => { count.textContent = `${note.value.length}/4000`; });
+  const billable = h('input', { type: 'checkbox', checked: entry ? entry.billable : true });
+  const rate = h('select', {}, d.rates.map((r) => h('option', { value: r.id, selected: entry?.rate ? r.id === entry.rate.id : false }, `${r.name} - ${r.price} $`)));
+  if (entry?.rate && !d.rates.some((r) => r.id === entry.rate.id)) rate.prepend(h('option', { value: entry.rate.id, selected: true }, `${entry.rate.name} - ${entry.rate.price} $ (old rate)`));
+  const rateField = h('div', { class: 'field' }, h('label', {}, 'Rate'), rate);
+  billable.addEventListener('change', () => { rateField.style.display = billable.checked ? '' : 'none'; });
+  if (!billable.checked) rateField.style.display = 'none';
+  // Start / end, in a 12 h or 24 h clock
+  const sd = h('input', { type: 'date' }), st = h('input', { type: 'text' }), ed = h('input', { type: 'date' }), et = h('input', { type: 'text' });
+  const pad = (n) => String(n).padStart(2, '0');
+  const dateStr = (t) => { const x = new Date(t); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`; };
+  const timeStr = (t) => { const x = new Date(t); const hh = x.getHours(); return clock.h12 ? `${pad(hh % 12 || 12)}:${pad(x.getMinutes())}:${pad(x.getSeconds())} ${hh < 12 ? 'AM' : 'PM'}` : `${pad(hh)}:${pad(x.getMinutes())}:${pad(x.getSeconds())}`; };
+  const parseAt = (dateEl, timeEl) => {
+    const m = /^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?\s*$/i.exec(timeEl.value);
+    if (!dateEl.value || !m) return null;
+    let hh = +m[1];
+    if (m[4]) { if (hh < 1 || hh > 12) return null; hh = (hh % 12) + (/pm/i.test(m[4]) ? 12 : 0); } else if (hh > 23) return null;
+    const [y, mo, dd] = dateEl.value.split('-').map(Number);
+    return new Date(y, mo - 1, dd, hh, +m[2], +(m[3] || 0)).getTime();
+  };
+  const fill = () => { sd.value = dateStr(start); st.value = timeStr(start); ed.value = dateStr(end); et.value = timeStr(end); for (const x of [st, et]) x.placeholder = clock.h12 ? 'hh:mm:ss AM' : 'hh:mm:ss'; };
+  fill();
+  // Duration and start/end stay in step: a new duration moves the end; a new start or end changes the duration.
+  dur.addEventListener('change', () => { const sec = parseDur(dur.value); if (sec) { end = start + sec * 1000; dur.value = fmtDur(sec); fill(); } });
+  const onEdge = () => {
+    const a = parseAt(sd, st), b = parseAt(ed, et);
+    if (a == null || b == null) return;
+    start = a; end = b;
+    if (end > start) dur.value = fmtDur(Math.round((end - start) / 1000));
+  };
+  for (const x of [sd, st, ed, et]) x.addEventListener('change', onEdge);
+  const clockSel = h('select', { class: 'te-clock' }, h('option', { value: '12', selected: clock.h12 }, '12h clock'), h('option', { value: '24', selected: !clock.h12 }, '24h clock'));
+  clockSel.addEventListener('change', () => { onEdge(); clock.h12 = clockSel.value === '12'; try { localStorage.setItem('clock24', clock.h12 ? '0' : '1'); } catch { /* private mode */ } fill(); });
+  const tech = h('select', {}, d.technicians.map((u) => h('option', { value: u.id, selected: u.id === (entry ? entry.userId : state.me.user.id) }, u.name || u.email)));
+  const more = h('div', { class: 'te-more', style: entry ? '' : 'display:none' },
+    h('div', { class: 'te-clockrow' }, clockSel),
+    h('label', { class: 'te-l' }, 'Start date'), h('div', { class: 'te-dt' }, sd, h('div', {}, st, h('div', { class: 'hint' }, clock.h12 ? 'hh:mm:ss AM/PM' : 'hh:mm:ss'))),
+    h('label', { class: 'te-l' }, 'End date'), h('div', { class: 'te-dt' }, ed, h('div', {}, et, h('div', { class: 'hint' }, clock.h12 ? 'hh:mm:ss AM/PM' : 'hh:mm:ss'))),
+    h('div', { class: 'field', style: 'margin-top:12px' }, h('label', {}, 'Technician'), tech));
+  const toggle = h('button', { type: 'button', class: 'linkbtn te-toggle', onclick: () => { const open = more.style.display === 'none'; more.style.display = open ? '' : 'none'; toggle.textContent = open ? '⌃ Show less' : '⌄ Show more'; } }, entry ? '⌃ Show less' : '⌄ Show more');
+  const save = action(async () => {
+    const sec = parseDur(dur.value);
+    if (!sec) throw new Error('enter the duration as hh:mm:ss, for example 00:15:00');
+    if (more.style.display !== 'none') { onEdge(); if (end <= start) throw new Error('the end must be after the start'); }
+    const body = { seconds: sec, startAt: start, note: note.value, billable: billable.checked, rateId: billable.checked ? rate.value : undefined, userId: tech.value };
+    if (entry) await api('PATCH', `/api/tickets/${ticketId}/time/${entry.id}`, body); else await api('POST', `/api/tickets/${ticketId}/time`, body);
+    toast(entry ? 'Time entry saved' : 'Time entry added');
+    await ticketModal(ticketId);
+  }, err);
+  openModal(entry ? 'Edit time entry' : 'Add time entry', err,
+    h('div', { class: 'field' }, h('label', {}, 'Duration ', h('span', { class: 'te-help', title: 'How long you worked. Changing it moves the end time; changing the start or end changes it.' }, '?')), dur, h('div', { class: 'hint' }, 'hh:mm:ss')),
+    h('div', { class: 'field' }, h('label', {}, 'Description'), note, count),
+    h('label', { class: 'check' }, billable, h('span', {}, 'Billable')),
+    rateField,
+    h('div', { class: 'te-sep' }, toggle),
+    more,
+    h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:18px' },
+      h('button', { onclick: () => ticketModal(ticketId) }, 'Cancel'),
+      h('button', { class: 'primary', onclick: save }, entry ? 'Save' : 'Add time entry')));
+  dur.focus(); dur.select();
 }
 
 // ---------- network discovery ----------

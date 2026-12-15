@@ -364,6 +364,56 @@ CREATE TABLE IF NOT EXISTS ticket_comments (
 );
 CREATE INDEX IF NOT EXISTS ticket_comments_ticket ON ticket_comments(ticket_id, created_at);
 
+-- Ticket details beyond the basics (kept apart: the tickets table cannot gain columns in place).
+CREATE TABLE IF NOT EXISTS ticket_props (
+  ticket_id TEXT PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
+  type TEXT NOT NULL DEFAULT 'incident',
+  impact TEXT NOT NULL DEFAULT 'none',
+  grp TEXT NOT NULL DEFAULT '',
+  due_at INTEGER
+);
+-- Work time logged on a ticket.
+CREATE TABLE IF NOT EXISTS ticket_time (
+  id TEXT PRIMARY KEY,
+  ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  user_name TEXT NOT NULL DEFAULT '',
+  seconds INTEGER NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  billable INTEGER NOT NULL DEFAULT 1,
+  rate_id TEXT,                    -- a labor rate from Billing → Prices
+  rate_name TEXT NOT NULL DEFAULT '',
+  rate_price REAL,                 -- per hour, as it was when the time was logged
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ticket_time_ticket ON ticket_time(ticket_id);
+CREATE INDEX IF NOT EXISTS ticket_time_started ON ticket_time(started_at);
+-- Files attached to a ticket.
+CREATE TABLE IF NOT EXISTS ticket_files (
+  id TEXT PRIMARY KEY,
+  ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  internal INTEGER NOT NULL DEFAULT 0,
+  uploaded_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ticket_files_ticket ON ticket_files(ticket_id);
+-- A customer's contacts (people who ask for help, with or without a login).
+CREATE TABLE IF NOT EXISTS contacts (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS contacts_tenant ON contacts(tenant_id);
+
 -- Billing: each customer's usage per day (the hourly maximum), and special prices / seats per customer.
 CREATE TABLE IF NOT EXISTS billing_usage (
   tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,

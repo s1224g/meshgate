@@ -291,3 +291,86 @@ test('agent updates: every check-in says which agent the server has', async () =
   assert.equal(again.data.unchanged, true);
   assert.equal(again.data.agent.sha256, want, 'also when nothing else changed');
 });
+
+test('new ticket form: contacts, devices, type/impact/group, schedule, work time, files', async () => {
+  const form = (await tech.get(`/api/t/${sbs}/ticket-form/${acme}`)).data;
+  assert.equal(form.tech, true);
+  assert.ok(form.contacts.some((c) => c.email === 'office@acme.com' && c.kind === 'login'));
+  assert.ok(form.devices.some((d) => d.name === 'front-desk'));
+  assert.deepEqual(form.groups, ['Helpdesk']);
+  // Add a contact without a login, and a group.
+  const c = await tech.post(`/api/t/${sbs}/contacts`, { tenantId: acme, name: 'Rita Reception', email: 'rita@acme.example' });
+  assert.equal(c.status, 200, JSON.stringify(c.data));
+  assert.equal((await tech.post('/api/tickets/groups', { name: 'Projects' })).data.groups.join(), 'Helpdesk,Projects');
+  assert.notEqual((await acmeUser.post(`/api/t/${acme}/contacts`, { name: 'x' })).status, 200, 'customers do not add contacts');
+  const due = Date.now() + 2 * 86400_000;
+  const r = await tech.post(`/api/t/${sbs}/tickets`, {
+    tenantId: acme, contactId: c.data.id, nodeId: pcA.nodeId, subject: 'Set up new scanner', body: '**Model:** Fujitsu fi-8170\n- driver\n- scan to email',
+    type: 'request', impact: 'minor', group: 'Projects', priority: 'low', dueAt: due, workSeconds: 95,
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.requester.email, 'rita@acme.example');
+  assert.equal(r.data.type, 'request');
+  assert.equal(r.data.group, 'Projects');
+  assert.equal(r.data.dueAt, due);
+  assert.equal((await tech.post(`/api/t/${sbs}/tickets`, { tenantId: acme, subject: 'x', type: 'bogus' })).status, 400);
+  // Files: technicians may mark one internal; customers never see it.
+  const f1 = await tech.post(`/api/tickets/${r.data.id}/files`, { name: 'scanner.txt', type: 'text/plain', data: Buffer.from('hello').toString('base64') });
+  assert.equal(f1.status, 200, JSON.stringify(f1.data));
+  await tech.post(`/api/tickets/${r.data.id}/files`, { name: 'notes.txt', data: Buffer.from('secret').toString('base64'), internal: true });
+  // Time: the creation time plus a later entry.
+  assert.equal((await tech.post(`/api/tickets/${r.data.id}/time`, { seconds: 600, note: 'driver install' })).data.workSeconds, 695);
+  const d = (await tech.get(`/api/tickets/${r.data.id}`)).data;
+  assert.equal(d.files.length, 2);
+  assert.equal(d.workSeconds, 695);
+  assert.equal(d.time.length, 2);
+  // PATCH the properties; the change is logged as an internal event.
+  await tech.patch(`/api/tickets/${r.data.id}`, { impact: 'major', dueAt: null });
+  const d2 = (await tech.get(`/api/tickets/${r.data.id}`)).data;
+  assert.equal(d2.ticket.impact, 'major');
+  assert.equal(d2.ticket.dueAt, null);
+  assert.ok(d2.comments.some((x) => x.via === 'event' && /impact: major/.test(x.body)));
+  // The customer's admin sees the ticket and the public file only, and cannot log time.
+  const asCustomer = (await acmeAdmin.get(`/api/tickets/${r.data.id}`)).data;
+  assert.deepEqual(asCustomer.files.map((x) => x.name), ['scanner.txt']);
+  assert.equal(asCustomer.workSeconds, undefined);
+  assert.equal((await acmeAdmin.get(`/api/tickets/${r.data.id}/files/${d.files.find((x) => x.internal).id}`)).status, 404);
+  assert.equal((await acmeAdmin.get(`/api/tickets/${r.data.id}/files/${f1.data.id}`)).status, 200);
+  assert.equal((await acmeAdmin.post(`/api/tickets/${r.data.id}/time`, { seconds: 60 })).status, 403);
+});
+
+test('time entries: start/end or duration, billable at a labor rate, edit and delete; labor on the monthly bill', async () => {
+  assert.equal((await owner.put('/api/billing/prices', { rates: [{ id: 'rt_hourly', name: 'Hourly Rate', price: 100 }, { name: 'After hours', price: 150 }] })).status, 200);
+  const rates = (await owner.get('/api/billing')).data.rates;
+  const after = rates.find((r) => r.name === 'After hours');
+  const k = (await tech.post(`/api/t/${sbs}/tickets`, { tenantId: acme, contactId: `u:${(await acmeAdmin.get('/api/me')).data.user.id}`, subject: 'Server patching' })).data;
+  const start = Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 2, 22, 0, 0);
+  // 1.5 h after hours, given as start and end, by another technician
+  const techs = (await tech.get(`/api/tickets/${k.id}`)).data.technicians;
+  const other = techs.find((u) => u.email !== 'tech@sbsva.com');
+  let r = await tech.post(`/api/tickets/${k.id}/time`, { startAt: start, endAt: start + 90 * 60_000, note: 'Patched and rebooted', billable: true, rateId: after.id, userId: other.id });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  // 15 minutes, default rate; and 30 minutes not billable
+  await tech.post(`/api/tickets/${k.id}/time`, { seconds: 900, startAt: start + 2 * 3600_000 });
+  await tech.post(`/api/tickets/${k.id}/time`, { seconds: 1800, billable: false, startAt: start + 3 * 3600_000 });
+  let d = (await tech.get(`/api/tickets/${k.id}`)).data;
+  assert.equal(d.workSeconds, 5400 + 900 + 1800);
+  const e1 = d.time.find((x) => x.note === 'Patched and rebooted');
+  assert.equal(e1.by, other.name || other.email);
+  assert.equal(e1.rate.name, 'After hours');
+  assert.equal(e1.endAt - e1.startAt, 5400_000);
+  assert.equal(d.time.find((x) => x.seconds === 1800).rate, null);
+  assert.equal((await tech.post(`/api/tickets/${k.id}/time`, { seconds: 0 })).status, 400);
+  // Edit: 2 hours instead
+  assert.equal((await tech.patch(`/api/tickets/${k.id}/time/${e1.id}`, { seconds: 7200 })).data.workSeconds, 7200 + 900 + 1800);
+  // The bill: labor per rate, at the rate's price
+  const month = new Date().toISOString().slice(0, 7);
+  const acmeBill = (await owner.get(`/api/billing?month=${month}`)).data.customers.find((c) => c.name === 'Acme Dental');
+  const ah = acmeBill.lines.find((l) => l.label === 'Labor: After hours');
+  assert.deepEqual([ah.quantity, ah.price, ah.amount, ah.unit], [2, 150, 300, 'hour']);
+  assert.ok(acmeBill.lines.some((l) => l.label === 'Labor: Hourly Rate'), 'creation time and the 15 minutes at the default rate');
+  // Delete
+  const del = d.time.find((x) => x.seconds === 1800);
+  assert.equal((await tech.del(`/api/tickets/${k.id}/time/${del.id}`)).data.workSeconds, 7200 + 900);
+  assert.equal((await acmeAdmin.del(`/api/tickets/${k.id}/time/${e1.id}`)).status, 403);
+});

@@ -17,7 +17,7 @@ const BUILTIN = {
   storage: { label: 'Backup storage', unit: 'GB' },
   network: { label: 'Network Discovery', unit: 'device' },
 };
-const DEFAULTS = { currency: 'USD', prices: { vpn: 0, remote: 0, backup: 0, storage: 0, network: 0 }, addons: [] };
+const DEFAULTS = { currency: 'USD', prices: { vpn: 0, remote: 0, backup: 0, storage: 0, network: 0 }, addons: [], rates: [{ id: 'rt_hourly', name: 'Hourly Rate', price: 100 }] };
 const round2 = (n) => Math.round(n * 100) / 100;
 
 function install(deps) {
@@ -81,6 +81,14 @@ function install(deps) {
         const price = o?.price ?? a.price;
         lines.push({ item: a.id, label: a.name, unit: 'device', quantity, price, special: o?.price != null, amount: round2(quantity * price) });
       }
+      // Billable ticket time started this month, per labor rate (at the rate it was logged with).
+      const [y, mo] = month.split('-').map(Number);
+      const from = Date.UTC(y, mo - 1, 1), to = Date.UTC(y, mo, 1);
+      for (const r of db.all(`SELECT tt.rate_id, tt.rate_name, tt.rate_price, SUM(tt.seconds) AS s FROM ticket_time tt JOIN tickets t ON t.id = tt.ticket_id
+        WHERE t.tenant_id = ? AND tt.billable = 1 AND tt.started_at >= ? AND tt.started_at < ? GROUP BY tt.rate_id, tt.rate_name, tt.rate_price ORDER BY tt.rate_name`, c.id, from, to)) {
+        const hours = round2(r.s / 3600), price = r.rate_price || 0;
+        lines.push({ item: `labor:${r.rate_id || 'none'}`, label: `Labor: ${r.rate_name || 'time'}`, unit: 'hour', quantity: hours, price, special: false, amount: round2(hours * price) });
+      }
       return { id: c.id, name: c.name, days, lines, total: round2(lines.reduce((t, l) => t + l.amount, 0)) };
     });
     return { month, currency: s.currency, customers: out, total: round2(out.reduce((t, c) => t + c.total, 0)) };
@@ -92,7 +100,7 @@ function install(deps) {
     const month = monthOf(url.searchParams.get('month'));
     if (month === day().slice(0, 7)) await snapshot(); // this month: include right now
     const s = settings();
-    return { ...report(month), current: month === day().slice(0, 7), builtin: BUILTIN, prices: s.prices, addons: s.addons };
+    return { ...report(month), current: month === day().slice(0, 7), builtin: BUILTIN, prices: s.prices, addons: s.addons, rates: s.rates };
   });
 
   route('GET', '/api/billing/export.csv', async ({ req, res, url }) => {
@@ -130,13 +138,21 @@ function install(deps) {
       db.run(`DELETE FROM node_services WHERE service LIKE 'ad_%' AND service NOT IN (${keep.map(() => '?').join(',') || "''"})`, ...keep);
       db.run(`DELETE FROM tenant_services WHERE service LIKE 'ad_%' AND service NOT IN (${keep.map(() => '?').join(',') || "''"})`, ...keep);
     }
+    if (body.rates !== undefined) {
+      if (!Array.isArray(body.rates) || !body.rates.length || body.rates.length > 20) throw bad('keep 1 to 20 labor rates');
+      s.rates = body.rates.map((r) => {
+        const name = String(r.name || '').trim().slice(0, 60);
+        if (!name) throw bad('every labor rate needs a name');
+        return { id: /^rt_[A-Za-z0-9_-]{3,30}$/.test(r.id || '') ? r.id : U.id('rt'), name, price: price(r.price, name) };
+      });
+    }
     if (body.currency !== undefined) {
       if (!/^[A-Z]{3}$/.test(String(body.currency))) throw bad('currency must be a 3-letter code like USD');
       s.currency = body.currency;
     }
     save(s);
     audit(providerId(), u.email, 'billing.prices', 'price list', { prices: s.prices, addons: s.addons.map((a) => `${a.name} ${a.price}/${a.unit}`) });
-    return { prices: s.prices, addons: s.addons, currency: s.currency };
+    return { prices: s.prices, addons: s.addons, rates: s.rates, currency: s.currency };
   });
 
   // One customer's special prices.

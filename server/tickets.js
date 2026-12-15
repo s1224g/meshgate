@@ -16,6 +16,10 @@ const STATUSES = ['open', 'in_progress', 'waiting', 'resolved', 'closed'];
 const PRIORITIES = ['low', 'normal', 'high', 'urgent'];
 const ACTIVE = "('open','in_progress','waiting')";
 const MAX_BODY = 20_000;
+const TYPES = ['incident', 'problem', 'request', 'change'];
+const IMPACTS = ['none', 'minor', 'major', 'site_down', 'server_issue', 'crisis'];
+const MAX_FILE = 10 * 1024 * 1024;  // per attachment
+const MAX_FILES = 20;               // per ticket
 
 function install(deps) {
   const { route, db, requireRole, requireUser, roleIn, providerId, providerRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, U, bus } = deps;
@@ -64,8 +68,86 @@ function install(deps) {
       requester: { name: t.requester_name, email: t.requester_email }, source: t.source,
       assigneeId: t.assignee_id, assignee: userName(t.assignee_id), alertId: tech ? t.alert_id : undefined,
       createdAt: t.created_at, updatedAt: t.updated_at, resolvedAt: t.resolved_at,
+      ...(() => { const x = props(t.id); return { type: x.type, impact: x.impact, group: x.grp, dueAt: x.due_at }; })(),
       lastReply: last ? { by: last.author_name, at: last.created_at } : null,
     };
+  }
+  // Type, impact, group, due date (ticket_props); defaults when a ticket has none.
+  const props = (id) => db.get('SELECT * FROM ticket_props WHERE ticket_id = ?', id) || { type: 'incident', impact: 'none', grp: '', due_at: null };
+  function setProps(id, v) {
+    const cur = props(id);
+    const n = { type: v.type ?? cur.type, impact: v.impact ?? cur.impact, grp: v.grp ?? cur.grp, due_at: v.due_at !== undefined ? v.due_at : cur.due_at };
+    db.run(`INSERT INTO ticket_props (ticket_id, type, impact, grp, due_at) VALUES (?,?,?,?,?)
+      ON CONFLICT(ticket_id) DO UPDATE SET type = excluded.type, impact = excluded.impact, grp = excluded.grp, due_at = excluded.due_at`, id, n.type, n.impact, n.grp, n.due_at);
+  }
+  const groups = () => { try { return JSON.parse(db.get("SELECT value FROM platform_settings WHERE key = 'ticket_groups'")?.value || '["Helpdesk"]'); } catch { return ['Helpdesk']; } };
+  function readProps(body) {
+    const out = {};
+    if (body.type !== undefined) { if (!TYPES.includes(body.type)) throw bad(`type must be one of ${TYPES.join(', ')}`); out.type = body.type; }
+    if (body.impact !== undefined) { if (!IMPACTS.includes(body.impact)) throw bad('unknown impact'); out.impact = body.impact; }
+    if (body.group !== undefined) {
+      const g = str(body.group, 60);
+      if (g && !groups().includes(g)) throw bad('unknown group');
+      out.grp = g;
+    }
+    if (body.dueAt !== undefined) {
+      if (body.dueAt === null || body.dueAt === '') out.due_at = null;
+      else { const t = +body.dueAt; if (!Number.isFinite(t) || t <= 0) throw bad('invalid due date'); out.due_at = Math.round(t); }
+    }
+    return out;
+  }
+  const workSeconds = (id) => db.get('SELECT COALESCE(SUM(seconds), 0) AS s FROM ticket_time WHERE ticket_id = ?', id).s;
+  // Labor rates come from Billing → Prices (hourly). The first one is the default.
+  const laborRates = () => {
+    try { const r = JSON.parse(db.get("SELECT value FROM platform_settings WHERE key = 'billing'")?.value || '{}').rates; if (Array.isArray(r) && r.length) return r; } catch { /* default */ }
+    return [{ id: 'rt_hourly', name: 'Hourly Rate', price: 100 }];
+  };
+  // One time entry: a duration, or a start and end; billable at a labor rate; for a technician.
+  function readTime(body, cur = null) {
+    const num = (v) => (v === undefined || v === null || v === '' ? null : Math.round(+v));
+    let start = num(body.startAt), end = num(body.endAt), sec = num(body.seconds);
+    if (start != null && end != null) sec = Math.round((end - start) / 1000);
+    else if (sec != null) { end = end ?? cur?.ended_at ?? U.now(); start = start ?? end - sec * 1000; }
+    else if (cur) { start = cur.started_at; end = cur.ended_at; sec = cur.seconds; }
+    if (!Number.isFinite(sec) || sec <= 0 || sec > 24 * 3600) throw bad('the time must be between 1 second and 24 hours');
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end - start !== sec * 1000) end = start + sec * 1000;
+    const billable = body.billable === undefined ? (cur ? !!cur.billable : true) : !!body.billable;
+    let rate = null;
+    if (billable) {
+      const rates = laborRates();
+      const id = body.rateId ?? cur?.rate_id;
+      rate = rates.find((r) => r.id === id) || (cur && cur.rate_id === id && cur.rate_name ? { id: cur.rate_id, name: cur.rate_name, price: cur.rate_price } : null) || rates[0];
+    }
+    const userId = body.userId ?? cur?.user_id;
+    const tech = userId ? technicians().find((u) => u.id === userId) : null;
+    if (body.userId !== undefined && !tech) throw bad('that person is not a technician');
+    const note = body.note === undefined ? (cur?.note || '') : String(body.note || '').replace(/\r\n/g, '\n').slice(0, 4000);
+    return { sec, start, end, billable, rate, tech, note };
+  }
+  function addTime(t, user, body) {
+    const v = readTime(body);
+    const who = v.tech || { id: user.id, name: user.name, email: user.email };
+    db.run(`INSERT INTO ticket_time (id, ticket_id, user_id, user_name, seconds, note, billable, rate_id, rate_name, rate_price, started_at, ended_at, created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, U.id('ttm'), t.id, who.id, who.name || who.email, v.sec, v.note, v.billable ? 1 : 0,
+    v.rate?.id || null, v.rate?.name || '', v.rate?.price ?? null, v.start, v.end, U.now());
+  }
+  const publicTime = (x) => ({ id: x.id, userId: x.user_id, by: x.user_name, seconds: x.seconds, note: x.note, billable: !!x.billable,
+    rate: x.billable ? { id: x.rate_id, name: x.rate_name, price: x.rate_price } : null, startAt: x.started_at, endAt: x.ended_at, at: x.created_at });
+  // A customer's contacts: people with a login there, saved contacts, and earlier requesters.
+  function contactsOf(tid) {
+    const out = [], seen = new Set();
+    const add = (id, name, email, kind) => { const k = (email || name).toLowerCase(); if (!k || seen.has(k)) return; seen.add(k); out.push({ id, name: name || '', email: email || '', kind }); };
+    for (const u of db.all('SELECT u.id, u.name, u.email FROM users u JOIN memberships m ON m.user_id = u.id WHERE m.tenant_id = ? ORDER BY u.name, u.email', tid)) add(`u:${u.id}`, u.name, u.email, 'login');
+    for (const c of db.all('SELECT * FROM contacts WHERE tenant_id = ? ORDER BY name, email', tid)) add(`c:${c.id}`, c.name, c.email, 'contact');
+    for (const r of db.all("SELECT requester_name AS name, requester_email AS email, MAX(created_at) AS at FROM tickets WHERE tenant_id = ? AND (requester_email != '' OR requester_name != '') GROUP BY lower(requester_email), requester_name ORDER BY at DESC LIMIT 200", tid)) add(`e:${r.email || r.name}`, r.name, r.email, 'requester');
+    return out;
+  }
+  function resolveContact(tid, id) {
+    const v = String(id || '');
+    if (v.startsWith('u:')) { const u = db.get('SELECT u.id, u.name, u.email FROM users u JOIN memberships m ON m.user_id = u.id WHERE m.tenant_id = ? AND u.id = ?', tid, v.slice(2)); if (u) return { name: u.name, email: u.email, userId: u.id }; }
+    if (v.startsWith('c:')) { const c = db.get('SELECT * FROM contacts WHERE tenant_id = ? AND id = ?', tid, v.slice(2)); if (c) return { name: c.name, email: c.email }; }
+    if (v.startsWith('e:')) { const c = contactsOf(tid).find((x) => x.id === v); if (c) return { name: c.name, email: c.email }; }
+    throw bad('choose a contact of this customer');
   }
   const touch = (id) => db.run('UPDATE tickets SET updated_at = ? WHERE id = ?', U.now(), id);
   const changed = (tid) => bus.emit('tickets', tid);
@@ -84,7 +166,7 @@ function install(deps) {
     return id;
   }
 
-  function create({ tid, subject, body, priority = 'normal', nodeId = null, requester, source, assigneeId = null, alertId = null, author }) {
+  function create({ tid, subject, body, priority = 'normal', nodeId = null, requester, source, assigneeId = null, alertId = null, author, extra = null, work = 0 }) {
     const node = nodeId ? db.get('SELECT id, name FROM nodes WHERE id = ? AND tenant_id = ?', nodeId, tid) : null;
     if (nodeId && !node) throw new HttpError(404, 'machine not found');
     const id = U.id('tkt');
@@ -98,6 +180,8 @@ function install(deps) {
         db.run('INSERT INTO ticket_comments (id, ticket_id, author_id, author_name, author_email, body, internal, via, created_at) VALUES (?,?,?,?,?,?,0,?,?)',
           U.id('tcm'), id, author?.id || null, author?.name || requester.name || '', author?.email || requester.email || '', body, source, U.now());
       }
+      if (extra && Object.keys(extra).length) setProps(id, extra);
+      if (work > 0 && author) addTime({ id }, author, { seconds: work, note: 'Ticket creation' });
       changed(tid);
       event({ type: 'created', ticketId: id });
       return db.get('SELECT t.*, n.name AS tenant_name FROM tickets t JOIN tenants n ON n.id = t.tenant_id WHERE t.id = ?', id);
@@ -153,10 +237,13 @@ function install(deps) {
       if (!technicians().some((u) => u.id === body.assigneeId)) throw bad('that person is not a technician');
       assigneeId = body.assigneeId;
     }
-    const requester = tech && body.requesterEmail
-      ? { name: str(body.requesterName, 120), email: str(body.requesterEmail, 200) }
-      : { name: req.user.name, email: req.user.email, userId: req.user.id };
-    const t = create({ tid, subject, body: text, priority, nodeId: body.nodeId || null, requester, assigneeId, source: tech ? 'web' : 'portal', author: req.user });
+    const requester = tech && body.contactId ? resolveContact(tid, body.contactId)
+      : tech && body.requesterEmail ? { name: str(body.requesterName, 120), email: str(body.requesterEmail, 200) }
+        : { name: req.user.name, email: req.user.email, userId: req.user.id };
+    // Type, impact, group, schedule and work time are for technicians.
+    const extra = tech ? readProps(body) : {};
+    const work = tech && body.workSeconds ? Math.min(Math.max(Math.round(+body.workSeconds) || 0, 0), 24 * 3600) : 0;
+    const t = create({ tid, subject, body: text, priority, nodeId: body.nodeId || null, requester, assigneeId, source: tech ? 'web' : 'portal', author: req.user, extra, work });
     audit(tid, req.user.email, 'ticket.create', `#${t.number} ${subject}`);
     return publicTicket(t, tech);
   });
@@ -167,7 +254,10 @@ function install(deps) {
     const tech = isTech(user, t.tenant_id);
     const comments = db.all(`SELECT * FROM ticket_comments WHERE ticket_id = ? ${tech ? '' : 'AND internal = 0'} ORDER BY created_at`, t.id)
       .map((c) => ({ id: c.id, author: c.author_name || c.author_email, email: c.author_email, body: c.body, internal: !!c.internal, via: c.via, at: c.created_at, mine: c.author_id === user.id }));
-    return { ticket: publicTicket(t, tech), comments, tech, technicians: tech ? technicians() : [] };
+    const files = db.all(`SELECT id, name, type, size, internal, uploaded_by, created_at FROM ticket_files WHERE ticket_id = ? ${tech ? '' : 'AND internal = 0'} ORDER BY created_at`, t.id)
+      .map((f) => ({ id: f.id, name: f.name, type: f.type, size: f.size, internal: !!f.internal, by: f.uploaded_by, at: f.created_at }));
+    const time = tech ? db.all('SELECT * FROM ticket_time WHERE ticket_id = ? ORDER BY started_at', t.id).map(publicTime) : [];
+    return { ticket: publicTicket(t, tech), comments, files, time, workSeconds: tech ? workSeconds(t.id) : undefined, tech, technicians: tech ? technicians() : [], groups: tech ? groups() : [], rates: tech ? laborRates() : [] };
   });
 
   route('PATCH', '/api/tickets/:id', ({ req, p, body }) => {
@@ -202,8 +292,18 @@ function install(deps) {
       set.tenant_id = body.tenantId;
       set.node_id = null; set.node_name = '';
     }
+    const pv = ['type', 'impact', 'group', 'dueAt'].some((k) => body[k] !== undefined);
+    if (pv) {
+      if (!tech) throw new HttpError(403, 'only technicians change these');
+      const before = props(t.id), v = readProps(body);
+      setProps(t.id, v);
+      const what = Object.entries(v).filter(([k, x]) => before[k] !== x).map(([k, x]) => `${k === 'grp' ? 'group' : k === 'due_at' ? 'due' : k}: ${k === 'due_at' ? (x ? new Date(x).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'none') : x || 'none'}`);
+      if (what.length) db.run('INSERT INTO ticket_comments (id, ticket_id, author_id, author_name, author_email, body, internal, via, created_at) VALUES (?,?,?,?,?,?,1,?,?)',
+        U.id('tcm'), t.id, user.id, user.name || user.email, user.email, `Changed ${what.join(', ')}`, 'event', U.now());
+      touch(t.id); changed(t.tenant_id);
+    }
     const keys = Object.keys(set);
-    if (!keys.length) return publicTicket(t, tech);
+    if (!keys.length) return publicTicket(getTicket(user, t.id), tech);
     db.run(`UPDATE tickets SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`, ...keys.map((k) => set[k]), U.now(), t.id);
     const label = (k) => (k === 'assignee_id' ? userName(set[k]) || 'nobody' : k === 'tenant_id' ? db.get('SELECT name FROM tenants WHERE id = ?', set[k])?.name : set[k]);
     const what = keys.filter((k) => !['resolved_at', 'node_id', 'node_name'].includes(k)).map((k) => `${k === 'tenant_id' ? 'customer' : k.replace('_id', '')}: ${label(k)}`).join(', ');
@@ -225,6 +325,103 @@ function install(deps) {
     if (internal && !tech) throw new HttpError(403, 'only technicians write internal notes');
     addComment(t, { authorId: user.id, name: user.name || user.email, email: user.email, body: text, internal, via: 'web', byTech: tech });
     return { ok: true };
+  });
+
+  // ---------- the New ticket form: contacts, devices, groups ----------
+  // For customer `cid` (a technician working from the provider's list may pick any customer).
+  route('GET', '/api/t/:tid/ticket-form/:cid', ({ req, p }) => {
+    requireRole(req, p.tid, 'member');
+    const cid = p.cid;
+    const tech = isTech(req.user, cid);
+    if (cid !== p.tid && !(tech && p.tid === providerId())) throw new HttpError(404, 'organization not found');
+    const devices = db.all('SELECT n.id, n.name, n.os, n.user_id, u.email AS owner FROM nodes n LEFT JOIN users u ON u.id = n.user_id WHERE n.tenant_id = ? AND n.disabled = 0 ORDER BY n.name', cid)
+      .map((n) => ({ id: n.id, name: n.name, os: n.os, owner: n.owner || '' }));
+    return {
+      tech,
+      contacts: tech ? contactsOf(cid) : [{ id: `u:${req.user.id}`, name: req.user.name, email: req.user.email, kind: 'login' }],
+      devices, groups: tech ? groups() : [], technicians: tech ? technicians() : [], types: TYPES, impacts: IMPACTS,
+    };
+  });
+  route('POST', '/api/t/:tid/contacts', ({ req, p, body }) => {
+    requireRole(req, p.tid, 'member');
+    const cid = body.tenantId || p.tid;
+    if (!isTech(req.user, cid) || (cid !== p.tid && p.tid !== providerId())) throw new HttpError(403, 'only technicians add contacts');
+    const name = str(body.name, 120), email = str(body.email, 200).toLowerCase(), phone = str(body.phone, 40);
+    if (!name && !email) throw bad('a name or an email is required');
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw bad('that email does not look right');
+    const dup = email && contactsOf(cid).find((c) => c.email.toLowerCase() === email);
+    if (dup) return dup;
+    const id = U.id('ctc');
+    db.run('INSERT INTO contacts (id, tenant_id, name, email, phone, created_at) VALUES (?,?,?,?,?,?)', id, cid, name, email, phone, U.now());
+    audit(cid, req.user.email, 'contact.create', name || email, '');
+    return { id: `c:${id}`, name, email, kind: 'contact' };
+  });
+  route('POST', '/api/tickets/groups', ({ req, body }) => {
+    const user = requireUser(req);
+    if (!techTenants(user).length) throw new HttpError(403, 'technicians only');
+    const name = str(body.name, 60);
+    if (!name) throw bad('name the group');
+    const list = groups();
+    if (!list.includes(name)) {
+      list.push(name);
+      db.run("INSERT INTO platform_settings (key, value) VALUES ('ticket_groups', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(list));
+    }
+    return { groups: list };
+  });
+
+  // ---------- attachments and work time ----------
+  route('POST', '/api/tickets/:id/files', ({ req, p, body }) => {
+    const user = requireUser(req);
+    const t = getTicket(user, p.id);
+    const tech = isTech(user, t.tenant_id);
+    const name = str(body.name, 200).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_') || 'file';
+    const data = Buffer.from(String(body.data || ''), 'base64');
+    if (!data.length) throw bad('the file is empty');
+    if (data.length > MAX_FILE) throw new HttpError(413, 'files can be up to 10 MB');
+    if (db.get('SELECT COUNT(*) AS c FROM ticket_files WHERE ticket_id = ?', t.id).c >= MAX_FILES) throw bad(`a ticket holds up to ${MAX_FILES} files`);
+    const id = U.id('tfl');
+    db.run('INSERT INTO ticket_files (id, ticket_id, name, type, size, data, internal, uploaded_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+      id, t.id, name, str(body.type, 100), data.length, data, tech && body.internal ? 1 : 0, user.name || user.email, U.now());
+    touch(t.id); changed(t.tenant_id);
+    return { id, name, size: data.length };
+  }, { maxBody: 15 * 1024 * 1024 });
+  route('GET', '/api/tickets/:id/files/:fid', ({ req, res, p }) => {
+    const user = requireUser(req);
+    const t = getTicket(user, p.id);
+    const f = db.get('SELECT * FROM ticket_files WHERE id = ? AND ticket_id = ?', p.fid, t.id);
+    if (!f || (f.internal && !isTech(user, t.tenant_id))) throw new HttpError(404, 'file not found');
+    // Always a download (never shown inline), so an uploaded page cannot run in this site.
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': f.size, 'x-content-type-options': 'nosniff',
+      'content-disposition': `attachment; filename="${f.name.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(f.name)}` });
+    res.end(Buffer.from(f.data));
+  });
+  const timeTicket = (req, id) => {
+    const user = requireUser(req);
+    const t = getTicket(user, id);
+    if (!isTech(user, t.tenant_id)) throw new HttpError(403, 'only technicians log time');
+    return { user, t };
+  };
+  route('POST', '/api/tickets/:id/time', ({ req, p, body }) => {
+    const { user, t } = timeTicket(req, p.id);
+    addTime(t, user, body);
+    touch(t.id);
+    return { workSeconds: workSeconds(t.id) };
+  });
+  route('PATCH', '/api/tickets/:id/time/:eid', ({ req, p, body }) => {
+    const { t } = timeTicket(req, p.id);
+    const cur = db.get('SELECT * FROM ticket_time WHERE id = ? AND ticket_id = ?', p.eid, t.id);
+    if (!cur) throw new HttpError(404, 'time entry not found');
+    const v = readTime(body, cur);
+    db.run('UPDATE ticket_time SET user_id = ?, user_name = ?, seconds = ?, note = ?, billable = ?, rate_id = ?, rate_name = ?, rate_price = ?, started_at = ?, ended_at = ? WHERE id = ?',
+      v.tech?.id ?? cur.user_id, v.tech ? (v.tech.name || v.tech.email) : cur.user_name, v.sec, v.note, v.billable ? 1 : 0, v.rate?.id || null, v.rate?.name || '', v.rate?.price ?? null, v.start, v.end, cur.id);
+    touch(t.id);
+    return { workSeconds: workSeconds(t.id) };
+  });
+  route('DELETE', '/api/tickets/:id/time/:eid', ({ req, p }) => {
+    const { t } = timeTicket(req, p.id);
+    db.run('DELETE FROM ticket_time WHERE id = ? AND ticket_id = ?', p.eid, t.id);
+    touch(t.id);
+    return { workSeconds: workSeconds(t.id) };
   });
 
   // One click from a monitoring alert (technicians).
