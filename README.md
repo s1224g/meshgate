@@ -139,6 +139,17 @@ Windows machines report drives (C:, D:, …), memory, CPU, uptime and services l
 
 Not yet: macOS agents, checks for network equipment (ping, ports, HTTP, SNMP), and email or Slack notifications.
 
+## Import from Atera
+
+**Admin → Import from Atera** (shown on the provider's menu, for the provider's admins) brings your Atera data into Command Center through Atera's API:
+
+- **Customers**, with their address, phone, fax, website, business number and notes. These appear under each customer's **Settings → Customer details**. The customer's email domain is added to its ticket email domains. An existing customer with the same name is matched, not duplicated.
+- **Contacts**: names, emails and phones.
+- **Devices**: every computer Atera manages, listed per customer and marked **Agent installed** or **Not yet**, so you can see where the Command Center agent is still missing. Devices aren't enrolled automatically.
+- **Tickets**, open and closed: status, priority, type, impact, requester, the technician (matched by email to your users) and the whole conversation, with internal notes kept internal. Tickets get new Command Center numbers.
+
+Setup: in Atera, create an API token and paste it on the page. It is checked, then stored encrypted. **Preview** shows how much Atera has, and **Import now** runs in the background with progress. Running it again is safe. Records are matched by their Atera IDs, so a second run updates customers, contacts and ticket status and adds only the new comments. Time entries and attachments aren't imported.
+
 ## Antivirus (Meshgate Protect)
 
 **Protect** shows Microsoft Defender's status on every Windows machine that runs the agent. Nothing extra is installed: Defender is built into Windows 10/11 and Windows Server 2016+.

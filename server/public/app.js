@@ -122,7 +122,7 @@ async function render() {
   if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)/.exec(hash))) {
     const page = m[2] || 'machines';
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -272,7 +272,7 @@ function navMenu(t, tid, page, admin) {
       admin && item({ p: 'backup', label: 'Backup', ic: 'backup' }),
       item({ p: 'add', label: 'Add device', ic: 'add' })),
     h('div', { class: 'navbottom' },
-      group('admin', 'Admin', 'admin', [['users', 'Users'], ['keys', 'Auth keys'], admin && ['audit', 'Audit log'], ['settings', 'Settings']].filter(Boolean), { up: true })));
+      group('admin', 'Admin', 'admin', [['users', 'Users'], ['keys', 'Auth keys'], admin && ['audit', 'Audit log'], ['settings', 'Settings'], (state.me.user.superadmin || staff) && t.isProvider && ['atera', 'Import from Atera']].filter(Boolean), { up: true })));
 }
 
 const FEATURE_NAMES = { vpn: 'VPN', remote: 'Remote', backup: 'Backup', network: 'Network scan' };
@@ -1003,6 +1003,92 @@ function protectModal(t, m, threats) {
         h('td', { class: 'sub', title: fmtDate(x.detectedAt) }, ago(x.detectedAt)),
         h('td', {}, h('div', { class: 'mono' }, x.name), h('div', { class: 'sub mono', style: 'word-break:break-all' }, `${x.severity} · ${x.location || 'unknown location'}`)),
         h('td', {}, threatChip(x))))))) : h('p', { class: 'sub' }, 'None in this period.'));
+}
+
+// ---------- Import from Atera (provider admins) ----------
+async function ateraPage(main, t) {
+  main.append(header('Import from Atera', 'Bring your Atera customers, their contacts, devices and tickets (with comments) into SBS Command Center. Safe to run again: records are matched by their Atera ID, so a second run updates instead of duplicating.'));
+  let st;
+  try { st = await api('GET', '/api/atera'); } catch (e) { main.append(h('div', { class: 'err' }, e.message)); return; }
+  const err = h('div');
+  const pct = (j) => (j.total ? Math.min(100, Math.round((j.done / j.total) * 100)) : 0);
+  const countsLine = (c) => [
+    `${c.customers} customers (${c.newCustomers} new)`, `${c.contacts} contacts (${c.newContacts} new)`, `${c.devices} devices`,
+    `${c.tickets} tickets (${c.newTickets} new)`, `${c.comments} comments added`,
+  ].join(' · ');
+
+  // 1. Token
+  const tok = h('input', { type: 'password', placeholder: st.configured ? `Saved (${st.tokenHint})` : 'Paste the API token from Atera', autocomplete: 'off' });
+  main.append(h('div', { class: 'card', style: 'margin-bottom:18px' }, h('h2', {}, '1. Atera API token'), err,
+    h('p', { class: 'muted small' }, 'In Atera, open Admin → API, create a token (read access is enough) and paste it here. It is stored encrypted on your server and only used for imports.'),
+    h('div', { class: 'row', style: 'flex-wrap:nowrap' }, tok,
+      h('button', { class: 'primary', onclick: action(async () => { await api('PUT', '/api/atera/token', { token: tok.value }); toast('Token saved and checked'); render(); }, err) }, st.configured ? 'Replace' : 'Save'),
+      st.configured ? h('button', { onclick: action(async () => { await api('DELETE', '/api/atera/token'); render(); }, err) }, 'Remove') : null)));
+
+  if (!st.configured) return;
+
+  // 2. Preview and run
+  const opt = (label, hint, on = true) => { const c = h('input', { type: 'checkbox', checked: on }); return [c, h('label', { class: 'check' }, c, h('span', {}, label, h('div', { class: 'hint' }, hint)))]; };
+  const [cC, lC] = opt('Contacts', 'People at each customer, for tickets and email');
+  const [cD, lD] = opt('Devices', 'The computers Atera manages, to see where the Command Center agent is still missing');
+  const [cT, lT] = opt('Tickets with all comments', 'Every ticket (open and closed) with its status, priority, technician and conversation');
+  const previewBox = h('div', { class: 'muted small' }, 'Check what Atera has before importing.');
+  const running = st.job?.running;
+  main.append(h('div', { class: 'card', style: 'margin-bottom:18px' }, h('h2', {}, '2. Import'),
+    h('p', { class: 'muted small' }, 'Customers are always imported, with their address, phone, website, notes and email domain. Existing customers with the same name are matched rather than duplicated.'),
+    lC, lD, lT,
+    previewBox,
+    h('div', { class: 'row', style: 'margin-top:10px' },
+      h('button', { disabled: running, onclick: action(async () => {
+        previewBox.textContent = 'Asking Atera…';
+        const p = await api('POST', '/api/atera/preview');
+        previewBox.replaceChildren(h('b', {}, 'In Atera: '), `${p.customers ?? '?'} customers (${p.existingCustomers} already here), ${p.contacts ?? '?'} contacts, ${p.devices ?? '?'} devices, ${p.tickets ?? '?'} tickets.`);
+      }, err) }, 'Preview'),
+      h('button', { class: 'primary', disabled: running, onclick: action(async () => { await api('POST', '/api/atera/import', { contacts: cC.checked, devices: cD.checked, tickets: cT.checked }); render(); }, err) }, running ? 'Importing…' : 'Import now'))));
+
+  // 3. Progress / result
+  const j = st.job;
+  if (j) {
+    main.append(h('div', { class: 'card', style: 'margin-bottom:18px' }, h('h2', {}, j.running ? 'Importing…' : j.phase === 'failed' ? 'Import stopped' : 'Import finished'),
+      j.running ? h('div', {}, h('div', { class: 'sub' }, `${j.phase}: ${j.done} of ${j.total}`),
+        h('div', { style: 'height:8px;background:var(--soft);border-radius:4px;margin:8px 0;overflow:hidden' }, h('div', { style: `height:100%;width:${pct(j)}%;background:var(--accent)` }))) : null,
+      h('p', {}, countsLine(j.counts)),
+      j.errors.length ? h('details', {}, h('summary', {}, `${j.errors.length} problem(s)`), h('ul', {}, j.errors.map((e) => h('li', { class: 'sub' }, e)))) : null));
+    if (j.running) state.timer = setInterval(() => { if (!modal.open) render(); }, 2000);
+  } else if (st.lastImport) {
+    main.append(h('p', { class: 'sub' }, `Last import ${ago(st.lastImport.at)} by ${st.lastImport.by}: ${countsLine(st.lastImport.counts)}`));
+  }
+
+  // Devices still without the agent
+  const devs = await api('GET', '/api/atera/devices').catch(() => []);
+  if (devs.length) {
+    const missing = devs.filter((d) => !d.installed);
+    main.append(h('h2', { style: 'margin:6px 0 10px' }, `Devices from Atera (${missing.length} of ${devs.length} without the Command Center agent)`),
+      h('div', { class: 'tablewrap' }, h('table', {},
+        h('thead', {}, h('tr', {}, ['Customer', 'Computer', 'OS', 'Last user', 'Last seen in Atera', 'Command Center'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, devs.map((d) => h('tr', {},
+          h('td', {}, d.customer), h('td', { class: 'name' }, d.name), h('td', { class: 'sub' }, d.os), h('td', { class: 'sub' }, d.lastUser || '—'),
+          h('td', { class: 'sub' }, d.lastSeen ? ago(d.lastSeen) : '—'),
+          h('td', {}, h('span', { class: `chip ${d.installed ? 'ok' : 'warn'}` }, d.installed ? 'Agent installed' : 'Not yet'))))))));
+  }
+}
+
+// A customer's details (address, phone…), filled by the Atera import and editable here.
+async function customerProfileCard(main, t, admin) {
+  const p = await api('GET', `/api/t/${t.id}/profile`).catch(() => null);
+  if (!p) return;
+  const err = h('div');
+  const f = {};
+  const field = (k, label, wide) => { f[k] = h(k === 'notes' ? 'textarea' : 'input', { type: 'text', value: p[k], disabled: !admin, rows: 3 }); if (k === 'notes') f[k].value = p[k]; return h('div', { class: 'field', style: wide ? 'grid-column:1/-1' : '' }, h('label', {}, label), f[k]); };
+  main.append(h('div', { class: 'card', style: 'margin-top:22px' }, h('h2', {}, 'Customer details'), err,
+    p.fromAtera ? h('p', { class: 'muted small' }, 'Imported from Atera. A new import overwrites these fields.') : null,
+    h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:0 16px' },
+      field('address', 'Address', true), field('city', 'City'), field('state', 'State'), field('zip', 'ZIP'), field('country', 'Country'),
+      field('phone', 'Phone'), field('fax', 'Fax'), field('website', 'Website'), field('domain', 'Email domain'), field('businessNumber', 'Business number'), field('notes', 'Notes', true)),
+    admin ? h('button', { class: 'primary', onclick: action(async () => {
+      await api('PUT', `/api/t/${t.id}/profile`, Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value])));
+      toast('Saved');
+    }, err) }, 'Save') : null));
 }
 
 // ---------- device security ----------
@@ -2734,6 +2820,7 @@ async function settingsPage(main, t, admin) {
   const staff = state.me.user.superadmin || state.me.provider?.staff;
   if (staff && t.isProvider) await ticketEmailCard(main);
   if (staff && !t.isProvider) await emailDomainsCard(main, t);
+  if (!t.isProvider) await customerProfileCard(main, t, admin);
   if (state.me.user.superadmin) {
     const e4 = h('div');
     const prov = state.me.provider;

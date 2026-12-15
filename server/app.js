@@ -39,6 +39,8 @@ function createApp(opts = {}) {
     postmarkApi: opts.postmarkApi ?? null, // tests point this at a stand-in // MAC vendor list (scripts/fetch-oui.js writes server/vendor/oui.txt)
     geoLookup: opts.geoLookup,
     // Built-in relays (see server/relays.js): the secret the relay supervisor on this machine uses.
+    ateraApi: opts.ateraApi ?? null, // tests point this at a stand-in; default https://app.atera.com/api/v3
+    ateraGapMs: opts.ateraGapMs,
     relaySecret: opts.relaySecret ?? process.env.MESHGATE_RELAY_SECRET ?? '',
     relayPortBase: opts.relayPortBase ?? (+process.env.MESHGATE_RELAY_PORT_BASE || 41700),  // IP -> approximate location (tests pass a stand-in; default ipinfo.io)
   };
@@ -1094,6 +1096,9 @@ function createApp(opts = {}) {
   hooks.onPoll = monitor.onPoll;
 
   // ---- device security (location, lost mode, lock, wipe, message)
+  // ---- import from Atera (customers, contacts, devices, tickets)
+  require('./atera').install({ route, db, cfg, requireUser, requireRole, providerId, providerRole, HttpError, bad, audit, U, createTenant, bus });
+
   // ---- built-in relays (the server's machine relays for every customer)
   require('./relays').install({ route, db, cfg, HttpError, bad, createNode, bump, audit, U, bus });
 

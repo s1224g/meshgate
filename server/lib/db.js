@@ -213,6 +213,39 @@ CREATE TABLE IF NOT EXISTS av_detections (
 );
 CREATE INDEX IF NOT EXISTS av_detections_tenant ON av_detections(tenant_id, detected_at);
 
+-- Import from Atera: which Atera record became which local one (customer, contact, ticket).
+CREATE TABLE IF NOT EXISTS atera_map (
+  kind TEXT NOT NULL,
+  atera_id TEXT NOT NULL,
+  local_id TEXT NOT NULL,
+  imported_at INTEGER NOT NULL,
+  PRIMARY KEY (kind, atera_id)
+);
+-- Devices Atera manages, per customer (to see where the Command Center agent is still missing).
+CREATE TABLE IF NOT EXISTS atera_devices (
+  atera_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name TEXT NOT NULL DEFAULT '',
+  os TEXT NOT NULL DEFAULT '',
+  last_seen INTEGER,
+  last_user TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '',
+  vendor TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  serial TEXT NOT NULL DEFAULT '',
+  online INTEGER NOT NULL DEFAULT 0,
+  imported_at INTEGER NOT NULL
+);
+-- A customer's details: address, phone, website, notes.
+CREATE TABLE IF NOT EXISTS customer_profiles (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  address TEXT NOT NULL DEFAULT '', city TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '', zip TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '', fax TEXT NOT NULL DEFAULT '', website TEXT NOT NULL DEFAULT '', domain TEXT NOT NULL DEFAULT '',
+  business_number TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+  atera_id TEXT,
+  updated_at INTEGER NOT NULL
+);
+
 -- Built-in relays: one per customer that needs one, run on the server's own machine.
 CREATE TABLE IF NOT EXISTS builtin_relays (
   tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
