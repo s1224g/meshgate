@@ -29,12 +29,25 @@ const text = (v, n) => String(v ?? '').replace(/\r\n/g, '\n').trim().slice(0, n)
 // Comments and descriptions can be HTML: keep the words and line breaks.
 function plain(v, n = 20000) {
   const s = String(v ?? '')
+    .replace(/<img[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi, (m, u) => (/^data:/i.test(u) ? '[image]' : `[image: ${u}]`))
+    .replace(/<a[^>]*\bhref=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (m, u, t) => { const label = t.replace(/<[^>]+>/g, '').trim(); return !label || label === u ? u : `${label} (${u})`; })
     .replace(/<\s*br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|tr|h\d)>/gi, '\n').replace(/<li[^>]*>/gi, '• ')
     .replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
     .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n');
   return text(s, n);
 }
+
+// Files linked or shown in an Atera comment (attachments, pasted screenshots).
+function fileLinks(html) {
+  const out = new Set();
+  const s = String(html ?? '');
+  for (const m of s.matchAll(/<(?:img|a)\b[^>]*\b(?:src|href)=["'](https?:\/\/[^"']+)["']/gi)) out.add(m[1].replace(/&amp;/g, '&'));
+  return [...out].filter((u) => /atera|blob\.core\.windows\.net|amazonaws\.com|\/attachments?\//i.test(u) || /\.(png|jpe?g|gif|bmp|pdf|docx?|xlsx?|csv|txt|log|zip|msg|eml)(\?|$)/i.test(u));
+}
+const MAX_FILE = 10 * 1024 * 1024; // same limit as uploads
+const MAX_FILES = 20;              // per ticket
+const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', pdf: 'application/pdf', txt: 'text/plain', log: 'text/plain', csv: 'text/csv', zip: 'application/zip' };
 
 const STATUS = { open: 'open', pending: 'waiting', resolved: 'resolved', closed: 'closed' };
 const PRIORITY = { low: 'low', medium: 'normal', high: 'high', critical: 'urgent' };
@@ -76,6 +89,7 @@ function install(deps) {
   async function* pages(path) {
     for (let page = 1; ; page++) {
       const r = await atera(`${path}${path.includes('?') ? '&' : '?'}page=${page}&itemsInPage=${PAGE}`);
+      if (Array.isArray(r)) { for (const x of r) yield x; return; }
       const items = r.items || r.Items || [];
       for (const x of items) yield x;
       const total = r.totalPages ?? r.TotalPages;
@@ -183,11 +197,79 @@ function install(deps) {
     return true;
   }
 
+  // A work-hours record from Atera -> a time entry on the ticket (matched by its Atera ID).
+  function addTime(ticketId, w) {
+    const aid = pick(w, 'WorkHoursID', 'WorkHourID', 'WorkhoursRecordID', 'ID', 'Id');
+    if (aid != null && mapped('time', `${ticketId}:${aid}`)) return false;
+    const start = when(pick(w, 'StartWorkHour', 'StartWorkhour', 'StartTime', 'Start'));
+    let end = when(pick(w, 'EndWorkHour', 'EndWorkhour', 'EndTime', 'End'));
+    let sec = end && start ? Math.round((end - start) / 1000) : 0;
+    const hours = Number(pick(w, 'WorkHours', 'Hours', 'TotalHours', 'Duration'));
+    if (!(sec > 0) && hours > 0) sec = Math.round(hours * 3600);
+    const mins = Number(pick(w, 'TotalMinutes', 'Minutes'));
+    if (!(sec > 0) && mins > 0) sec = Math.round(mins * 60);
+    if (!(sec > 0)) return false;
+    const st = start || end - sec * 1000 || U.now();
+    end = end || st + sec * 1000;
+    const note = plain(pick(w, 'Description', 'Comment', 'Comments', 'Note', 'Notes'), 2000);
+    if (aid == null && db.get('SELECT 1 FROM ticket_time WHERE ticket_id = ? AND started_at = ? AND seconds = ?', ticketId, st, sec)) return false;
+    const email = text(pick(w, 'TechnicianEmail', 'Email'), 200).toLowerCase();
+    const user = email ? db.get('SELECT id, name FROM users WHERE email = ? COLLATE NOCASE', email) : null;
+    const billable = pick(w, 'Billable', 'Billiable', 'IsBillable', 'IsBilliable');
+    const rate = Number(pick(w, 'RateAmount', 'Rate', 'HourlyRate', 'Amount'));
+    db.run(`INSERT INTO ticket_time (id, ticket_id, user_id, user_name, seconds, note, billable, rate_id, rate_name, rate_price, started_at, ended_at, created_at)
+      VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,?)`, U.id('ttm'), ticketId, user?.id || null, text(pick(w, 'TechnicianFullName', 'TechnicianName') || user?.name || email, 200),
+    sec, note, billable === false || billable === 0 || billable === 'false' ? 0 : 1, text(pick(w, 'RateName', 'Rate Name', 'ContractName'), 100),
+    Number.isFinite(rate) && rate > 0 ? rate : null, st, end, U.now());
+    if (aid != null) setMap('time', `${ticketId}:${aid}`, ticketId);
+    return true;
+  }
+
+  // Downloads a file linked from a comment and attaches it to the ticket. Atera's API has no
+  // attachment list, so this covers files linked or pasted into the conversation.
+  async function addFile(ticketId, url, internal, by) {
+    if (mapped('file', `${ticketId}:${url}`)) return false;
+    // Only public https links, checked at every redirect: never fetch this server's network or cloud metadata.
+    const safe = (x) => {
+      let v;
+      try { v = new URL(x); } catch { return null; }
+      if (cfg.ateraFilesAnyHost) return v;
+      const ipLike = /^[\d.]+$|^\[|:/.test(v.hostname) || /^(localhost|.*\.local|.*\.internal)$/i.test(v.hostname);
+      return v.protocol === 'https:' && !ipLike ? v : null;
+    };
+    if (db.get('SELECT COUNT(*) AS c FROM ticket_files WHERE ticket_id = ?', ticketId).c >= MAX_FILES) return false;
+    const tok = token();
+    let res, at = safe(url);
+    for (let hop = 0; at && hop < 4; hop++) {
+      // Atera's own links may need the API key; other storage links (signed URLs) must not get it.
+      const own = at.hostname === 'atera.com' || at.hostname.endsWith('.atera.com') || at.href.startsWith(API);
+      try { res = await fetch(at, { headers: own ? { 'X-API-KEY': tok } : {}, redirect: 'manual', signal: AbortSignal.timeout(60_000) }); } catch { return false; }
+      if (res.status >= 300 && res.status < 400 && res.headers.get('location')) { at = safe(new URL(res.headers.get('location'), at).href); res = null; continue; }
+      break;
+    }
+    if (!res || !res.ok) return false;
+    const len = +res.headers.get('content-length') || 0;
+    if (len > MAX_FILE) return false;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length || buf.length > MAX_FILE) return false;
+    const type = (res.headers.get('content-type') || '').split(';')[0].trim();
+    if (/text\/html/i.test(type)) return false; // a sign-in page, not the file
+    const cd = /filename\*?=(?:UTF-8'')?["']?([^"';]+)/i.exec(res.headers.get('content-disposition') || '');
+    const dec = (x) => { try { return decodeURIComponent(x); } catch { return x; } };
+    let name = dec(cd ? cd[1] : new URL(url).pathname.split('/').pop() || 'attachment');
+    name = name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 200) || 'attachment';
+    const ext = (name.split('.').pop() || '').toLowerCase();
+    db.run('INSERT INTO ticket_files (id, ticket_id, name, type, size, data, internal, uploaded_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+      U.id('tf'), ticketId, name, type || MIME[ext] || 'application/octet-stream', buf.length, buf, internal ? 1 : 0, by || 'Atera import', U.now());
+    setMap('file', `${ticketId}:${url}`, ticketId);
+    return true;
+  }
+
   // ---------- the import job ----------
   let job = null; // { running, phase, done, total, counts, errors, startedAt, finishedAt, by }
 
   async function runImport(what, by) {
-    const counts = { customers: 0, newCustomers: 0, contacts: 0, newContacts: 0, devices: 0, tickets: 0, newTickets: 0, comments: 0, skipped: 0 };
+    const counts = { customers: 0, newCustomers: 0, contacts: 0, newContacts: 0, devices: 0, tickets: 0, newTickets: 0, comments: 0, timeEntries: 0, files: 0, filesFailed: 0, skipped: 0 };
     job = { running: true, phase: 'customers', done: 0, total: 0, counts, errors: [], startedAt: U.now(), finishedAt: null, by };
     const step = (phase, total) => { job.phase = phase; job.done = 0; job.total = total; };
     const err = (m) => { if (job.errors.length < 50) job.errors.push(m); };
@@ -239,6 +321,22 @@ function install(deps) {
               }
               for (const c of comments) if (addComment(r.id, c)) counts.comments++;
             });
+            if (what.time) {
+              try {
+                const recs = [];
+                for await (const w of pages(`/tickets/${encodeURIComponent(t.TicketID)}/workhoursrecords`)) recs.push(w);
+                db.tx(() => { for (const w of recs) if (addTime(r.id, w)) counts.timeEntries++; });
+              } catch (e) { err(`ticket ${r.number} time entries: ${e.message}`); }
+            }
+            if (what.files) {
+              const links = [];
+              for (const c of comments) for (const u of fileLinks(pick(c, 'Comment', 'CommentText', 'Text', 'Body'))) links.push([u, !!c.IsInternal, text(pick(c, 'TechnicianFullName') || pick(c, 'Email'), 200)]);
+              for (const u of fileLinks(t.FirstComment)) links.push([u, false, r.requester]);
+              for (const [u, internal, by] of links) {
+                if (mapped('file', `${r.id}:${u}`)) continue;
+                if (await addFile(r.id, u, internal, by)) counts.files++; else counts.filesFailed++;
+              }
+            }
           } catch (e) { err(`ticket ${t.TicketID}: ${e.message}`); }
           job.done++;
         }
@@ -295,6 +393,8 @@ function install(deps) {
     if (!token()) throw bad('add your Atera API token first');
     if (job?.running) throw new HttpError(409, 'an import is already running');
     const what = { contacts: body.contacts !== false, devices: body.devices !== false, tickets: body.tickets !== false };
+    what.time = what.tickets && body.time !== false;
+    what.files = what.tickets && body.files !== false;
     runImport(what, u.email); // runs in the background; GET /api/atera shows progress
     return status();
   });
@@ -337,4 +437,4 @@ function install(deps) {
   return { status };
 }
 
-module.exports = { install, plain, when };
+module.exports = { install, plain, when, fileLinks };

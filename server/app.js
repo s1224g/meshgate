@@ -41,6 +41,7 @@ function createApp(opts = {}) {
     // Built-in relays (see server/relays.js): the secret the relay supervisor on this machine uses.
     ateraApi: opts.ateraApi ?? null, // tests point this at a stand-in; default https://app.atera.com/api/v3
     ateraGapMs: opts.ateraGapMs,
+    ateraFilesAnyHost: opts.ateraFilesAnyHost ?? false, // tests only: allow file links to the local stand-in
     relaySecret: opts.relaySecret ?? process.env.MESHGATE_RELAY_SECRET ?? '',
     relayPortBase: opts.relayPortBase ?? (+process.env.MESHGATE_RELAY_PORT_BASE || 41700),  // IP -> approximate location (tests pass a stand-in; default ipinfo.io)
   };

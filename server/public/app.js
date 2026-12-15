@@ -1015,6 +1015,7 @@ async function ateraPage(main, t) {
   const countsLine = (c) => [
     `${c.customers} customers (${c.newCustomers} new)`, `${c.contacts} contacts (${c.newContacts} new)`, `${c.devices} devices`,
     `${c.tickets} tickets (${c.newTickets} new)`, `${c.comments} comments added`,
+    `${c.timeEntries ?? 0} time entries`, `${c.files ?? 0} attachments${c.filesFailed ? ` (${c.filesFailed} couldn't be downloaded; their links stay in the comments)` : ''}`,
   ].join(' · ');
 
   // 1. Token
@@ -1032,11 +1033,14 @@ async function ateraPage(main, t) {
   const [cC, lC] = opt('Contacts', 'People at each customer, for tickets and email');
   const [cD, lD] = opt('Devices', 'The computers Atera manages, to see where the Command Center agent is still missing');
   const [cT, lT] = opt('Tickets with all comments', 'Every ticket (open and closed) with its status, priority, technician and conversation');
+  const [cW, lW] = opt('Time entries', 'Work hours logged on each ticket: technician, duration, billable, rate name and price');
+  const [cF, lF] = opt('Attachments', 'Files and screenshots linked in ticket comments, downloaded and attached (up to 10 MB each)');
+  const sub = (el) => { el.style.marginLeft = '26px'; return el; };
   const previewBox = h('div', { class: 'muted small' }, 'Check what Atera has before importing.');
   const running = st.job?.running;
   main.append(h('div', { class: 'card', style: 'margin-bottom:18px' }, h('h2', {}, '2. Import'),
     h('p', { class: 'muted small' }, 'Customers are always imported, with their address, phone, website, notes and email domain. Existing customers with the same name are matched rather than duplicated.'),
-    lC, lD, lT,
+    lC, lD, lT, sub(lW), sub(lF),
     previewBox,
     h('div', { class: 'row', style: 'margin-top:10px' },
       h('button', { disabled: running, onclick: action(async () => {
@@ -1044,7 +1048,7 @@ async function ateraPage(main, t) {
         const p = await api('POST', '/api/atera/preview');
         previewBox.replaceChildren(h('b', {}, 'In Atera: '), `${p.customers ?? '?'} customers (${p.existingCustomers} already here), ${p.contacts ?? '?'} contacts, ${p.devices ?? '?'} devices, ${p.tickets ?? '?'} tickets.`);
       }, err) }, 'Preview'),
-      h('button', { class: 'primary', disabled: running, onclick: action(async () => { await api('POST', '/api/atera/import', { contacts: cC.checked, devices: cD.checked, tickets: cT.checked }); render(); }, err) }, running ? 'Importing…' : 'Import now'))));
+      h('button', { class: 'primary', disabled: running, onclick: action(async () => { await api('POST', '/api/atera/import', { contacts: cC.checked, devices: cD.checked, tickets: cT.checked, time: cW.checked, files: cF.checked }); render(); }, err) }, running ? 'Importing…' : 'Import now'))));
 
   // 3. Progress / result
   const j = st.job;

@@ -28,11 +28,18 @@ const A = {
     { TicketID: 9001, TicketTitle: 'Printer offline', TicketStatus: 'Open', TicketPriority: 'High', TicketType: 'Incident', TicketImpact: 'Minor', CustomerID: 11, EndUserFirstName: 'Pam', EndUserLastName: 'Lee', EndUserEmail: 'pam@acmedental.com', TicketCreatedDate: '2026-11-02T14:00:00', TechnicianEmail: 'scott@sbsva.com', FirstComment: 'The printer says offline.' },
     { TicketID: 9002, TicketTitle: 'New laptop', TicketStatus: 'Closed', TicketPriority: 'Medium', TicketType: 'Request', CustomerID: 12, EndUserEmail: 'bob@betalaw.com', TicketCreatedDate: '2026-10-01T10:00:00', TicketResolvedDate: '2026-10-03T16:30:00' },
   ],
+  work: {
+    9001: [
+      { WorkHoursID: 1, StartWorkHour: '2026-11-02T15:00:00', EndWorkHour: '2026-11-02T15:45:00', Description: 'Remote session', Billiable: true, TechnicianEmail: 'scott@sbsva.com', TechnicianFullName: 'Scott', RateName: 'Remote', RateAmount: 95 },
+      { WorkHoursID: 2, StartWorkHour: '2026-11-03T09:00:00', EndWorkHour: '2026-11-03T09:30:00', Description: 'Follow-up call', Billiable: false, TechnicianFullName: 'Scott' },
+    ],
+  },
   comments: {
     9001: [
       { Date: '2026-11-02T14:00:00', Comment: 'The printer says offline.', FirstName: 'Pam', LastName: 'Lee', Email: 'pam@acmedental.com', IsInternal: false },
       { Date: '2026-11-02T15:10:00', Comment: 'Restarted the spooler.<br>Fixed?', TechnicianFullName: 'Scott', Email: 'scott@sbsva.com', IsInternal: false },
       { Date: '2026-11-02T15:12:00', Comment: 'Driver is old, update next visit', TechnicianFullName: 'Scott', IsInternal: true },
+      { Date: '2026-11-02T15:20:00', Comment: 'Screenshot: <img src="FILES/files/error.png"> and log <a href="FILES/files/spool.log">spool.log</a>, old one <a href="FILES/files/gone.pdf">gone.pdf</a>', TechnicianFullName: 'Scott', IsInternal: true },
     ],
     9002: [],
   },
@@ -40,9 +47,15 @@ const A = {
 let hits = 0;
 const fake = http.createServer((req, res) => {
   hits++;
-  if (req.headers['x-api-key'] !== TOKEN) { res.writeHead(401); return res.end('{}'); }
+  if (!req.url.startsWith('/files/') && req.headers['x-api-key'] !== TOKEN) { res.writeHead(401); return res.end('{}'); }
   const u = new URL(req.url, 'http://x');
   const page = +u.searchParams.get('page') || 1, size = +u.searchParams.get('itemsInPage') || 20;
+  if (u.pathname === '/files/error.png') { res.writeHead(200, { 'content-type': 'image/png' }); return res.end(Buffer.from('89504e470d0a1a0a', 'hex')); }
+  if (u.pathname === '/files/spool.log') { res.writeHead(302, { location: '/files/spool-real.log' }); return res.end(); }
+  if (u.pathname === '/files/spool-real.log') { res.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="spooler.log"' }); return res.end('spooler restarted'); }
+  if (u.pathname.startsWith('/files/')) { res.writeHead(404); return res.end(); }
+  const w = /^\/api\/v3\/tickets\/(\d+)\/workhoursrecords$/.exec(u.pathname);
+  if (w) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(A.work[w[1]] || [])); } // a bare array, as Atera sends some lists
   const m = /^\/api\/v3\/tickets\/(\d+)\/comments$/.exec(u.pathname);
   const all = m ? A.comments[m[1]] || [] : A[u.pathname.replace('/api/v3/', '')];
   if (!all) { res.writeHead(404); return res.end('{}'); }
@@ -54,7 +67,9 @@ const fake = http.createServer((req, res) => {
 let app, base;
 test.before(async () => {
   await new Promise((r) => fake.listen(0, '127.0.0.1', r));
-  app = createApp({ dbPath: ':memory:', allowSignup: true, ateraApi: `http://127.0.0.1:${fake.address().port}/api/v3`, ateraGapMs: 0 });
+  const files = `http://127.0.0.1:${fake.address().port}`;
+  for (const c of A.comments[9001]) c.Comment = c.Comment.replace(/FILES/g, files);
+  app = createApp({ dbPath: ':memory:', allowSignup: true, ateraApi: `http://127.0.0.1:${fake.address().port}/api/v3`, ateraGapMs: 0, ateraFilesAnyHost: true });
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
 });
@@ -110,7 +125,7 @@ test('import brings customers, contacts, devices and tickets with comments', asy
   assert.equal(s.job.running, true);
   const j = await finished(owner);
   assert.equal(j.phase, 'done');
-  assert.deepEqual(j.counts, { customers: 3, newCustomers: 2, contacts: 2, newContacts: 2, devices: 2, tickets: 2, newTickets: 2, comments: 3, skipped: 1 });
+  assert.deepEqual(j.counts, { customers: 3, newCustomers: 2, contacts: 2, newContacts: 2, devices: 2, tickets: 2, newTickets: 2, comments: 4, timeEntries: 2, files: 2, filesFailed: 1, skipped: 1 });
 
   const customers = (await owner.get('/api/provider/customers')).data.customers.map((c) => c.name).sort();
   assert.deepEqual(customers, ['Acme Dental', 'Beta Law', 'Existing Co'], 'matched by name, not duplicated');
@@ -143,7 +158,22 @@ test('import brings customers, contacts, devices and tickets with comments', asy
     { body: 'The printer says offline.', internal: 0, author_name: 'Pam Lee', via: 'atera' },
     { body: 'Restarted the spooler.\nFixed?', internal: 0, author_name: 'Scott', via: 'atera' },
     { body: 'Driver is old, update next visit', internal: 1, author_name: 'Scott', via: 'atera' },
+    { body: comments[3].body, internal: 1, author_name: 'Scott', via: 'atera' },
   ], 'no duplicate of the description; internal notes stay internal');
+  assert.match(comments[3].body, /^Screenshot: \[image: http:\/\/127\.0\.0\.1:\d+\/files\/error\.png\] and log spool\.log \(http/, 'links and images are kept as text');
+
+  // Time entries.
+  const time = app.db.all('SELECT seconds, note, billable, rate_name, rate_price, user_name, user_id FROM ticket_time WHERE ticket_id = ? ORDER BY started_at', printer.id).map((r) => ({ ...r }));
+  assert.equal(time.length, 2);
+  assert.deepEqual({ ...time[0], user_id: !!time[0].user_id }, { seconds: 2700, note: 'Remote session', billable: 1, rate_name: 'Remote', rate_price: 95, user_name: 'Scott', user_id: true });
+  assert.deepEqual({ ...time[1], user_id: !!time[1].user_id }, { seconds: 1800, note: 'Follow-up call', billable: 0, rate_name: '', rate_price: null, user_name: 'Scott', user_id: false });
+
+  // Attachments linked in comments: downloaded (redirects followed), internal like their comment; a missing one is skipped.
+  const files = app.db.all('SELECT name, type, size, internal FROM ticket_files WHERE ticket_id = ? ORDER BY name', printer.id).map((r) => ({ ...r }));
+  assert.deepEqual(files, [
+    { name: 'error.png', type: 'image/png', size: 8, internal: 1 },
+    { name: 'spooler.log', type: 'text/plain', size: 17, internal: 1 },
+  ]);
   // Visible in the normal ticket API.
   const list = (await owner.get(`/api/t/${acme}/tickets?status=all`)).data;
   assert.ok(JSON.stringify(list).includes('Printer offline'));
@@ -165,7 +195,9 @@ test('running it again updates instead of duplicating, and adds only new comment
   A.contacts[0].Phone = '804-555-0199';
   await owner.post('/api/atera/import', {});
   const j = await finished(owner);
-  assert.deepEqual(j.counts, { customers: 3, newCustomers: 0, contacts: 2, newContacts: 0, devices: 2, tickets: 2, newTickets: 0, comments: 1, skipped: 1 });
+  assert.deepEqual(j.counts, { customers: 3, newCustomers: 0, contacts: 2, newContacts: 0, devices: 2, tickets: 2, newTickets: 0, comments: 1, timeEntries: 0, files: 0, filesFailed: 1, skipped: 1 });
+  assert.equal(app.db.get('SELECT COUNT(*) AS c FROM ticket_time').c, 2, 'time entries not duplicated');
+  assert.equal(app.db.get('SELECT COUNT(*) AS c FROM ticket_files').c, 2, 'files not duplicated');
   assert.equal(app.db.get('SELECT COUNT(*) AS c FROM tickets').c, 2);
   assert.equal(app.db.get("SELECT status FROM tickets WHERE subject = 'Printer offline'").status, 'resolved');
   assert.equal(app.db.get("SELECT phone FROM contacts WHERE email = 'pam@acmedental.com'").phone, '804-555-0199');
@@ -187,4 +219,28 @@ test('customer details are editable by admins', async () => {
   assert.equal((await owner.put(`/api/t/${existing}/profile`, { phone: '757-555-0000', notes: 'Gate code 1234' })).status, 200);
   const p = (await owner.get(`/api/t/${existing}/profile`)).data;
   assert.equal(p.phone, '757-555-0000');
+});
+
+test('file links to private addresses are never fetched (only public https)', async () => {
+  const { fileLinks } = require('../server/atera');
+  assert.deepEqual(fileLinks('<img src="https://ateraprod.blob.core.windows.net/a/b.png?sig=x&amp;y=1"> <a href="https://example.com/page">page</a>'),
+    ['https://ateraprod.blob.core.windows.net/a/b.png?sig=x&y=1']);
+  const strict = createApp({ dbPath: ':memory:', allowSignup: true, ateraApi: `http://127.0.0.1:${fake.address().port}/api/v3`, ateraGapMs: 0 });
+  await new Promise((r) => strict.server.listen(0, '127.0.0.1', r));
+  try {
+    const at = `http://127.0.0.1:${strict.server.address().port}`;
+    let cookie = '';
+    const call = async (method, p, body) => {
+      const res = await fetch(at + p, { method, headers: { 'content-type': 'application/json', 'x-meshgate': '1', cookie }, body: body ? JSON.stringify(body) : undefined });
+      const sc = res.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0];
+      return res.json().catch(() => null);
+    };
+    await call('POST', '/api/auth/signup', { email: 'a@b.co', password: 'password-123', orgName: 'P' });
+    await call('PUT', '/api/atera/token', { token: TOKEN });
+    await call('POST', '/api/atera/import', { contacts: false, devices: false });
+    let j;
+    for (let i = 0; i < 200 && !(j && !j.running); i++) { j = (await call('GET', '/api/atera')).job; await new Promise((r) => setTimeout(r, 25)); }
+    assert.equal(j.counts.files, 0);
+    assert.equal(j.counts.filesFailed, 3, 'http://127.0.0.1 links refused');
+  } finally { strict.server.close(); strict.server.closeAllConnections?.(); }
 });

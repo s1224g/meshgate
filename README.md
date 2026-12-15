@@ -148,7 +148,10 @@ Not yet: macOS agents, checks for network equipment (ping, ports, HTTP, SNMP), a
 - **Devices**: every computer Atera manages, listed per customer and marked **Agent installed** or **Not yet**, so you can see where the Command Center agent is still missing. Devices aren't enrolled automatically.
 - **Tickets**, open and closed: status, priority, type, impact, requester, the technician (matched by email to your users) and the whole conversation, with internal notes kept internal. Tickets get new Command Center numbers.
 
-Setup: in Atera, create an API token and paste it on the page. It is checked, then stored encrypted. **Preview** shows how much Atera has, and **Import now** runs in the background with progress. Running it again is safe. Records are matched by their Atera IDs, so a second run updates customers, contacts and ticket status and adds only the new comments. Time entries and attachments aren't imported.
+- **Time entries** on each ticket: technician (matched by email), start, end and duration, description, billable or not, and Atera's rate name and price. Billable ones show as labor on the monthly bill for the month the work was done.
+- **Attachments**: Atera's API has no list of ticket attachments, so the import downloads the files and screenshots that are linked or pasted in ticket comments (up to 10 MB each, 20 per ticket, public https links only). Internal comments' files stay internal. A link that can't be downloaded stays in the comment text.
+
+Setup: in Atera, create an API token and paste it on the page. It is checked, then stored encrypted. **Preview** shows how much Atera has, and **Import now** runs in the background with progress. Running it again is safe. Records are matched by their Atera IDs, so a second run updates customers, contacts and ticket status and adds only the new comments.
 
 ## Antivirus (Meshgate Protect)
 
