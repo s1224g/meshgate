@@ -83,6 +83,27 @@ test('run now: output and exit code come back; the wrong kind of device is skipp
   assert.match(ps.data.error, /Windows only/);
 });
 
+test('SBS scripts are in the library under SBS; arguments reach the script', async () => {
+  const d = (await owner.get('/api/automation')).data;
+  for (const n of ['Computer-Rename', 'Get Windows 11 Upgrade Date', 'Enable RDP', 'Get-Printers', 'Delete Temporary Files for All Users', 'Sync Workstation Time With External NTP Server',
+    'Disables Firewall Profiles', 'get-disk-models', 'Reboot-at-Specific-Time', 'HardwareReadiness']) assert.ok(d.scripts.some((x) => x.name === n && x.category === 'SBS'), n);
+  assert.equal(d.scripts.find((x) => x.name === 'Reboot-at-Specific-Time').defaultArgs, '23:00');
+  assert.equal(d.scripts.find((x) => x.name === 'Flush DNS cache').category, 'Starter library');
+  const s = (await owner.post('/api/automation/scripts', { name: 'Echo args', shell: 'bash', body: 'echo "one=$1 two=$2 count=$#"', category: 'Tests', defaultArgs: 'alpha' })).data;
+  assert.equal(s.category, 'Tests');
+  const runOut = async (body) => {
+    const r = await owner.post('/api/automation/run', { scriptId: s.id, targets: { nodeIds: [pc.id] }, ...body });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const run = await waitFor(async () => (await owner.get(`/api/automation/runs?batchId=${r.data.batchId}`)).data.find((x) => x.finishedAt));
+    return (await owner.get(`/api/automation/runs/${run.id}`)).data;
+  };
+  assert.match((await runOut({ args: '"two words" x' })).output, /one=two words two=x count=2/);
+  const def = await runOut({});
+  assert.match(def.output, /one=alpha two= count=1/);
+  assert.equal(def.args, 'alpha');
+  await owner.del(`/api/automation/scripts/${s.id}`);
+});
+
 test('automations: run on schedule in their time zone, once per slot; weekly and monthly; run now', async () => {
   const tz = 'America/New_York';
   // 2027-03-15 is a Monday; 14:30 in New York (EDT) is 18:30 UTC.

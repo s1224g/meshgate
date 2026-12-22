@@ -578,6 +578,10 @@ CREATE TABLE IF NOT EXISTS script_runs (
 );
 CREATE INDEX IF NOT EXISTS script_runs_node ON script_runs(node_id, status);
 CREATE INDEX IF NOT EXISTS script_runs_time ON script_runs(created_at);
+-- Category and default arguments of a script; arguments of an automation and of each run.
+CREATE TABLE IF NOT EXISTS script_meta (script_id TEXT PRIMARY KEY, category TEXT NOT NULL DEFAULT '', default_args TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS script_policy_args (policy_id TEXT PRIMARY KEY, args TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS script_run_args (run_id TEXT PRIMARY KEY, args TEXT NOT NULL DEFAULT '');
 
 CREATE TABLE IF NOT EXISTS patch_jobs (
   id TEXT PRIMARY KEY,

@@ -5,7 +5,7 @@
 // exit code. Schedules are kept here, in the time zone each automation names.
 
 const SHELLS = { powershell: 'PowerShell', cmd: 'Batch (CMD)', bash: 'Bash' };
-const MIN_AGENT = '1.3.0';
+const MIN_AGENT = '1.3.1'; // 1.3.1: arguments
 const MAX_OUTPUT = 100_000;
 const QUEUE_TTL = 24 * 3600_000; // a run waiting for an offline device is dropped after a day
 
@@ -16,6 +16,8 @@ const newer = (a, b) => {
 };
 const isWindows = (os) => /windows/i.test(os || '');
 const fits = (shell, os) => (shell === 'bash' ? !isWindows(os) : isWindows(os));
+// Arguments as typed ("two words" stay together) → a list for the script.
+const splitArgs = (str) => [...String(str || '').matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]).slice(0, 30);
 
 // Ready-made scripts, added once.
 const STARTER = [
@@ -71,6 +73,26 @@ function install(deps) {
       db.run("INSERT INTO platform_settings (key, value) VALUES ('scripts_seeded', '1')");
     });
   }
+  // SBS's own scripts (once), and categories for the starter library.
+  if (!db.get("SELECT 1 FROM platform_settings WHERE key = 'scripts_seeded_sbs'")) {
+    db.tx(() => {
+      const now = U.now();
+      for (const r of db.all("SELECT id FROM scripts WHERE created_by = 'starter library' AND id NOT IN (SELECT script_id FROM script_meta)")) {
+        db.run("INSERT INTO script_meta (script_id, category, default_args) VALUES (?, 'Starter library', '')", r.id);
+      }
+      for (const x of require('./scripts-sbs')) {
+        if (db.get('SELECT 1 FROM scripts WHERE name = ?', x.name)) continue;
+        const id = U.id('scr');
+        db.run('INSERT INTO scripts (id, name, description, shell, body, timeout_min, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)',
+          id, x.name, x.description, x.shell, x.body, x.timeout, 'SBS library', now, now);
+        db.run("INSERT INTO script_meta (script_id, category, default_args) VALUES (?, 'SBS', ?)", id, x.args || '');
+      }
+      db.run("INSERT INTO platform_settings (key, value) VALUES ('scripts_seeded_sbs', '1')");
+    });
+  }
+  const SCRIPT_SQL = 'SELECT s.*, m.category, m.default_args FROM scripts s LEFT JOIN script_meta m ON m.script_id = s.id';
+  const getScript = (id) => db.get(`${SCRIPT_SQL} WHERE s.id = ?`, id);
+  const policyArgs = (id) => db.get('SELECT args FROM script_policy_args WHERE policy_id = ?', id)?.args || '';
 
   // Who may automate: the platform admin and the provider's admins (scripts run with full rights on customers' computers).
   function requireAutomator(req) {
@@ -81,12 +103,12 @@ function install(deps) {
   const who = (u) => u.name || u.email;
 
   // ---------- reading ----------
-  const publicScript = (s) => ({ id: s.id, name: s.name, description: s.description, shell: s.shell, body: s.body, timeout: s.timeout_min, createdBy: s.created_by, updatedAt: s.updated_at });
-  const publicPolicy = (p) => ({ id: p.id, name: p.name, scriptId: p.script_id, targets: JSON.parse(p.targets), schedule: JSON.parse(p.schedule), tz: p.tz, enabled: !!p.enabled,
+  const publicScript = (s) => ({ id: s.id, name: s.name, description: s.description, shell: s.shell, body: s.body, timeout: s.timeout_min, category: s.category || '', defaultArgs: s.default_args || '', createdBy: s.created_by, updatedAt: s.updated_at });
+  const publicPolicy = (p) => ({ id: p.id, name: p.name, scriptId: p.script_id, args: policyArgs(p.id), targets: JSON.parse(p.targets), schedule: JSON.parse(p.schedule), tz: p.tz, enabled: !!p.enabled,
     lastRunAt: p.last_run_at, next: nextRun(p), createdBy: p.created_by });
   const publicRun = (r, full) => ({ id: r.id, batchId: r.batch_id, scriptId: r.script_id, script: r.script_name, shell: r.shell, tenantId: r.tenant_id, customer: r.customer, nodeId: r.node_id, machine: r.node_name,
     policyId: r.policy_id, status: r.status, exitCode: r.exit_code, message: r.message, requestedBy: r.requested_by,
-    createdAt: r.created_at, startedAt: r.started_at, finishedAt: r.finished_at, ...(full ? { output: r.output, body: r.body } : { hasOutput: !!r.output }) });
+    createdAt: r.created_at, startedAt: r.started_at, finishedAt: r.finished_at, ...(full ? { output: r.output, body: r.body, args: db.get('SELECT args FROM script_run_args WHERE run_id = ?', r.id)?.args || '' } : { hasOutput: !!r.output }) });
   const RUN_SQL = 'SELECT r.*, t.name AS customer FROM script_runs r LEFT JOIN tenants t ON t.id = r.tenant_id';
   function devices() {
     const now = U.now();
@@ -102,7 +124,7 @@ function install(deps) {
     expire();
     return {
       shells: SHELLS, minAgent: MIN_AGENT,
-      scripts: db.all('SELECT * FROM scripts ORDER BY name COLLATE NOCASE').map(publicScript),
+      scripts: db.all(`${SCRIPT_SQL} ORDER BY s.name COLLATE NOCASE`).map(publicScript),
       policies: db.all('SELECT * FROM script_policies ORDER BY name COLLATE NOCASE').map(publicPolicy),
       tenants: db.all('SELECT id, name FROM tenants ORDER BY (id = ?) DESC, name COLLATE NOCASE', providerId() || '').map((t) => ({ id: t.id, name: t.name, provider: t.id === providerId() })),
       devices: devices(),
@@ -134,23 +156,28 @@ function install(deps) {
     if (!body.trim()) throw bad('the script is empty');
     const timeout = Math.round(+(b.timeout ?? cur?.timeout_min ?? 10));
     if (!(timeout >= 1 && timeout <= 240)) throw bad('time limit is 1 to 240 minutes');
-    return { name, shell, body, timeout, description: str(b.description ?? cur?.description ?? '', 500).trim() };
+    return { name, shell, body, timeout, description: str(b.description ?? cur?.description ?? '', 500).trim(),
+      category: str(b.category ?? cur?.category ?? '', 60).trim(), defaultArgs: str(b.defaultArgs ?? cur?.default_args ?? '', 1000).trim() };
   }
+  const saveMeta = (id, v) => db.run(`INSERT INTO script_meta (script_id, category, default_args) VALUES (?,?,?)
+    ON CONFLICT (script_id) DO UPDATE SET category = excluded.category, default_args = excluded.default_args`, id, v.category, v.defaultArgs);
   route('POST', '/api/automation/scripts', ({ req, body }) => {
     const u = requireAutomator(req);
     const v = readScript(body), id = U.id('scr'), now = U.now();
     db.run('INSERT INTO scripts (id, name, description, shell, body, timeout_min, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)', id, v.name, v.description, v.shell, v.body, v.timeout, who(u), now, now);
+    saveMeta(id, v);
     audit(providerId() || '', u.email, 'script.create', v.name);
-    return publicScript(db.get('SELECT * FROM scripts WHERE id = ?', id));
+    return publicScript(getScript(id));
   }, { maxBody: 300_000 });
   route('PATCH', '/api/automation/scripts/:id', ({ req, p, body }) => {
     const u = requireAutomator(req);
-    const cur = db.get('SELECT * FROM scripts WHERE id = ?', p.id);
+    const cur = getScript(p.id);
     if (!cur) throw new HttpError(404, 'script not found');
     const v = readScript(body, cur);
     db.run('UPDATE scripts SET name = ?, description = ?, shell = ?, body = ?, timeout_min = ?, updated_at = ? WHERE id = ?', v.name, v.description, v.shell, v.body, v.timeout, U.now(), cur.id);
+    saveMeta(cur.id, v);
     audit(providerId() || '', u.email, 'script.update', v.name);
-    return publicScript(db.get('SELECT * FROM scripts WHERE id = ?', cur.id));
+    return publicScript(getScript(cur.id));
   }, { maxBody: 300_000 });
   route('DELETE', '/api/automation/scripts/:id', ({ req, p }) => {
     const u = requireAutomator(req);
@@ -159,6 +186,7 @@ function install(deps) {
     const used = db.all('SELECT name FROM script_policies WHERE script_id = ?', cur.id);
     if (used.length) throw bad(`used by ${used.map((x) => `"${x.name}"`).join(', ')}: delete or change those automations first`);
     db.run('DELETE FROM scripts WHERE id = ?', cur.id);
+    db.run('DELETE FROM script_meta WHERE script_id = ?', cur.id);
     audit(providerId() || '', u.email, 'script.delete', cur.name);
     return { ok: true };
   });
@@ -182,7 +210,7 @@ function install(deps) {
     return out;
   }
   // Queue one script on devices; devices of the wrong kind (Bash on Windows…) are skipped.
-  function queue(script, targets, by, policyId) {
+  function queue(script, targets, by, policyId, args = '') {
     const batch = U.id('srb'), now = U.now(), runs = [], skipped = [];
     db.tx(() => {
       for (const d of resolve(targets)) {
@@ -191,6 +219,7 @@ function install(deps) {
         db.run(`INSERT INTO script_runs (id, batch_id, script_id, script_name, shell, body, timeout_min, tenant_id, node_id, node_name, policy_id, status, message, requested_by, created_at)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, batch, script.id || null, script.name, script.shell, script.body, script.timeout_min, d.tenantId, d.id, d.name, policyId || null, 'queued',
         !d.capable ? `Waiting for the agent to update to ${MIN_AGENT}` : !d.online ? 'Waiting for the device to come online' : '', by, now);
+        if (String(args).trim()) db.run('INSERT INTO script_run_args (run_id, args) VALUES (?,?)', id, String(args).trim());
         runs.push(id);
       }
     });
@@ -201,13 +230,13 @@ function install(deps) {
     const u = requireAutomator(req);
     let script;
     if (body.scriptId) {
-      script = db.get('SELECT * FROM scripts WHERE id = ?', String(body.scriptId));
+      script = getScript(String(body.scriptId));
       if (!script) throw new HttpError(404, 'script not found');
     } else { // a one-off script typed in the run window
       const v = readScript({ name: body.name || 'One-off script', shell: body.shell, body: body.body, timeout: body.timeout });
       script = { id: null, name: v.name, shell: v.shell, body: v.body, timeout_min: v.timeout };
     }
-    const out = queue(script, readTargets(body.targets), who(u), null);
+    const out = queue(script, readTargets(body.targets), who(u), null, str(body.args ?? script.default_args ?? '', 1000));
     if (!out.runs) throw bad(out.skipped.length ? `nothing to run: ${out.skipped[0].why}` : 'no devices with the agent there');
     audit(providerId() || '', u.email, 'script.run', script.name, { devices: out.runs });
     return out;
@@ -246,6 +275,8 @@ function install(deps) {
     }
     throw bad('unknown schedule');
   }
+  const savePolicyArgs = (id, args) => db.run(`INSERT INTO script_policy_args (policy_id, args) VALUES (?,?)
+    ON CONFLICT (policy_id) DO UPDATE SET args = excluded.args`, id, args);
   const validTz = (tz) => { try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; } };
   function readPolicy(b, cur) {
     const name = str(b.name ?? cur?.name, 120).trim();
@@ -260,6 +291,7 @@ function install(deps) {
       schedule: b.schedule !== undefined ? readSchedule(b.schedule) : JSON.parse(cur.schedule),
       targets: b.targets !== undefined ? readTargets(b.targets) : JSON.parse(cur.targets),
       enabled: b.enabled !== undefined ? !!b.enabled : cur ? !!cur.enabled : true,
+      args: str(b.args ?? (cur ? policyArgs(cur.id) : s.default_args) ?? '', 1000).trim(),
     };
   }
   route('POST', '/api/automation/policies', ({ req, body }) => {
@@ -267,6 +299,7 @@ function install(deps) {
     const v = readPolicy(body), id = U.id('spl');
     db.run('INSERT INTO script_policies (id, name, script_id, targets, schedule, tz, enabled, last_key, last_run_at, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
       id, v.name, v.scriptId, JSON.stringify(v.targets), JSON.stringify(v.schedule), v.tz, v.enabled ? 1 : 0, localKey(Date.now(), v.tz), null, who(u), U.now());
+    savePolicyArgs(id, v.args);
     audit(providerId() || '', u.email, 'automation.create', v.name);
     return publicPolicy(db.get('SELECT * FROM script_policies WHERE id = ?', id));
   });
@@ -277,6 +310,7 @@ function install(deps) {
     const v = readPolicy(body, cur);
     db.run('UPDATE script_policies SET name = ?, script_id = ?, targets = ?, schedule = ?, tz = ?, enabled = ? WHERE id = ?',
       v.name, v.scriptId, JSON.stringify(v.targets), JSON.stringify(v.schedule), v.tz, v.enabled ? 1 : 0, cur.id);
+    savePolicyArgs(cur.id, v.args);
     audit(providerId() || '', u.email, 'automation.update', v.name, { enabled: v.enabled });
     return publicPolicy(db.get('SELECT * FROM script_policies WHERE id = ?', cur.id));
   });
@@ -285,6 +319,7 @@ function install(deps) {
     const cur = db.get('SELECT * FROM script_policies WHERE id = ?', p.id);
     if (!cur) throw new HttpError(404, 'automation not found');
     db.run('DELETE FROM script_policies WHERE id = ?', cur.id);
+    db.run('DELETE FROM script_policy_args WHERE policy_id = ?', cur.id);
     audit(providerId() || '', u.email, 'automation.delete', cur.name);
     return { ok: true };
   });
@@ -294,7 +329,7 @@ function install(deps) {
     if (!pol) throw new HttpError(404, 'automation not found');
     const s = db.get('SELECT * FROM scripts WHERE id = ?', pol.script_id);
     if (!s) throw bad('its script was deleted');
-    const out = queue(s, JSON.parse(pol.targets), who(u), pol.id);
+    const out = queue(s, JSON.parse(pol.targets), who(u), pol.id, policyArgs(pol.id));
     db.run('UPDATE script_policies SET last_run_at = ? WHERE id = ?', U.now(), pol.id);
     return out;
   });
@@ -342,7 +377,7 @@ function install(deps) {
         if (!due(p, ms)) continue;
         const s = db.get('SELECT * FROM scripts WHERE id = ?', p.script_id);
         db.run('UPDATE script_policies SET last_key = ?, last_run_at = ? WHERE id = ?', localKey(ms, p.tz), ms, p.id);
-        if (s) queue(s, JSON.parse(p.targets), `automation: ${p.name}`, p.id);
+        if (s) queue(s, JSON.parse(p.targets), `automation: ${p.name}`, p.id, policyArgs(p.id));
       } catch (e) { console.error(`automation ${p.name}:`, e.message); }
     }
   }
@@ -358,14 +393,18 @@ function install(deps) {
 
   // ---------- the agent ----------
   function take(n) {
-    const list = db.all("SELECT * FROM script_runs WHERE node_id = ? AND status = 'queued' ORDER BY created_at LIMIT 10", n.id);
+    // An agent older than MIN_AGENT would ignore arguments: runs that have some wait until it updates itself.
+    const ver = db.get('SELECT agent_version FROM nodes WHERE id = ?', n.id)?.agent_version;
+    const list = db.all("SELECT * FROM script_runs WHERE node_id = ? AND status = 'queued' ORDER BY created_at LIMIT 10", n.id)
+      .filter((r) => newer(ver, MIN_AGENT) || !db.get('SELECT 1 FROM script_run_args WHERE run_id = ?', r.id));
     for (const r of list) db.run("UPDATE script_runs SET status = 'sent', sent_at = ?, message = '' WHERE id = ?", U.now(), r.id);
-    return list.map((r) => ({ runId: r.id, name: r.script_name, shell: r.shell, body: r.body, timeout: r.timeout_min }));
+    return list.map((r) => ({ runId: r.id, name: r.script_name, shell: r.shell, body: r.body, timeout: r.timeout_min, args: splitArgs(db.get('SELECT args FROM script_run_args WHERE run_id = ?', r.id)?.args) }));
   }
+  take.peek = (n) => { const ver = db.get('SELECT agent_version FROM nodes WHERE id = ?', n.id)?.agent_version;
+    return db.all("SELECT id FROM script_runs WHERE node_id = ? AND status = 'queued'", n.id).some((r) => newer(ver, MIN_AGENT) || !db.get('SELECT 1 FROM script_run_args WHERE run_id = ?', r.id)); };
   route('POST', '/api/agent/v1/script/poll', async ({ req, res }) => {
     const n = nodeAuth(req);
-    const pending = () => !!db.get("SELECT 1 FROM script_runs WHERE node_id = ? AND status = 'queued'", n.id);
-    if (!pending()) {
+    if (!take.peek(n)) {
       await new Promise((resolve) => {
         const ev = `script:${n.id}`;
         const done = () => { clearTimeout(t); bus.off(ev, done); res.off('close', done); resolve(); };

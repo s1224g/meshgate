@@ -88,6 +88,27 @@ async function main() {
       }
     }
     if (!String(out[0].output).includes('café')) throw new Error(`PowerShell output lost non-ASCII text: ${JSON.stringify(out[0].output)}`);
+    // Library scripts that only read (they must succeed), and one that checks its argument (it must refuse a bad name).
+    const runLib = async (name, args, want) => {
+      const sc = auto.scripts.find((x) => x.name === name);
+      if (!sc) throw new Error(`no script named ${name}`);
+      const r = await call('/api/automation/run', { scriptId: sc.id, args, targets: { nodeIds: [pc.id] } }, cookie);
+      if (!r.r.ok) throw new Error(`${name} not started: ${JSON.stringify(r.data)}`);
+      const t0 = Date.now();
+      for (;;) {
+        const run = (await call(`/api/automation/runs?batchId=${r.data.batchId}`, null, cookie)).data[0];
+        if (run?.finishedAt) {
+          const full = (await call(`/api/automation/runs/${run.id}`, null, cookie)).data;
+          out.push(full);
+          if (!want(full)) throw new Error(`${name}: unexpected result ${full.status} ${full.exitCode}: ${String(full.output).slice(0, 1500)}`);
+          return;
+        }
+        if (Date.now() - t0 > 5 * 60_000) throw new Error(`${name} did not finish in 5 minutes`);
+        await new Promise((res) => setTimeout(res, 3000));
+      }
+    };
+    for (const n of ['get-disk-models', 'Get Windows 11 Upgrade Date', 'Get-Printers', 'HardwareReadiness']) await runLib(n, '', (x) => x.status === 'success' && x.output.trim());
+    await runLib('Computer-Rename', '"BAD NAME!"', (x) => x.exitCode === 1 && /not a valid computer name/.test(x.output));
     console.log(JSON.stringify(out.map((x) => ({ script: x.script, status: x.status, exitCode: x.exitCode, output: x.output, message: x.message })), null, 1));
     return;
   }

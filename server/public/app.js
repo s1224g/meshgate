@@ -3236,7 +3236,7 @@ function timeEntryModal(ticketId, d, entry = null, presetSec = null) {
 }
 
 // ---------- Automation: script library, schedules, run history (provider admins) ----------
-const autoUI = { tab: 'scripts', q: '', status: '', batch: '' };
+const autoUI = { tab: 'scripts', q: '', status: '', batch: '', cat: '' };
 const SHELL_LABEL = { powershell: 'PowerShell', cmd: 'Batch', bash: 'Bash' };
 const RUN_STATUS = { queued: ['', 'Waiting'], sent: ['', 'Sent'], running: ['accent', 'Running…'], success: ['ok', 'Succeeded'], failed: ['bad', 'Failed'], timeout: ['bad', 'Time limit'], canceled: ['', 'Canceled'], missed: ['warn', 'Missed'] };
 const runStatusChip = (st) => h('span', { class: `chip ${RUN_STATUS[st]?.[0] || ''}` }, RUN_STATUS[st]?.[1] || st);
@@ -3306,19 +3306,25 @@ function scriptModal(d, s) {
   const shell = h('select', {}, Object.entries(d.shells).map(([k, l]) => h('option', { value: k, selected: k === (s?.shell || 'powershell') }, l)));
   const desc = h('input', { type: 'text', value: s?.description || '', placeholder: 'What it does (optional)' });
   const timeout = h('input', { type: 'number', min: 1, max: 240, value: s?.timeout || 10, style: 'width:100px' });
+  const cats = [...new Set(d.scripts.map((x) => x.category).filter(Boolean))].sort();
+  const category = h('input', { type: 'text', value: s?.category || '', placeholder: 'Uncategorized', list: 'script-cats' });
+  const defArgs = h('input', { type: 'text', value: s?.defaultArgs || '', placeholder: 'none', class: 'mono' });
   const body = h('textarea', { class: 'code-ed', rows: 18, spellcheck: 'false', placeholder: 'Get-Service Spooler' }, s?.body || '');
   body.addEventListener('keydown', (e) => { if (e.key === 'Tab') { e.preventDefault(); const a = body.selectionStart; body.setRangeText('  ', a, body.selectionEnd, 'end'); } });
   const save = (andRun) => action(async () => {
-    const v = { name: name.value, shell: shell.value, description: desc.value, timeout: +timeout.value, body: body.value };
+    const v = { name: name.value, shell: shell.value, description: desc.value, timeout: +timeout.value, body: body.value, category: category.value, defaultArgs: defArgs.value };
     const out = s ? await api('PATCH', `/api/automation/scripts/${s.id}`, v) : await api('POST', '/api/automation/scripts', v);
     toast('Script saved');
     if (andRun) { const fresh = await api('GET', '/api/automation'); runModal(fresh, out); } else { closeModal(); render(); }
   }, err);
   openModal(s ? `Edit ${s.name}` : 'New script', err,
     h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Name'), name), h('div', { class: 'field' }, h('label', {}, 'Type'), shell)),
-    h('div', { class: 'field' }, h('label', {}, 'Description'), desc),
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Description'), desc),
+      h('div', { class: 'field' }, h('label', {}, 'Category'), category, h('datalist', { id: 'script-cats' }, cats.map((c) => h('option', { value: c }))))),
     h('div', { class: 'field' }, h('label', {}, 'Script'), body, h('div', { class: 'hint' }, 'Runs as SYSTEM on Windows (root on Linux and Mac), with no window. Exit code 0 means it succeeded. Output is kept for each run.')),
-    h('div', { class: 'field' }, h('label', {}, 'Time limit'), h('div', { class: 'row' }, timeout, h('span', { class: 'sub' }, 'minutes; the script is stopped after that'))),
+    h('div', { class: 'grid2' },
+      h('div', { class: 'field' }, h('label', {}, 'Default arguments'), defArgs, h('div', { class: 'hint' }, 'Filled in when you run it; you can change them each time. PowerShell gets them as param() or $args, Batch as %1 %2, Bash as $1 $2. Put "two words" in quotes.')),
+      h('div', { class: 'field' }, h('label', {}, 'Time limit'), h('div', { class: 'row' }, timeout, h('span', { class: 'sub' }, 'minutes; the script is stopped after that')))),
     h('div', { class: 'row', style: 'margin-top:12px' },
       h('button', { class: 'primary', onclick: save(false) }, 'Save'),
       h('button', { onclick: save(true) }, 'Save and run…'),
@@ -3334,12 +3340,14 @@ function runModal(d, s, preset) {
   const body = h('textarea', { class: 'code-ed', rows: 10, spellcheck: 'false', placeholder: 'Type a script to run once' });
   const picker = targetPicker(d, preset || {}, () => (s ? s.shell : shell.value));
   shell.addEventListener('change', () => picker.redraw());
+  const args = h('input', { type: 'text', class: 'mono', value: s?.defaultArgs || '', placeholder: 'none' });
   openModal(s ? `Run ${s.name}` : 'Run a one-off script', err,
     s ? h('div', { class: 'sub', style: 'margin:-6px 0 12px' }, `${SHELL_LABEL[s.shell]} · time limit ${s.timeout} min${s.description ? ` · ${s.description}` : ''}`)
       : [h('div', { class: 'field' }, h('label', {}, 'Type'), shell), h('div', { class: 'field' }, h('label', {}, 'Script'), body)],
+    h('div', { class: 'field' }, h('label', {}, 'Arguments'), args, s?.description && /argument/i.test(s.description) ? h('div', { class: 'hint' }, s.description) : null),
     h('div', { class: 'field' }, h('label', {}, 'Where'), picker.el),
     h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary', onclick: action(async () => {
-      const r = await api('POST', '/api/automation/run', s ? { scriptId: s.id, targets: picker.value() } : { shell: shell.value, body: body.value, targets: picker.value() });
+      const r = await api('POST', '/api/automation/run', s ? { scriptId: s.id, args: args.value, targets: picker.value() } : { shell: shell.value, body: body.value, args: args.value, targets: picker.value() });
       toast(`Running on ${r.runs} device${r.runs === 1 ? '' : 's'}${r.skipped.length ? ` · ${r.skipped.length} skipped` : ''}`);
       autoUI.tab = 'history'; autoUI.batch = r.batchId; autoUI.status = ''; closeModal(); render();
     }, err) }, 'Run now')));
@@ -3358,6 +3366,7 @@ function policyModal(d, p) {
   const myTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const tz = h('select', { style: 'width:auto' }, [...new Set([p?.tz || myTz, myTz, 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix', 'America/Los_Angeles', 'UTC'])].map((z) => h('option', { value: z, selected: z === (p?.tz || myTz) }, z.replace(/_/g, ' '))));
   const enabled = h('input', { type: 'checkbox', checked: p ? p.enabled : true });
+  const args = h('input', { type: 'text', class: 'mono', value: p ? p.args : d.scripts[0]?.defaultArgs || '', placeholder: 'none' });
   const wDays = h('div', { class: 'row', style: 'gap:6px;margin-top:8px' }, days);
   const wDay = h('div', { class: 'row', style: 'margin-top:8px' }, h('span', { class: 'sub' }, 'Day of the month'), mday);
   const wAt = h('span', { class: 'row', style: 'gap:6px' }, h('span', { class: 'sub' }, 'at'), at, tz);
@@ -3365,13 +3374,13 @@ function policyModal(d, p) {
   const sync = () => { const k = kind.value; wDays.style.display = k === 'weekly' ? '' : 'none'; wDay.style.display = k === 'monthly' ? '' : 'none'; wAt.style.display = k === 'hours' ? 'none' : ''; wEvery.style.display = k === 'hours' ? '' : 'none'; };
   kind.addEventListener('change', sync);
   const picker = targetPicker(d, p?.targets || {}, () => d.scripts.find((x) => x.id === script.value)?.shell);
-  script.addEventListener('change', () => picker.redraw());
+  script.addEventListener('change', () => { picker.redraw(); args.value = d.scripts.find((x) => x.id === script.value)?.defaultArgs || ''; });
   const save = action(async () => {
     const k = kind.value;
     const schedule = k === 'hours' ? { type: 'hours', every: +every.value } : k === 'daily' ? { type: 'daily', at: at.value }
       : k === 'weekly' ? { type: 'weekly', at: at.value, days: days.map((l) => l.querySelector('input')).filter((x) => x.checked).map((x) => +x.value) }
         : { type: 'monthly', at: at.value, day: mday.value === 'last' ? 'last' : +mday.value };
-    const v = { name: name.value, scriptId: script.value, schedule, tz: tz.value, targets: picker.value(), enabled: enabled.checked };
+    const v = { name: name.value, scriptId: script.value, args: args.value, schedule, tz: tz.value, targets: picker.value(), enabled: enabled.checked };
     if (p) await api('PATCH', `/api/automation/policies/${p.id}`, v); else await api('POST', '/api/automation/policies', v);
     toast('Automation saved'); closeModal(); render();
   }, err);
@@ -3379,6 +3388,7 @@ function policyModal(d, p) {
   openModal(p ? `Edit ${p.name}` : 'New automation', err,
     h('div', { class: 'field' }, h('label', {}, 'Name'), name),
     h('div', { class: 'field' }, h('label', {}, 'Script'), script),
+    h('div', { class: 'field' }, h('label', {}, 'Arguments'), args),
     h('div', { class: 'field' }, h('label', {}, 'When'), h('div', { class: 'row', style: 'gap:10px' }, kind, wAt, wEvery), wDays, wDay,
       h('div', { class: 'hint' }, 'Devices that are off then run it when they come back online (within a day).')),
     h('div', { class: 'field' }, h('label', {}, 'Where'), picker.el),
@@ -3395,6 +3405,7 @@ async function runOutputModal(id) {
     h('div', { class: 'row', style: 'margin:-6px 0 12px' }, runStatusChip(r.status), r.exitCode != null ? h('span', { class: 'chip' }, `exit code ${r.exitCode}`) : null,
       h('span', { class: 'sub' }, `${r.customer || ''} · ${fmtDate(r.startedAt || r.createdAt)}${dur != null ? ` · ${fmtDur(dur)}` : ''} · by ${r.requestedBy}`)),
     r.message ? h('div', { class: 'sub', style: 'margin-bottom:8px' }, r.message) : null,
+    r.args ? h('div', { class: 'sub', style: 'margin-bottom:8px' }, 'Arguments: ', h('code', {}, r.args)) : null,
     h('div', { class: 'small', style: 'font-weight:600;margin-bottom:4px' }, 'Output'),
     h('pre', { class: 'run-out' }, r.output || (['queued', 'sent', 'running'].includes(r.status) ? 'Not finished yet.' : '(no output)')),
     h('details', { style: 'margin-top:10px' }, h('summary', { class: 'small' }, `Script (${SHELL_LABEL[r.shell]})`), h('pre', { class: 'run-out', style: 'max-height:240px' }, r.body)),
@@ -3414,13 +3425,16 @@ async function automationPage(main) {
   const TABS = [['scripts', `Scripts (${d.scripts.length})`], ['policies', `Automations (${d.policies.length})`], ['history', 'Run history']];
   main.append(h('div', { class: 'bk-tabs', style: 'margin-bottom:14px' }, TABS.map(([k, l]) => h('button', { class: `bk-tab ${autoUI.tab === k ? 'on' : ''}`, onclick: () => { autoUI.tab = k; if (k !== 'history') autoUI.batch = ''; render(); } }, l))));
   if (autoUI.tab === 'scripts') {
-    const q = h('input', { type: 'search', placeholder: 'Search scripts', value: autoUI.q, style: 'max-width:320px;margin-bottom:10px' });
+    const q = h('input', { type: 'search', placeholder: 'Search scripts', value: autoUI.q, style: 'max-width:320px' });
+    const cats = [...new Set(d.scripts.map((x) => x.category || 'Uncategorized'))].sort();
+    const cat = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'All categories'), cats.map((c) => h('option', { value: c, selected: autoUI.cat === c }, c)));
     const wrap = h('div', { class: 'tablewrap' });
     const draw = () => {
-      const list = d.scripts.filter((x) => !autoUI.q || `${x.name} ${x.description}`.toLowerCase().includes(autoUI.q.toLowerCase()));
-      wrap.replaceChildren(list.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Type', 'Time limit', 'Updated', ''].map((x) => h('th', {}, x)))),
+      const list = d.scripts.filter((x) => (!autoUI.q || `${x.name} ${x.description} ${x.category}`.toLowerCase().includes(autoUI.q.toLowerCase())) && (!autoUI.cat || (x.category || 'Uncategorized') === autoUI.cat));
+      wrap.replaceChildren(list.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Script name', 'Category', 'Type', 'Time limit', 'Updated', ''].map((x) => h('th', {}, x)))),
         h('tbody', {}, list.map((x) => h('tr', {},
           h('td', {}, h('button', { class: 'bk-namelink', onclick: () => scriptModal(d, x) }, x.name), x.description ? h('div', { class: 'sub' }, x.description) : null),
+          h('td', { class: 'sub' }, x.category || 'Uncategorized'),
           h('td', {}, h('span', { class: `chip shell-${x.shell}` }, SHELL_LABEL[x.shell])),
           h('td', { class: 'sub' }, `${x.timeout} min`),
           h('td', { class: 'sub' }, ago(x.updatedAt), x.createdBy ? ` · ${x.createdBy}` : ''),
@@ -3428,8 +3442,9 @@ async function automationPage(main) {
         : h('div', { class: 'empty' }, 'No scripts match.'));
     };
     q.addEventListener('input', () => { autoUI.q = q.value; draw(); });
+    cat.addEventListener('change', () => { autoUI.cat = cat.value; draw(); });
     draw();
-    main.append(q, wrap);
+    main.append(h('div', { class: 'row', style: 'margin-bottom:10px' }, q, cat), wrap);
   } else if (autoUI.tab === 'policies') {
     main.append(h('div', { class: 'tablewrap' }, d.policies.length ? h('table', {},
       h('thead', {}, h('tr', {}, ['Automation', 'Script', 'Where', 'When', 'Last run', 'Next run', 'On', ''].map((x) => h('th', {}, x)))),
