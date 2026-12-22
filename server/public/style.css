@@ -636,3 +636,4 @@ dialog.wide { width: min(1100px, 96vw); }
 .dbv-next { padding: 8px 14px; border-top: 1px solid var(--line); color: var(--accent); font-size: 14px; }
 .dbv-editor { padding: 14px; }
 .dbv-note { background: #fff7e6; border: 1px solid #f5d48a; color: #7a5300; border-radius: 6px; padding: 6px 10px; font-size: 13px; margin: 6px 0; }
+.net-site { display: inline-flex; align-items: center; gap: 8px; }
