@@ -69,6 +69,7 @@ test('installer key: admins only; rotating revokes the old key', async () => {
   acme = (await admin.post('/api/auth/signup', { email: 'admin@acme.com', password: 'password-123', orgName: 'Acme Dental' })).data.tenantId;
   const tmpPw = (await admin.post(`/api/t/${acme}/members`, { email: 'sam@acme.com', role: 'member' })).data.tempPassword;
   await member.post('/api/auth/login', { email: 'sam@acme.com', password: tmpPw });
+  await member.post('/api/me/password', { current: tmpPw, password: tmpPw });
   assert.equal((await member.get(`/api/t/${acme}/installer`)).status, 403);
   assert.equal((await member.get(`/api/t/${acme}/installer/windows.msi`)).status, 403);
   const info = (await admin.get(`/api/t/${acme}/installer`)).data;

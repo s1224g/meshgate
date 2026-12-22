@@ -291,6 +291,8 @@ function createApp(opts = {}) {
     return db.get('SELECT id, email, name, is_superadmin, must_change_password FROM users WHERE id = ?', s.user_id);
   }
 
+  let mailer = null; // set once the email module is installed (below)
+  const TEMP_PW_OK = new Set(['GET /api/me', 'POST /api/me/password', 'POST /api/auth/logout', 'POST /api/auth/login', 'GET /api/config']);
   function requireUser(req) {
     if (!req.user) throw new HttpError(401, 'sign in required');
     return req.user;
@@ -868,7 +870,7 @@ function createApp(opts = {}) {
       FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = ? ORDER BY u.email`, p.tid);
   });
 
-  route('POST', '/api/t/:tid/members', ({ req, p, body }) => {
+  route('POST', '/api/t/:tid/members', async ({ req, p, body }) => {
     const myRole = requireRole(req, p.tid, 'admin');
     const email = String(body.email || '').trim().toLowerCase();
     const role = body.role || 'member';
@@ -877,7 +879,7 @@ function createApp(opts = {}) {
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('valid email is required');
     let u = db.get('SELECT id FROM users WHERE email = ?', email);
     let tempPassword = null;
-    return db.tx(() => {
+    const out = db.tx(() => {
       if (!u) {
         tempPassword = U.token('tmp', 9);
         u = { id: U.id('usr') };
@@ -890,12 +892,14 @@ function createApp(opts = {}) {
       bump(p.tid);
       return { ok: true, tempPassword };
     });
+    if (out.tempPassword && body.sendEmail !== false) out.emailed = await mailTempPassword(email, out.tempPassword, p.tid, req.user.name || req.user.email, false);
+    return out;
   });
 
   // An admin resets someone's password: a new temporary one (shown once), signed out everywhere.
   // Allowed only if the admin outranks or equals that person in every organization they belong to,
   // so a customer's admin can't take over an account that also works elsewhere.
-  route('POST', '/api/t/:tid/members/:uid/reset-password', ({ req, p }) => {
+  route('POST', '/api/t/:tid/members/:uid/reset-password', async ({ req, p, body }) => {
     const myRole = requireRole(req, p.tid, 'admin');
     if (p.uid === req.user.id) throw bad('change your own password under Settings');
     const target = db.get('SELECT id, email, is_superadmin FROM users WHERE id = ?', p.uid);
@@ -913,8 +917,23 @@ function createApp(opts = {}) {
       db.run('DELETE FROM sessions WHERE user_id = ?', p.uid);
     });
     audit(p.tid, req.user.email, 'member.password_reset', target.email, 'signed out everywhere');
-    return { ok: true, tempPassword };
+    const emailed = body.sendEmail !== false ? await mailTempPassword(target.email, tempPassword, p.tid, req.user.name || req.user.email, true) : false;
+    return { ok: true, tempPassword, emailed };
   });
+
+  // Email someone their temporary password (if ticket email is set up).
+  async function mailTempPassword(email, tempPassword, tid, by, reset) {
+    if (!mailer?.configured()) return false;
+    const org = db.get('SELECT name FROM tenants WHERE id = ?', providerId() || tid)?.name || 'SBS Command Center';
+    const link = cfg.publicUrl || '';
+    return mailer.send({
+      to: email,
+      subject: reset ? 'Your SBS Command Center password was reset' : 'Your SBS Command Center account',
+      text: `Hello,\n\n${reset ? `${by} reset your SBS Command Center password.` : `${by} created an SBS Command Center account for you.`}\n\n`
+        + `${link ? `Sign in: ${link}\n` : ''}Email: ${email}\nTemporary password: ${tempPassword}\n\n`
+        + `You will be asked to choose your own password when you sign in.\n\n${org}`,
+    });
+  }
 
   function ownersLeft(tid, exceptUid) {
     return db.get("SELECT COUNT(*) AS c FROM memberships WHERE tenant_id = ? AND role = 'owner' AND user_id != ?", tid, exceptUid).c;
@@ -1142,6 +1161,8 @@ function createApp(opts = {}) {
       // CSRF: browser mutations must carry a custom header (impossible cross-site without CORS).
       if (!isAgent && req.method !== 'GET' && req.headers['x-meshgate'] !== '1') throw new HttpError(403, 'missing x-meshgate header');
       req.user = isAgent ? null : sessionUser(req);
+      // A temporary password (new account or admin reset): nothing but choosing your own until you do.
+      if (req.user?.must_change_password && !TEMP_PW_OK.has(`${req.method} ${url.pathname}`)) throw new HttpError(403, 'choose your own password first');
       const body = req.method === 'GET' ? {} : await readBody(req, r.maxBody);
       const out = await r.handler({ req, res, p, body, url });
       if (out !== undefined && !res.headersSent) send(res, 200, out);
@@ -1173,7 +1194,7 @@ function createApp(opts = {}) {
   const tickets = require('./tickets').install({ route, db, requireRole, requireUser, roleIn, providerId, providerRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, U, bus });
 
   // ---- ticket email (Postmark)
-  require('./email').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, bus, tickets });
+  mailer = require('./email').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, bus, tickets });
 
   // ---- per-customer Windows installer (.msi)
   require('./installer').install({ route, db, cfg, requireRole, HttpError, audit, U, setKeyFeatures, keyFeatures, cleanFeatures, canChangeServices });

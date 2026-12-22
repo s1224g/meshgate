@@ -179,6 +179,10 @@ test('members have limited rights; removing a member disables their machines', a
   assert.ok(r.data.tempPassword);
   const carol = browser();
   assert.equal((await carol.post('/api/auth/login', { email: 'carol@acme.com', password: r.data.tempPassword })).status, 200);
+  // With a temporary password, nothing works until Carol chooses her own.
+  assert.equal((await carol.post(`/api/t/${acme}/keys`, {})).status, 403);
+  assert.equal((await carol.get('/api/me')).data.user.mustChangePassword, true);
+  assert.equal((await carol.post('/api/me/password', { current: r.data.tempPassword, password: 'carol-password-1' })).status, 200);
   assert.equal((await carol.put(`/api/t/${acme}/policy`, { policy: '{"acls":[]}' })).status, 403);
   assert.equal((await carol.post(`/api/t/${acme}/keys`, { tags: ['tag:site'] })).status, 403);
   const k = (await carol.post(`/api/t/${acme}/keys`, {})).data.key;

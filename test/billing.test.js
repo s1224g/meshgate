@@ -30,7 +30,7 @@ function browser() {
   };
   return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), put: (p, b) => call('PUT', p, b) };
 }
-const login = async (email, password) => { const b = browser(); await b.post('/api/auth/login', { email, password }); return b; };
+const login = async (email, password) => { const b = browser(); await b.post('/api/auth/login', { email, password }); await b.post('/api/me/password', { current: password, password }); return b; };
 async function enroll(b, tid, name, features) {
   const k = (await b.post(`/api/t/${tid}/keys`, { features })).data.key;
   return (await fetch(`${base}/api/agent/v1/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ authKey: k, publicKey: wgKeypair().publicKey, hostname: name }) })).json();
@@ -138,8 +138,11 @@ test('admins reset a person\'s password: new temporary one, signed out; never so
   assert.ok(r.data.tempPassword && r.data.tempPassword !== pw);
   assert.equal((await anthony.get('/api/me')).status, 401, 'signed out everywhere');
   assert.equal((await browser().post('/api/auth/login', { email: 'anthony@sbsva.com', password: pw })).status, 401, 'old password no longer works');
-  const again = await login('anthony@sbsva.com', r.data.tempPassword);
+  const again = browser();
+  await again.post('/api/auth/login', { email: 'anthony@sbsva.com', password: r.data.tempPassword });
   assert.equal((await again.get('/api/me')).data.user.mustChangePassword, true);
+  assert.equal((await again.get(`/api/t/${sbs}/members`)).status, 403, 'nothing else until a new password is chosen');
+  await again.post('/api/me/password', { current: r.data.tempPassword, password: 'anthony-password-1' });
   // A customer's admin can't reset a provider admin (who is also in their customer), nor their own this way.
   await owner.post(`/api/t/${acme}/members`, { email: 'anthony@sbsva.com', role: 'member' });
   assert.equal((await acmeAdmin.post(`/api/t/${acme}/members/${uid}/reset-password`, {})).status, 403);

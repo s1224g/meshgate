@@ -63,6 +63,7 @@ test('setup', async () => {
   await other.post('/api/auth/signup', { email: 'eve@beta.io', password: 'password-456', orgName: 'Beta' });
   const tmp = (await admin.post(`/api/t/${acme}/members`, { email: 'sam@acme.com', role: 'member' })).data.tempPassword;
   await member.post('/api/auth/login', { email: 'sam@acme.com', password: tmp });
+  await member.post('/api/me/password', { current: tmp, password: tmp });
   pc = await enroll((await admin.post(`/api/t/${acme}/keys`, {})).data.key, 'front-desk');
   linux = await enroll((await admin.post(`/api/t/${acme}/keys`, {})).data.key, 'db-1', 'Linux 6.8.0');
 });

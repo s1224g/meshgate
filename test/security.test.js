@@ -37,7 +37,7 @@ function browser() {
   };
   return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), put: (p, b) => call('PUT', p, b) };
 }
-async function login(email, password) { const b = browser(); await b.post('/api/auth/login', { email, password }); return b; }
+async function login(email, password) { const b = browser(); await b.post('/api/auth/login', { email, password }); await b.post('/api/me/password', { current: password, password }); return b; }
 const runAgent = (argv, env = {}) => new Promise((resolve, reject) => execFile(process.execPath, [AGENT, ...argv], { env: { ...process.env, ...env } },
   (err, so, se) => (err ? reject(Object.assign(new Error(se || err.message), { stdout: so })) : resolve(so))));
 

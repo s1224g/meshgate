@@ -35,7 +35,7 @@ function browser() {
   };
   return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), put: (p, b) => call('PUT', p, b), patch: (p, b) => call('PATCH', p, b) };
 }
-const login = async (email, password) => { const b = browser(); await b.post('/api/auth/login', { email, password }); return b; };
+const login = async (email, password) => { const b = browser(); await b.post('/api/auth/login', { email, password }); await b.post('/api/me/password', { current: password, password }); return b; };
 const waitFor = async (fn, ms = 5000) => { const t0 = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t0 > ms) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 50)); } };
 const inbound = (url, msg) => fetch(base + url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(msg) }).then(async (r) => ({ status: r.status, data: await r.json().catch(() => ({})) }));
 
@@ -145,4 +145,20 @@ test('in: new requests go to the sender\'s customer (login, then email domain), 
   assert.equal((await inbound('/api/email/inbound/guess', { FromFull: { Email: 'a@b.co' }, Subject: 'x' })).status, 404);
   // Every new ticket got a receipt with its own number.
   await waitFor(() => sent.some((m) => m.To === 'nurse@acmedental.com' && m.Subject === `[#${byDomain.data.ticket}] Need a new mouse`));
+});
+
+test('new accounts and password resets get their temporary password by email', async () => {
+  const r = await owner.post(`/api/t/${sbs}/members`, { email: 'anthony@sbsva.com', role: 'admin' });
+  assert.equal(r.data.emailed, true);
+  const m = sent.find((x) => x.To === 'anthony@sbsva.com' && x.Subject === 'Your SBS Command Center account');
+  assert.ok(m && m.TextBody.includes(r.data.tempPassword) && m.TextBody.includes('https://command.example.com'));
+  const uid = app.db.get("SELECT id FROM users WHERE email = 'anthony@sbsva.com'").id;
+  const z = await owner.post(`/api/t/${sbs}/members/${uid}/reset-password`, {});
+  assert.equal(z.data.emailed, true);
+  assert.ok(sent.some((x) => x.To === 'anthony@sbsva.com' && x.Subject.includes('reset') && x.TextBody.includes(z.data.tempPassword)));
+  // Unless the admin says not to.
+  const n = sent.length;
+  const q = await owner.post(`/api/t/${sbs}/members`, { email: 'quiet@sbsva.com', role: 'member', sendEmail: false });
+  assert.ok(q.data.tempPassword && !q.data.emailed);
+  assert.equal(sent.length, n);
 });

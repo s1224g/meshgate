@@ -85,7 +85,7 @@ function browser() {
   };
   return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), put: (p, b) => call('PUT', p, b), del: (p) => call('DELETE', p) };
 }
-async function login(email, password) { const b = browser(); await b.post('/api/auth/login', { email, password }); return b; }
+async function login(email, password) { const b = browser(); await b.post('/api/auth/login', { email, password }); await b.post('/api/me/password', { current: password, password }); return b; }
 async function finished(b) {
   for (let i = 0; i < 200; i++) {
     const s = (await b.get('/api/atera')).data;
