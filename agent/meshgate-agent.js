@@ -27,7 +27,7 @@ const crypto = require('node:crypto');
 const { execFileSync, spawn } = require('node:child_process');
 // (screen sharing also uses node:net and node:crypto, required above)
 
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 
 // ---------- args ----------
 function parseArgs(argv) {
@@ -582,6 +582,9 @@ async function runBackup(server, state, config, plan, requestedBy) {
         const init = await runRestic(server, config.repo, ['init']);
         if (init.code !== 0) throw new Error(`could not create the backup repository: ${lastLine(init.err)}`);
       } else throw new Error(lastLine(probe.err) || `restic exited with ${probe.code}`);
+    } else {
+      // Clear locks left by a backup that was stopped or cut off (only stale ones are removed).
+      await runRestic(server, config.repo, ['unlock']).catch(() => null);
     }
     const argv = ['backup', '--json', '--host', String(args.hostname || os.hostname()), '--tag', `plan:${plan.id}`];
     if (WIN) argv.push('--use-fs-snapshot'); // VSS: back up files that are open or locked
@@ -663,6 +666,7 @@ async function backupLoop(state, server) {
     try { fs.writeFileSync(BACKUP_STATE(), JSON.stringify(history)); } catch { /* best effort */ }
   };
   const queue = [];
+  let runningPlan = null;
   async function work() {
     if (busy) return;
     busy = true;
@@ -671,7 +675,8 @@ async function backupLoop(state, server) {
         const job = queue.shift();
         if (job.kind === 'restore') { await runRestore(server, state, config, job); continue; }
         const plan = config?.plans?.find((p) => p.id === job.planId);
-        if (plan && config.repo) remember(plan.id, await runBackup(server, state, config, plan, job.requestedBy));
+        runningPlan = plan?.id || null;
+        try { if (plan && config.repo) remember(plan.id, await runBackup(server, state, config, plan, job.requestedBy)); } finally { runningPlan = null; }
         if (queue.length === 0) cancelBy = null;
       }
     } catch (e) { log(`backup error: ${e.message}`); }
@@ -680,7 +685,7 @@ async function backupLoop(state, server) {
   const tick = () => {
     if (!config?.plans?.length) return;
     for (const plan of config.plans) {
-      if (scheduledDue(plan, history[plan.id]) && !queue.some((j) => j.planId === plan.id)) queue.push({ kind: 'backup', planId: plan.id });
+      if (scheduledDue(plan, history[plan.id]) && runningPlan !== plan.id && !queue.some((j) => j.planId === plan.id)) queue.push({ kind: 'backup', planId: plan.id });
     }
     work();
   };
@@ -2615,7 +2620,9 @@ async function maybeUpdate(server, info) {
       powershell([
         `$a = New-ScheduledTaskAction -Execute ${psQuote(ps)} -Argument ${psQuote(`-NoProfile -NonInteractive -WindowStyle Hidden -Command "${inner}"`)}`,
         "$p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest",
-        `Register-ScheduledTask -TaskName ${psQuote(RESTART_TASK)} -Action $a -Principal $p -Force | Out-Null`,
+        // Laptops on battery: without these the restart waits ("Queued") until the charger is plugged in.
+        '$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)',
+        `Register-ScheduledTask -TaskName ${psQuote(RESTART_TASK)} -Action $a -Principal $p -Settings $s -Force | Out-Null`,
         `Start-ScheduledTask -TaskName ${psQuote(RESTART_TASK)}`,
       ].join('\n'));
     }
@@ -2626,6 +2633,11 @@ async function maybeUpdate(server, info) {
   } finally { updating = false; }
 }
 // After an update the tray script may be new: refresh the files and restart the tray icons of signed-in users.
+// A restart task left behind (it removes itself when it runs; an older agent's could stay queued).
+function cleanupRestartTask() {
+  if (!WIN || DRY || !AS_SERVICE) return;
+  powershell(`Get-ScheduledTask -TaskName ${psQuote(RESTART_TASK)} -ErrorAction SilentlyContinue | Where-Object State -ne 'Running' | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue`, { ignore: true });
+}
 async function refreshTray(server) {
   if (!WIN || DRY || !AS_SERVICE) return;
   const ps1 = P.join(AGENT_DIR, 'meshgate-tray.ps1');
@@ -2656,6 +2668,7 @@ async function up() {
   if (PATCH) patchLoop(state, server).catch((e) => log(`patch management stopped: ${e.message}`));
   if (SUPPORT_DIR && !args.once) supportLoop(state, server).catch((e) => log(`support requests stopped: ${e.message}`));
   refreshTray(server).catch((e) => log(`tray refresh failed: ${e.message}`));
+  try { cleanupRestartTask(); } catch { /* best effort */ }
   if (SECURITY) {
     if (args.once) await securityOnce(state, server).catch((e) => log(`device security: ${e.message}`));
     else securityLoop(state, server).catch((e) => log(`device security stopped: ${e.message}`));
