@@ -416,3 +416,25 @@ a.att:hover { border-color: var(--accent); }
 .tmap .empty-map { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 13px; }
 .codebox { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 22px; letter-spacing: .08em; font-weight: 700; padding: 8px 12px; background: var(--soft); border: 1px solid var(--line); border-radius: 8px; display: inline-block; }
 .dangerzone { border: 1px solid #fecaca; background: #fff7f7; border-radius: var(--radius); padding: 12px 14px; margin-top: 10px; }
+
+/* Customer frame: header + tabs (provider staff) */
+.cf-crumb { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+.cf-crumb a { color: var(--muted); }
+.cf-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+.cf-title { display: flex; align-items: center; gap: 14px; }
+.cf-title h1 { margin: 0; font-size: 24px; }
+.cf-avatar { width: 46px; height: 46px; border-radius: 12px; background: var(--accent-soft); color: var(--brand-navy); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 17px; }
+.cf-tabs { display: flex; gap: 2px; border-bottom: 1px solid #d5dce4; margin-bottom: 18px; overflow-x: auto; }
+.cf-tab { padding: 10px 14px 9px; color: var(--ink); font-size: 14px; font-weight: 500; border-bottom: 2px solid transparent; white-space: nowrap; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+.cf-tab:hover { color: var(--accent); text-decoration: none; }
+.cf-tab.on { color: var(--accent); border-bottom-color: var(--accent); }
+.cf-tab .count { background: var(--warn-soft); color: #92400e; border-radius: 9px; padding: 0 7px; font-size: 12px; }
+.cf-subtabs { display: flex; gap: 6px; margin: -8px 0 16px; }
+.cf-subtabs a { padding: 5px 12px; border-radius: 16px; font-size: 13px; color: var(--ink); background: var(--soft); text-decoration: none; }
+.cf-subtabs a.on { background: var(--accent); color: #fff; }
+/* the frame's pages keep their own headers, a little smaller */
+.cf-body > .head h1 { font-size: 19px; }
+.orgname { color: #fff; font-weight: 600; font-size: 15px; padding: 4px 2px; }
+table.mini { width: 100%; font-size: 13.5px; }
+table.mini td { padding: 5px 4px; border-bottom: 1px solid var(--line); }
+.stat .sub { font-size: 12px; margin-top: 2px; }

@@ -509,6 +509,35 @@ function createApp(opts = {}) {
     return { customers, alerts, services: services() };
   });
 
+  // Every device of every organization (provider staff), for the Devices page.
+  route('GET', '/api/provider/devices', ({ req }) => {
+    const u = requireUser(req);
+    const prov = providerId();
+    if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'provider staff only');
+    const now = U.now();
+    const alerts = new Map(db.all("SELECT node_id, COUNT(*) AS c, MAX(severity = 'critical') AS crit FROM mon_alerts WHERE resolved_at IS NULL GROUP BY node_id").map((r) => [r.node_id, r]));
+    const devices = db.all(`SELECT n.id, n.name, n.hostname, n.os, n.ip, n.managed, n.disabled, n.agent_version, n.last_seen, n.created_at, n.tenant_id, t.name AS customer
+      FROM nodes n JOIN tenants t ON t.id = n.tenant_id
+      WHERE n.id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY t.name, n.name`).map((n) => ({
+      id: n.id, name: n.name, hostname: n.hostname, os: n.os, ip: n.ip, managed: !!n.managed, disabled: !!n.disabled, agentVersion: n.agent_version,
+      lastSeen: n.last_seen, online: !!n.last_seen && now - n.last_seen < ONLINE_MS, createdAt: n.created_at,
+      tenantId: n.tenant_id, customer: n.customer, provider: n.tenant_id === prov,
+      alerts: alerts.get(n.id)?.c || 0, critical: !!alerts.get(n.id)?.crit, features: deviceFeatures(n.id),
+    }));
+    return { devices, services: services() };
+  });
+  // Every open alert of every organization (provider staff), for the Alerts page.
+  route('GET', '/api/provider/alerts', ({ req }) => {
+    const u = requireUser(req);
+    if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'provider staff only');
+    const prov = providerId();
+    const alerts = db.all(`SELECT a.id, a.tenant_id AS tenantId, t.name AS customer, a.node_id AS nodeId, a.node_name AS machine, a.rule, a.severity, a.message,
+        a.opened_at AS openedAt, a.acked_by AS ackedBy, a.acked_at AS ackedAt
+      FROM mon_alerts a JOIN tenants t ON t.id = a.tenant_id WHERE a.resolved_at IS NULL
+      ORDER BY (a.severity = 'critical') DESC, a.opened_at DESC LIMIT 1000`).map((a) => ({ ...a, provider: a.tenantId === prov }));
+    return { alerts };
+  });
+
   route('GET', '/api/t/:tid', ({ req, p }) => {
     const role = requireRole(req, p.tid, 'member');
     const prov = providerId();
@@ -525,6 +554,7 @@ function createApp(opts = {}) {
         pendingRoutes,
         members: db.get('SELECT COUNT(*) AS c FROM memberships WHERE tenant_id = ?', p.tid).c,
         openAlerts: db.get('SELECT COUNT(*) AS c FROM mon_alerts WHERE tenant_id = ? AND resolved_at IS NULL', p.tid).c,
+        ...(p.tid === prov && (req.user.is_superadmin || providerRole(req.user)) ? { allAlerts: db.get('SELECT COUNT(*) AS c FROM mon_alerts WHERE resolved_at IS NULL').c } : {}),
         tickets: tickets.badge(req.user, p.tid),
       },
       tech: tickets.isTech(req.user, p.tid),

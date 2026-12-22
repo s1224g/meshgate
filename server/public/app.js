@@ -96,7 +96,7 @@ function action(fn, errEl) {
 }
 
 // ---------- state & router ----------
-const state = { me: null, config: null, tenant: null, timer: null };
+const state = { me: null, config: null, tenant: null, timer: null, openNode: null };
 const go = (hash) => { if (location.hash !== hash) location.hash = hash; else render(); };
 window.addEventListener('hashchange', render);
 
@@ -122,12 +122,12 @@ async function render() {
   if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)/.exec(hash))) {
     const page = m[2] || 'machines';
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
   const last = localStorage.getItem('tenant');
-  const t = state.me.tenants.find((x) => x.id === last) || state.me.tenants[0];
+  const t = isStaff() ? { id: state.me.provider.id } : state.me.tenants.find((x) => x.id === last) || state.me.tenants[0];
   return go(t ? `#/t/${t.id}/${landing()}` : '#/new-org');
 }
 
@@ -164,6 +164,28 @@ function authPage(mode) {
 }
 
 // ---------- shell ----------
+// Provider staff work from one menu (Dashboard … Reports); a customer opens in its own frame with tabs.
+const isStaff = () => !!state.me.provider && (!!state.me.provider.staff || !!state.me.user.superadmin);
+const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+// A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
+function customerTabs(t, admin) {
+  return [
+    ['overview', 'Overview', 'dashboard'],
+    ['machines', 'Devices', 'devices', ['machines', 'add']],
+    ['tickets', 'Tickets', 'tickets', ['tickets', 'newticket'], true, t.stats.tickets],
+    ['monitoring', 'Alerts', 'alerts', null, true, t.stats.openAlerts],
+    ['vpn', 'VPN', 'vpn', ['vpn', 'sites', 'access'], true, t.stats.pendingRoutes],
+    ['remote', 'Remote', 'remote'],
+    ['backup', 'Backup', 'backup', null, admin],
+    ['network', 'Network', 'network', null, admin],
+    ['protect', 'Antivirus', 'antivirus'],
+    ['security', 'Device Security', 'lock', null, !!t.deviceSecurity],
+    ['users', 'Users', 'customers'],
+    ['settings', 'Settings', 'admin', ['settings', 'keys', 'audit']],
+  ].filter((x) => x[4] !== false);
+}
+const SUBTABS = { vpn: [['vpn', 'Overview'], ['sites', 'Sites & routes'], ['access', 'Access rules']], settings: [['settings', 'Settings'], ['keys', 'Auth keys'], ['audit', 'Audit log', 'admin']] };
+
 async function shell(tid, page, fn) {
   if (tid) {
     try { state.tenant = await api('GET', `/api/t/${tid}`); } catch (e) { if (e.message !== 'signed out') { toast(e.message); localStorage.removeItem('tenant'); go('#/'); } return; }
@@ -171,29 +193,87 @@ async function shell(tid, page, fn) {
   } else state.tenant = null;
   const t = state.tenant;
   const admin = t && (t.role === 'admin' || t.role === 'owner');
-  const link = (p, label, count) => h('a', { href: `#/t/${tid}/${p}`, class: page === p ? 'on' : '' }, label, count ? h('span', { class: 'count' }, count) : null);
-  const picker = h('select', {
+  const staff = isStaff(), prov = state.me.provider?.id;
+  // Staff: provider-wide pages only in the provider organization; everything else is a customer frame.
+  if (staff && t && tid !== prov && MAIN_PAGES.has(page) && page !== 'tickets' && page !== 'newticket') return go(`#/t/${tid}/overview`);
+  if (!staff && t && page === 'dashboard') return go(`#/t/${tid}/overview`);
+  const framed = staff && t && !(tid === prov && MAIN_PAGES.has(page));
+  const many = !staff && state.me.tenants.length > 1;
+  const picker = many && h('select', {
     'aria-label': 'Organization',
     onchange: (e) => (e.target.value === '__new' ? go('#/new-org') : go(`#/t/${e.target.value}/${landing()}`)),
-  }, ...(state.me.provider
-    ? [state.me.tenants.filter((x) => !x.customer).map((x) => h('option', { value: x.id, selected: x.id === tid }, x.name)),
-      state.me.tenants.some((x) => x.customer) && h('optgroup', { label: 'Customers' }, state.me.tenants.filter((x) => x.customer).map((x) => h('option', { value: x.id, selected: x.id === tid }, x.name)))]
-    : [state.me.tenants.map((x) => h('option', { value: x.id, selected: x.id === tid }, x.name))]),
-  !tid && h('option', { value: '', selected: true }, 'Choose…'),
-  state.me.allowCreateOrg && h('option', { value: '__new' }, state.me.provider ? '+ New customer' : '+ New organization'));
+  }, state.me.tenants.map((x) => h('option', { value: x.id, selected: x.id === tid }, x.name)), !tid && h('option', { value: '', selected: true }, 'Choose…'));
   const main = h('main');
   $app.replaceChildren(h('div', { class: 'shell' },
     h('aside', { class: 'side' },
       h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Command Center'),
-      h('div', { class: 'orgpick' }, picker, t?.managedBy && h('div', { class: 'managed' }, `Customer of ${t.managedBy}`)),
-      tid && navMenu(t, tid, page, admin),
+      picker ? h('div', { class: 'orgpick' }, picker) : !staff && t ? h('div', { class: 'orgpick' }, h('div', { class: 'orgname' }, t.name), t.managedBy && h('div', { class: 'managed' }, `Managed by ${t.managedBy}`)) : null,
+      tid && (staff ? staffNav(t, tid, page, framed) : customerNav(t, tid, page, admin)),
       h('div', { class: 'foot' }, h('b', {}, state.me.user.email), state.me.user.superadmin ? 'Platform admin' : t ? t.role : '',
         h('br'), h('button', { class: 'sm', onclick: action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }) }, 'Sign out'))),
     main));
   if (state.me.user.mustChangePassword && page !== 'settings') {
     main.append(h('div', { class: 'secret' }, 'You are using a temporary password. ', h('a', { href: `#/t/${tid}/settings` }, 'Set your own password'), '.'));
   }
-  try { await fn(main, t, admin); } catch (e) { if (e.message !== 'signed out') main.append(h('div', { class: 'err' }, e.message)); }
+  let body = main;
+  if (framed) body = await customerFrame(main, t, page, admin);
+  try { await fn(body, t, admin); } catch (e) { if (e.message !== 'signed out') body.append(h('div', { class: 'err' }, e.message)); }
+}
+
+// The header and tabs of one customer (provider staff).
+async function customerFrame(main, t, page, admin) {
+  const prov = state.me.provider?.id;
+  const feats = await api('GET', `/api/t/${t.id}/features`).catch(() => null);
+  const tabs = customerTabs(t, admin);
+  const cur = tabs.find(([p, , , subs]) => p === page || subs?.includes(page))?.[0];
+  const subs = cur && SUBTABS[cur];
+  main.append(
+    h('div', { class: 'cf-crumb' }, h('a', { href: `#/t/${prov}/customers` }, 'Customers'), ' › ', t.name),
+    h('div', { class: 'cf-head' },
+      h('div', { class: 'cf-title' }, h('div', { class: 'cf-avatar' }, t.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '?'),
+        h('div', {}, h('h1', {}, t.name), h('div', { class: 'sub' }, t.isProvider ? 'Your organization' : `Customer · ${t.stats.online} of ${t.stats.nodes} devices online`))),
+      h('div', { class: 'row' },
+        feats && customerPills({ id: t.id, name: t.name, services: feats.counts }, feats.canChange, () => render(), feats.services),
+        h('button', { class: 'sm', title: `Windows installer (.msi) for ${t.name}`, onclick: action(() => downloadInstaller(t.id)) }, 'Download installer'),
+        h('button', { class: 'sm primary', onclick: () => go(`#/t/${t.id}/newticket`) }, '+ New ticket'))),
+    h('div', { class: 'cf-tabs' }, tabs.map(([p, label, , , , count]) => h('a', { href: `#/t/${t.id}/${p}`, class: `cf-tab ${cur === p ? 'on' : ''}` }, label, count ? h('span', { class: 'count' }, count) : null))),
+    ...(subs ? [h('div', { class: 'cf-subtabs' }, subs.filter((x) => x[2] !== 'admin' || admin).map(([p, label]) => h('a', { href: `#/t/${t.id}/${p}`, class: page === p ? 'on' : '' }, label)))] : []));
+  const body = h('div', { class: 'cf-body' });
+  main.append(body);
+  return body;
+}
+
+// Provider staff: the same menu everywhere.
+function staffNav(t, tid, page, framed) {
+  const prov = state.me.provider.id;
+  const on = (p) => (framed ? p === 'customers' : p === page || (p === 'tickets' && page === 'newticket'));
+  const item = (p, label, ic, count) => h('a', { href: `#/t/${prov}/${p}`, class: `item ${on(p) ? 'on' : ''}` }, icon(ic), h('span', { class: 'lbl' }, label), count ? h('span', { class: 'count' }, count) : null);
+  if (t.isProvider) state.navCounts = { tickets: t.stats.tickets, alerts: t.stats.allAlerts };
+  const s = state.navCounts || {};
+  const sub = (p, label) => h('a', { href: `#/t/${prov}/${p}`, class: page === p && tid === prov ? 'on' : '' }, label);
+  const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, sub('users', 'Users'), sub('keys', 'Auth keys'), sub('audit', 'Audit log'), sub('settings', 'Settings'), sub('atera', 'Import from Atera'));
+  const adminHead = h('button', { type: 'button', class: 'item grp', onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
+    icon('admin'), h('span', { class: 'lbl' }, 'Admin'), icon('chevron', 'ico chev up'));
+  document.addEventListener('click', (e) => { if (!adminSub.contains(e.target) && !adminHead.contains(e.target)) { adminSub.style.display = 'none'; adminHead.classList.remove('open'); } });
+  return h('nav', { class: 'nav' },
+    h('div', { class: 'navmain' },
+      item('dashboard', 'Dashboard', 'dashboard'),
+      item('tickets', 'Tickets', 'tickets', s.tickets),
+      item('customers', 'Customers', 'customers'),
+      item('devices', 'Devices', 'devices'),
+      item('alerts', 'Alerts', 'alerts', s.alerts),
+      item('patches', 'Patch Management', 'patch'),
+      item('reports', 'Reports', 'reports')),
+    h('div', { class: 'navbottom' }, item('billing', 'Billing', 'billing'), h('div', { class: 'flywrap' }, adminHead, adminSub)));
+}
+
+// A customer's own staff: their organization's tabs as the menu.
+function customerNav(t, tid, page, admin) {
+  return h('nav', { class: 'nav' }, h('div', { class: 'navmain' }, customerTabs(t, admin).map(([p, label, ic, subs, , count]) => {
+    const active = p === page || subs?.includes(page);
+    return [h('a', { href: `#/t/${tid}/${p}`, class: `item ${active ? 'on' : ''}` }, icon(ic), h('span', { class: 'lbl' }, p === 'overview' ? 'Dashboard' : label), count ? h('span', { class: 'count' }, count) : null),
+      active && SUBTABS[p] ? h('div', { class: 'subnav' }, SUBTABS[p].filter((x) => x[2] !== 'admin' || admin).map(([sp, sl]) => h('a', { href: `#/t/${tid}/${sp}`, class: page === sp ? 'on' : '' }, sl))) : null];
+  })));
 }
 
 // Side menu: one list with icons (Atera-style). VPN and Admin open in place to show their pages.
@@ -223,57 +303,14 @@ const ICON = {
   lock: () => [svg('rect', { x: 5, y: 10.5, width: 14, height: 10, rx: 2 }), svg('path', { d: 'M8 10.5V8a4 4 0 0 1 8 0v2.5M12 14.5v2.5' })],
   tag: () => [svg('path', { d: 'M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8-9 9z' }), svg('circle', { cx: 8, cy: 8, r: 1.3 })],
   billing: () => [svg('rect', { x: 3, y: 6, width: 18, height: 13, rx: 2 }), svg('path', { d: 'M3 10h18M16 14.5h2' }), svg('path', { d: 'M6 6V5a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 18 5v1' })],
+  patch: () => [svg('rect', { x: 4, y: 4, width: 16, height: 16, rx: 2.5 }), svg('path', { d: 'M12 8v6M9 11.5l3 3 3-3M8 17.5h8' })],
+  reports: () => [svg('path', { d: 'M5 20V10M10 20V4M15 20v-7M20 20v-4' })],
   chevron: () => [svg('path', { d: 'm9.5 6.5 5.5 5.5-5.5 5.5' })],
 };
 const icon = (k, cls = 'ico') => svg('svg', { viewBox: '0 0 24 24', class: cls, 'aria-hidden': 'true' }, ICON[k]());
 const navOpen = JSON.parse(localStorage.getItem('navOpen') || '{}');
 // Where you land in an organization.
-const landing = () => 'dashboard';
-
-function navMenu(t, tid, page, admin) {
-  const staff = state.me.provider?.staff;
-  const prov = state.me.provider?.id;
-  const item = ({ p, label, ic, count, href, off, isNew }) => h('a', { href: href || `#/t/${tid}/${p}`, class: `item ${page === p || (p === 'tickets' && page === 'newticket') ? 'on' : ''}`, title: off ? `${label} is turned off for ${t.name}` : '' },
-    icon(ic), h('span', { class: 'lbl' }, label), off && h('span', { class: 'offtag' }, 'off'), isNew && h('span', { class: 'newtag' }, 'New'), count ? h('span', { class: 'count' }, count) : null);
-  // A group that opens in place (VPN, Admin).
-  const group = (key, label, ic, pages, { off, up } = {}) => {
-    const active = pages.some(([p]) => p === page);
-    const open = active || navOpen[key];
-    const total = pages.reduce((n, x) => n + (x[2] || 0), 0);
-    const sub = h('div', { class: 'subnav', style: open ? '' : 'display:none' }, pages.map(([p, l, c]) => h('a', { href: `#/t/${tid}/${p}`, class: page === p ? 'on' : '' }, l, c ? h('span', { class: 'count' }, c) : null)));
-    const head = h('button', { type: 'button', class: `item grp ${active ? 'active' : ''} ${open ? 'open' : ''}`, title: off ? `${label} is turned off for ${t.name}` : '',
-      onclick: () => {
-        const show = sub.style.display === 'none';
-        sub.style.display = show ? '' : 'none'; head.classList.toggle('open', show);
-        if (!up) { navOpen[key] = show; localStorage.setItem('navOpen', JSON.stringify(navOpen)); }
-      } }, icon(ic), h('span', { class: 'lbl' }, label), off && h('span', { class: 'offtag' }, 'off'), !open && total ? h('span', { class: 'count' }, total) : null, icon('chevron', `ico chev ${up ? 'up' : ''}`));
-    if (up) { // at the bottom of the menu: a pop-out to the right (like Atera's Admin ›)
-      sub.classList.add('fly');
-      if (!active) { sub.style.display = 'none'; head.classList.remove('open'); }
-      const close = (e) => { if (!sub.contains(e.target) && !head.contains(e.target)) { sub.style.display = 'none'; head.classList.remove('open'); } };
-      document.addEventListener('click', close);
-      return h('div', { class: 'flywrap' }, head, sub);
-    }
-    return [head, sub];
-  };
-  return h('nav', { class: 'nav' },
-    h('div', { class: 'navmain' },
-      item({ p: 'dashboard', label: 'Dashboard', ic: 'dashboard' }),
-      item({ p: 'tickets', label: 'Tickets', ic: 'tickets', count: t.stats.tickets }),
-      staff && item({ p: 'customers', label: 'Customers', ic: 'customers', href: `#/t/${prov}/customers` }),
-      staff && item({ p: 'billing', label: 'Billing', ic: 'billing', href: `#/t/${prov}/billing` }),
-      item({ p: 'machines', label: 'Devices', ic: 'devices' }),
-      item({ p: 'monitoring', label: 'Alerts', ic: 'alerts', count: t.stats.openAlerts }),
-      item({ p: 'protect', label: 'Antivirus', ic: 'antivirus' }),
-      t.deviceSecurity && item({ p: 'security', label: 'Device Security', ic: 'lock' }),
-      admin && item({ p: 'network', label: 'Network Discovery', ic: 'network' }),
-      group('vpn', 'VPN', 'vpn', [['vpn', 'Overview'], ['sites', 'Sites & routes', t.stats.pendingRoutes], ['access', 'Access rules']]),
-      item({ p: 'remote', label: 'Remote Access', ic: 'remote' }),
-      admin && item({ p: 'backup', label: 'Backup', ic: 'backup' }),
-      item({ p: 'add', label: 'Add device', ic: 'add' })),
-    h('div', { class: 'navbottom' },
-      group('admin', 'Admin', 'admin', [['users', 'Users'], ['keys', 'Auth keys'], admin && ['audit', 'Audit log'], ['settings', 'Settings'], (state.me.user.superadmin || staff) && t.isProvider && ['atera', 'Import from Atera']].filter(Boolean), { up: true })));
-}
+const landing = () => (isStaff() ? 'dashboard' : 'overview');
 
 const FEATURE_NAMES = { vpn: 'VPN', remote: 'Remote', backup: 'Backup', network: 'Network scan' };
 const AGENT_ONLY = ['remote', 'backup', 'network'];
@@ -365,6 +402,7 @@ async function machinesPage(main, t, admin) {
   const refresh = async () => { nodes = await api('GET', `/api/t/${t.id}/nodes`); draw(); };
   filter.addEventListener('input', draw);
   await refresh();
+  if (state.openNode) { const n = nodes.find((x) => x.id === state.openNode); state.openNode = null; if (n) machineModal(t, n, admin, refresh); }
   state.timer = setInterval(() => refresh().catch(() => {}), 10_000);
 }
 
@@ -1800,8 +1838,8 @@ async function dashboardPage(main, t, admin) {
   main.append(header('Dashboard', staff ? `Everything you manage, at a glance: ${t.name} and ${prov?.customers.length || 0} customer${prov?.customers.length === 1 ? '' : 's'}.` : t.name));
   const stat = (label, n, cls, href) => h('a', { class: `stat ${cls || ''}`, href, style: 'text-decoration:none;color:inherit' }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, label));
   main.append(h('div', { class: 'stats' },
-    stat('Devices online', `${online} / ${devices}`, '', `#/t/${t.id}/machines`),
-    stat('Critical alerts', critical, critical ? 'bad' : '', `#/t/${t.id}/monitoring`),
+    stat('Devices online', `${online} / ${devices}`, '', `#/t/${t.id}/${staff ? 'devices' : 'machines'}`),
+    stat('Critical alerts', critical, critical ? 'bad' : '', `#/t/${t.id}/${staff ? 'alerts' : 'monitoring'}`),
     stat(tk.tech ? 'Unassigned tickets' : 'Open tickets', tk.tech ? unassigned.length : tk.tickets.length, tk.tech && unassigned.length ? 'warn' : '', `#/t/${t.id}/tickets`),
     staff ? stat('Customers', prov?.customers.length || 0, '', `#/t/${t.id}/customers`) : stat('Users', t.stats.members, '', `#/t/${t.id}/users`)));
   const list = (title, rows, empty, more) => h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:8px' }, h('h2', { style: 'margin:0' }, title), more),
@@ -1814,6 +1852,139 @@ async function dashboardPage(main, t, admin) {
       prioChip(x.priority), h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, `#${x.number} ${x.subject}`), h('div', { class: 'sub' }, [x.customer !== t.name && x.customer, x.assignee || 'Unassigned'].filter(Boolean).join(' · '))), h('span', { class: 'sub' }, ago(x.updatedAt)))),
     'No open tickets.', h('a', { href: `#/t/${t.id}/tickets`, class: 'small' }, 'All tickets'))));
   state.timer = setInterval(() => { if (!modal.open) render(); }, 30_000);
+}
+
+// ---------- one customer's dashboard (the Overview tab) ----------
+async function customerOverviewPage(main, t, admin) {
+  const staff = isStaff();
+  const [mon, tk, nodes, bk, bill] = await Promise.all([
+    api('GET', `/api/t/${t.id}/monitoring`).catch(() => ({ alerts: [] })),
+    api('GET', `/api/t/${t.id}/tickets`).catch(() => ({ tickets: [], tech: false })),
+    api('GET', `/api/t/${t.id}/nodes`).catch(() => []),
+    admin ? api('GET', `/api/t/${t.id}/backup`).catch(() => null) : null,
+    staff && !t.isProvider ? api('GET', '/api/billing').catch(() => null) : null,
+  ]);
+  const alerts = (mon.alerts || []).filter((a) => !a.resolvedAt);
+  const critical = alerts.filter((a) => a.severity === 'critical').length;
+  const open = tk.tickets.filter((x) => !['resolved', 'closed'].includes(x.status));
+  const offline = nodes.filter((n) => n.managed && !n.online && !n.disabled);
+  const bkm = (bk?.machines || []).filter((m) => !m.removed);
+  const bkBad = bkm.filter((m) => m.state === 'failure'), bkOk = bkm.filter((m) => m.state === 'ok' || m.state === 'running');
+  if (!staff) main.append(header('Dashboard', t.name));
+  const stat = (label, n, cls, href, sub) => h('a', { class: `stat ${cls || ''}`, href, style: 'text-decoration:none;color:inherit' }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, label), sub ? h('div', { class: 'sub' }, sub) : null);
+  main.append(h('div', { class: 'stats' },
+    stat('Devices online', `${t.stats.online} / ${t.stats.nodes}`, offline.length ? 'warn' : '', `#/t/${t.id}/machines`, offline.length ? `${offline.length} offline` : 'all reachable'),
+    stat('Open alerts', alerts.length, critical ? 'bad' : alerts.length ? 'warn' : '', `#/t/${t.id}/monitoring`, critical ? `${critical} critical` : alerts.length ? 'warnings only' : 'healthy'),
+    stat('Open tickets', open.length, open.some((x) => x.priority === 'urgent') ? 'bad' : '', `#/t/${t.id}/tickets`, `${open.filter((x) => !x.assigneeId).length} unassigned`),
+    bk ? stat('Backups', `${bkOk.length} / ${bkm.length}`, bkBad.length ? 'bad' : '', `#/t/${t.id}/backup`, bkBad.length ? `${bkBad.length} failing` : !bkm.length ? 'no computers' : bkOk.length === bkm.length ? 'all protected' : `${bkm.length - bkOk.length} not protected`) : null));
+  const list = (title, rows, empty, more) => h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:8px' }, h('h2', { style: 'margin:0' }, title), more || null),
+    rows.length ? h('div', { class: 'dlist' }, rows) : h('p', { class: 'muted small', style: 'margin:0' }, empty));
+  const devRow = (n, why) => h('a', { class: 'drow', href: `#/t/${t.id}/machines`, onclick: () => { state.openNode = n.id; } },
+    h('span', { class: `dot ${n.online ? 'on' : ''}` }), h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, n.name), h('div', { class: 'sub' }, why)), h('span', { class: 'sub' }, n.online ? 'online' : n.lastSeen ? ago(n.lastSeen) : 'never'));
+  const attention = [
+    ...alerts.map((a) => ({ n: nodes.find((x) => x.id === a.nodeId) || { name: a.nodeName || a.machine, id: a.nodeId }, why: a.message, sev: a.severity })),
+    ...offline.filter((n) => !alerts.some((a) => a.nodeId === n.id)).map((n) => ({ n, why: 'Offline' })),
+    ...bkBad.filter((m) => !alerts.some((a) => a.nodeId === m.id)).map((m) => ({ n: nodes.find((x) => x.id === m.id) || m, why: `Backup failed: ${m.last?.message || ''}` })),
+  ];
+  main.append(h('div', { class: 'grid2' },
+    list('Needs attention', attention.slice(0, 8).map((x) => h('a', { class: 'drow', href: `#/t/${t.id}/machines`, onclick: () => { state.openNode = x.n.id; } },
+      x.sev ? sevChip(x.sev) : h('span', { class: 'chip warn' }, x.why === 'Offline' ? 'offline' : 'backup'),
+      h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, x.n.name), h('div', { class: 'sub' }, x.why)),
+      h('span', { class: 'sub' }, x.n.online ? 'online' : x.n.lastSeen ? ago(x.n.lastSeen) : ''))),
+      'Nothing needs attention. 🎉', attention.length > 8 ? h('a', { href: `#/t/${t.id}/monitoring`, class: 'small' }, `All ${attention.length}`) : null),
+    list('Open tickets', open.slice(0, 8).map((x) => h('a', { class: 'drow', href: `#/t/${t.id}/tickets`, onclick: (e) => { e.preventDefault(); ticketModal(x.id); } },
+      prioChip(x.priority), h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, `#${x.number} ${x.subject}`), h('div', { class: 'sub' }, [x.requester?.name || x.requester?.email, x.assignee || 'unassigned'].filter(Boolean).join(' · '))),
+      h('span', { class: 'sub' }, ago(x.updatedAt)))),
+    'No open tickets.', h('a', { href: `#/t/${t.id}/newticket`, class: 'small' }, '+ New ticket'))));
+  // Devices at a glance
+  const byOs = {};
+  for (const n of nodes) { const k = (n.os || 'other').split(' ')[0]; byOs[k] = (byOs[k] || 0) + 1; }
+  const thisBill = bill?.customers?.find((c) => c.id === t.id);
+  main.append(h('div', { class: 'grid2', style: 'margin-top:18px' },
+    list('Devices', nodes.slice().sort((a, b) => (a.online - b.online) || a.name.localeCompare(b.name)).slice(0, 8).map((n) => devRow(n, [n.os, n.ip].filter(Boolean).join(' · '))),
+      'No devices yet: download the installer above.', h('span', { class: 'sub' }, Object.entries(byOs).map(([k, v]) => `${v} ${k}`).join(' · '))),
+    thisBill ? h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:8px' }, h('h2', { style: 'margin:0' }, `This month so far`), h('a', { class: 'small', href: `#/t/${state.me.provider.id}/billing` }, 'Billing')),
+      thisBill.lines.length ? h('table', { class: 'mini' }, h('tbody', {}, thisBill.lines.map((l) => h('tr', {}, h('td', {}, l.label), h('td', { class: 'sub' }, `${l.quantity} ${l.unit}${l.quantity === 1 ? '' : 's'} × ${l.price}`), h('td', { style: 'text-align:right' }, l.amount.toFixed(2)))),
+        h('tr', {}, h('td', { colspan: 2 }, h('b', {}, 'Total')), h('td', { style: 'text-align:right' }, h('b', {}, `${thisBill.total.toFixed(2)} ${bill.currency}`))))) : h('p', { class: 'muted small' }, 'Nothing billed yet this month.'))
+      : list('Recent alerts', (mon.alerts || []).slice(0, 8).map((a) => h('div', { class: 'drow' }, sevChip(a.severity), h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, a.nodeName || a.machine), h('div', { class: 'sub' }, a.message)), h('span', { class: 'sub' }, a.resolvedAt ? 'resolved' : ago(a.openedAt)))), 'No alerts.')));
+  state.timer = setInterval(() => { if (!modal.open) render(); }, 30_000);
+}
+
+// ---------- every customer's devices (provider staff) ----------
+const devUI = { q: '', customer: '', status: '' };
+async function allDevicesPage(main, t) {
+  const d = await api('GET', '/api/provider/devices');
+  const customers = [...new Map(d.devices.map((x) => [x.tenantId, x.customer])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  const q = h('input', { type: 'search', placeholder: 'Search name, IP, OS…', value: devUI.q, style: 'max-width:260px' });
+  const cust = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'All customers'), customers.map(([id, name]) => h('option', { value: id, selected: id === devUI.customer }, name)));
+  const st = h('select', { style: 'width:auto' }, [['', 'Any status'], ['online', 'Online'], ['offline', 'Offline'], ['alerts', 'With alerts'], ['nogent', 'No agent']].map(([v, l]) => h('option', { value: v, selected: v === devUI.status }, l)));
+  const wrap = h('div', { class: 'tablewrap' });
+  const online = d.devices.filter((x) => x.online).length;
+  main.append(header('Devices', `${d.devices.length} devices across ${customers.length} organization${customers.length === 1 ? '' : 's'} · ${online} online.`, q, cust, st), wrap);
+  const draw = () => {
+    devUI.q = q.value; devUI.customer = cust.value; devUI.status = st.value;
+    const s = q.value.trim().toLowerCase();
+    const list = d.devices.filter((x) => (!cust.value || x.tenantId === cust.value)
+      && (!st.value || (st.value === 'online' ? x.online : st.value === 'offline' ? !x.online && x.managed : st.value === 'alerts' ? x.alerts > 0 : !x.managed))
+      && (!s || [x.name, x.hostname, x.ip, x.os, x.customer].join(' ').toLowerCase().includes(s)));
+    wrap.replaceChildren(list.length ? h('table', {},
+      h('thead', {}, h('tr', {}, ['Device', 'Customer', 'Services', 'IP', 'Agent', 'Alerts', 'Last seen'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, list.map((x) => h('tr', { class: 'click', onclick: () => { state.openNode = x.id; go(`#/t/${x.tenantId}/machines`); } },
+        h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${x.online ? 'on' : ''}` }), x.name), h('div', { class: 'sub' }, [x.os, x.disabled && 'disabled'].filter(Boolean).join(' · '))),
+        h('td', {}, h('a', { href: `#/t/${x.tenantId}/overview`, onclick: (e) => e.stopPropagation() }, x.customer)),
+        h('td', {}, h('span', { class: 'svcs' }, d.services.filter((sv) => x.features[sv.key]).map((sv) => h('span', { class: 'svci on', title: sv.label }, serviceIcon(sv))))),
+        h('td', { class: 'mono sub' }, x.ip || ''),
+        h('td', { class: 'sub' }, x.managed ? x.agentVersion || '?' : 'no agent'),
+        h('td', {}, x.alerts ? h('span', { class: `chip ${x.critical ? 'bad' : 'warn'}` }, String(x.alerts)) : h('span', { class: 'sub' }, '—')),
+        h('td', { class: 'sub' }, x.online ? 'Online' : x.lastSeen ? ago(x.lastSeen) : 'never')))))
+      : h('div', { class: 'empty' }, d.devices.length ? 'No devices match.' : 'No devices yet. Download a customer\'s installer from Customers.'));
+  };
+  for (const el of [q, cust, st]) el.addEventListener(el === q ? 'input' : 'change', draw);
+  draw();
+}
+
+// ---------- every open alert (provider staff) ----------
+const alUI = { customer: '', sev: '' };
+async function allAlertsPage(main, t) {
+  const d = await api('GET', '/api/provider/alerts');
+  const customers = [...new Map(d.alerts.map((x) => [x.tenantId, x.customer])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  const cust = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'All customers'), customers.map(([id, name]) => h('option', { value: id, selected: id === alUI.customer }, name)));
+  const sev = h('select', { style: 'width:auto' }, [['', 'All severities'], ['critical', 'Critical'], ['warning', 'Warning']].map(([v, l]) => h('option', { value: v, selected: v === alUI.sev }, l)));
+  const crit = d.alerts.filter((a) => a.severity === 'critical').length;
+  main.append(header('Alerts', `${d.alerts.length} open alert${d.alerts.length === 1 ? '' : 's'}${crit ? `, ${crit} critical` : ''}, across every customer.`, cust, sev));
+  const wrap = h('div', { class: 'tablewrap' });
+  main.append(wrap);
+  const act = (a, what) => action(async () => { await api('POST', `/api/t/${a.tenantId}/alerts/${a.id}/${what}`); toast(what === 'ack' ? 'Acknowledged' : 'Resolved'); render(); });
+  const draw = () => {
+    alUI.customer = cust.value; alUI.sev = sev.value;
+    const list = d.alerts.filter((a) => (!cust.value || a.tenantId === cust.value) && (!sev.value || a.severity === sev.value));
+    wrap.replaceChildren(list.length ? h('table', {},
+      h('thead', {}, h('tr', {}, ['Severity', 'Customer', 'Device', 'Problem', 'Since', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, list.map((a) => h('tr', {},
+        h('td', {}, sevChip(a.severity)),
+        h('td', {}, h('a', { href: `#/t/${a.tenantId}/overview` }, a.customer)),
+        h('td', {}, a.nodeId ? h('a', { href: `#/t/${a.tenantId}/machines`, onclick: () => { state.openNode = a.nodeId; } }, a.machine) : a.machine),
+        h('td', {}, a.message, a.ackedBy ? h('div', { class: 'sub' }, `Acknowledged by ${a.ackedBy}`) : null),
+        h('td', { class: 'sub' }, ago(a.openedAt)),
+        h('td', { style: 'white-space:nowrap;text-align:right' },
+          !a.ackedBy && h('button', { class: 'sm', onclick: act(a, 'ack') }, 'Acknowledge'),
+          h('button', { class: 'sm', style: 'margin-left:6px', onclick: act(a, 'resolve') }, 'Resolve'),
+          h('button', { class: 'sm ghost', style: 'margin-left:6px', title: 'Open a ticket for this alert', onclick: action(async () => { const k = await api('POST', `/api/t/${a.tenantId}/alerts/${a.id}/ticket`, {}); toast(`Ticket #${k.number} opened`); }) }, 'Ticket'))))))
+      : h('div', { class: 'empty' }, d.alerts.length ? 'No alerts match.' : 'No open alerts at any customer. 🎉'));
+  };
+  cust.addEventListener('change', draw); sev.addEventListener('change', draw);
+  draw();
+  state.timer = setInterval(() => { if (!modal.open) render(); }, 30_000);
+}
+
+// Patch Management and Reports: being built next.
+async function patchesPage(main) {
+  main.append(header('Patch Management', 'Windows updates and third-party apps across every customer.'),
+    h('div', { class: 'empty' }, h('p', {}, 'Patch Management is being built and arrives in the next update: missing updates per device, install on demand, automatic schedules per customer, and third-party apps through winget.')));
+}
+async function reportsPage(main) {
+  main.append(header('Reports', 'Device inventory, patch and backup status, tickets and time, and a monthly summary per customer.'),
+    h('div', { class: 'empty' }, h('p', {}, 'Reports are being built and arrive in an upcoming update.')));
 }
 
 // ---------- billing ----------
@@ -2715,7 +2886,8 @@ function rdTargetModal(t, x, nodes, admin) {
 async function customersPage(main, t) {
   const d = await api('GET', '/api/provider/customers');
   const crit = d.customers.reduce((a, c) => a + c.critical, 0);
-  main.append(header('Customers', `Organizations managed by ${t.name}. Your admins and owners can open and manage each one.`,
+  main.append(header('Customers', `Organizations managed by ${t.name}. Click a customer to open its dashboard.`,
+    h('a', { class: 'btn', href: `#/t/${t.id}/overview` }, `${t.name} (your organization)`),
     h('button', { class: 'primary', onclick: () => go('#/new-org') }, '+ New customer')));
   main.append(h('div', { class: 'stats' },
     [['Customers', d.customers.length], ['Machines', d.customers.reduce((a, c) => a + c.machines, 0)],
@@ -2724,7 +2896,7 @@ async function customersPage(main, t) {
   main.append(serviceLegend(d.services, 'The number is how many devices have it. Click to switch it on, or off, for all of a customer\'s devices.'));
   main.append(h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, d.customers.length ? h('table', {},
     h('thead', {}, h('tr', {}, ['Customer', 'Services', 'Machines', 'Alerts', 'Tickets', 'Added', ''].map((x) => h('th', {}, x)))),
-    h('tbody', {}, d.customers.map((c) => h('tr', { class: 'click', onclick: () => go(`#/t/${c.id}/machines`) },
+    h('tbody', {}, d.customers.map((c) => h('tr', { class: 'click', onclick: () => go(`#/t/${c.id}/overview`) },
       h('td', {}, h('div', { class: 'name' }, c.name), h('div', { class: 'sub mono' }, c.slug)),
       h('td', {}, customerPills(c, true, () => render(), d.services)),
       h('td', {}, `${c.online} online of ${c.machines}`),
