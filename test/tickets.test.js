@@ -401,3 +401,44 @@ test('reports: inventory, patch & backup status, tickets & time, customer summar
   assert.notEqual((await acmeAdmin.get(`/api/reports/inventory?tenant=${sbs}`)).status, 200);
   assert.notEqual((await acmeUser.get(`/api/reports/inventory?tenant=${acme}`)).status, 200, 'members are not admins');
 });
+
+test('ticket list like Atera: Scheduled / On hold, read and unread, delete, merge', async () => {
+  const mk = async (subject) => (await tech.post(`/api/t/${sbs}/tickets`, { tenantId: acme, subject, requesterEmail: 'rita@acme.example', requesterName: 'Rita' })).data;
+  const a = await mk('Printer jams'), b = await mk('Printer jams again'), c = await mk('Delete me');
+  // Extra statuses: shown as themselves, stored on the base status (still "active").
+  let r = await tech.patch(`/api/tickets/${a.id}`, { status: 'scheduled' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual([r.data.status, r.data.baseStatus], ['scheduled', 'in_progress']);
+  r = await tech.patch(`/api/tickets/${a.id}`, { status: 'on_hold' });
+  assert.deepEqual([r.data.status, r.data.baseStatus], ['on_hold', 'waiting']);
+  r = await tech.patch(`/api/tickets/${a.id}`, { status: 'waiting' });
+  assert.equal(r.data.status, 'waiting', 'back to plain Waiting');
+  assert.equal((await acmeAdmin.patch(`/api/tickets/${a.id}`, { status: 'scheduled' })).status, 403);
+  const list = (await tech.get(`/api/t/${sbs}/tickets`)).data.tickets;
+  assert.ok(list.find((x) => x.id === a.id), 'still in the active list');
+  // Read / unread: the other technician has not opened it; a customer reply makes it unread again.
+  const owners = (await owner.get(`/api/t/${sbs}/tickets`)).data.tickets;
+  assert.equal(owners.find((x) => x.id === a.id).unread, true);
+  await owner.get(`/api/tickets/${a.id}`);
+  assert.equal((await owner.get(`/api/t/${sbs}/tickets`)).data.tickets.find((x) => x.id === a.id).unread, false);
+  await new Promise((res) => setTimeout(res, 5));
+  await acmeAdmin.post(`/api/tickets/${a.id}/comments`, { body: 'Still jamming' });
+  assert.equal((await owner.get(`/api/t/${sbs}/tickets`)).data.tickets.find((x) => x.id === a.id).unread, true);
+  await owner.post(`/api/tickets/${a.id}/read`, { read: true });
+  assert.equal((await owner.get(`/api/t/${sbs}/tickets`)).data.tickets.find((x) => x.id === a.id).unread, false);
+  await owner.post(`/api/tickets/${a.id}/read`, { read: false });
+  assert.equal((await owner.get(`/api/t/${sbs}/tickets`)).data.tickets.find((x) => x.id === a.id).unread, true);
+  // Merge b into a: comments move, b closes.
+  await tech.post(`/api/tickets/${b.id}/comments`, { body: 'Tray 2 this time' });
+  r = await tech.post('/api/tickets/merge', { ids: [a.id, b.id], into: a.id });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const da = (await tech.get(`/api/tickets/${a.id}`)).data, db2 = (await tech.get(`/api/tickets/${b.id}`)).data;
+  assert.ok(da.comments.some((x) => x.body === 'Tray 2 this time'));
+  assert.ok(da.comments.some((x) => x.body.startsWith(`Merged #${b.number}`)));
+  assert.equal(db2.ticket.status, 'closed');
+  assert.equal((await tech.post('/api/tickets/merge', { ids: [a.id] })).status, 400);
+  // Delete: admins only.
+  assert.notEqual((await junior.del(`/api/tickets/${c.id}`)).status, 200);
+  assert.equal((await tech.del(`/api/tickets/${c.id}`)).status, 200);
+  assert.equal((await tech.get(`/api/tickets/${c.id}`)).status, 404);
+});
