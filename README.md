@@ -270,6 +270,16 @@ Windows computers with agent 1.2.0 or later (agents update themselves) report wh
 - **Automatic patching:** set per organization the days, the time (each computer's own local time), what to install and the restart rule. The agent scans, installs and restarts at that time.
 - **History:** every scan and install, with what was installed and what failed.
 
+## Reports
+
+**Reports** (menu, SBS staff) has four reports. Each can cover all customers or just one, and exports to CSV:
+- **Device inventory:** every device with OS, address, agent, CPU cores, memory, disk (free), uptime and last seen.
+- **Patch & backup status:** missing updates per category, pending restarts, backup state and last good backup. "Only devices that need attention" narrows the list.
+- **Tickets & time:** for a date range, tickets opened and resolved, plus hours, billable hours and amount per customer and per technician. The time entries themselves are listed too.
+- **Customer summary:** a one-page monthly report for a customer, covering devices, updates, backups, alerts, tickets, hours and the month's charges. **Print / Save as PDF** prints just the report.
+
+A customer's own admins can open the reports for their organization (`?tenant=` in the API).
+
 ## Automatic agent updates
 
 Agents installed as a service (Windows startup task, Linux systemd) update themselves. With each check-in the server says which agent it has. When a PC's copy differs, it downloads the new one, checks its fingerprint and that it parses, keeps the old copy as `meshgate-agent.js.old`, and restarts within about a minute. The tray icon restarts too when it changed. Updating the server (`deploy/install.sh`) is all it takes.

@@ -374,3 +374,30 @@ test('time entries: start/end or duration, billable at a labor rate, edit and de
   assert.equal((await tech.del(`/api/tickets/${k.id}/time/${del.id}`)).data.workSeconds, 7200 + 900);
   assert.equal((await acmeAdmin.del(`/api/tickets/${k.id}/time/${e1.id}`)).status, 403);
 });
+
+test('reports: inventory, patch & backup status, tickets & time, customer summary; who may see them', async () => {
+  const inv = (await tech.get('/api/reports/inventory')).data.rows;
+  const fd = inv.find((r) => r.name === 'front-desk');
+  assert.equal(fd.customer, 'Acme Dental');
+  assert.ok(fd.services.includes('vpn'));
+  assert.equal((await tech.get('/api/reports/inventory?format=csv')).status, 200);
+  const health = (await tech.get(`/api/reports/health?tenant=${acme}`)).data.rows;
+  assert.ok(health.length && health.every((r) => r.customer === 'Acme Dental' && r.patch));
+  const month = new Date().toISOString().slice(0, 7);
+  const from = `${month}-01`, to = new Date().toISOString().slice(0, 10);
+  const tt = (await tech.get(`/api/reports/tickets?from=${from}&to=${to}`)).data;
+  const ac = tt.customers.find((c) => c.customer === 'Acme Dental');
+  assert.ok(ac.opened > 0 && ac.hours > 0, JSON.stringify(ac));
+  assert.ok(tt.technicians.length && tt.entries.length);
+  assert.ok(tt.totals.amount > 0, 'billable time at a rate');
+  assert.equal((await tech.get('/api/reports/tickets?from=2026-12-10&to=2026-12-01')).status, 400);
+  const sum = (await tech.get(`/api/reports/summary?tenant=${acme}&month=${month}`)).data;
+  assert.equal(sum.customer, 'Acme Dental');
+  assert.ok(sum.devices.total >= 1 && sum.tickets.opened >= 1 && sum.time.hours > 0);
+  assert.ok(sum.bill && sum.bill.lines.some((l) => l.label.startsWith('Labor')));
+  // A customer's admin: their own organization only; others: no.
+  assert.equal((await acmeAdmin.get(`/api/reports/summary?tenant=${acme}&month=${month}`)).status, 200);
+  assert.equal((await acmeAdmin.get('/api/reports/inventory')).status, 403);
+  assert.notEqual((await acmeAdmin.get(`/api/reports/inventory?tenant=${sbs}`)).status, 200);
+  assert.notEqual((await acmeUser.get(`/api/reports/inventory?tenant=${acme}`)).status, 200, 'members are not admins');
+});
