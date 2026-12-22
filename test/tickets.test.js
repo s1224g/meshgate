@@ -238,6 +238,18 @@ test('tickets: a customer opens one; technicians work it; internal notes stay in
   assert.equal((await tech.get(`/api/t/${sbs}/tickets?status=all`)).data.tickets.length, 1);
 });
 
+test('ticket page: technicians link a device to a ticket, or unlink it; customers cannot', async () => {
+  const pc = (await tech.get(`/api/t/${acme}/nodes`)).data.find((n) => n.name === 'front-desk');
+  assert.equal((await tech.patch(`/api/tickets/${t1.id}`, { nodeId: null })).data.machine, '');
+  let k = (await tech.patch(`/api/tickets/${t1.id}`, { nodeId: pc.id })).data;
+  assert.equal(k.nodeId, pc.id);
+  assert.equal(k.machine, 'front-desk');
+  assert.equal((await acmeUser.patch(`/api/tickets/${t1.id}`, { nodeId: null })).status, 403);
+  assert.equal((await tech.patch(`/api/tickets/${t1.id}`, { nodeId: 'nope' })).status, 400);
+  const ev = (await tech.get(`/api/tickets/${t1.id}`)).data.comments.filter((c) => c.via === 'event' && /device:/.test(c.body));
+  assert.ok(ev.some((c) => c.body.includes('device: front-desk')) && ev.some((c) => c.body.includes('device: none')));
+});
+
 test('tickets: technicians file tickets for a customer; a monitoring alert becomes a ticket once', async () => {
   const r = await tech.post(`/api/t/${sbs}/tickets`, { tenantId: acme, subject: 'Quarterly patching', requesterName: 'Office', requesterEmail: 'office@acme.com' });
   assert.equal(r.status, 200);

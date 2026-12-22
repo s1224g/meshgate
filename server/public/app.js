@@ -120,9 +120,10 @@ async function render() {
   let m;
   if ((m = /^#\/authorize\/([\w-]+)/.exec(hash))) return authorizePage(m[1]);
   if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
-  if ((m = /^#\/t\/([\w-]+)\/?(\w*)/.exec(hash))) {
+  if ((m = /^#\/t\/([\w-]+)\/?(\w*)(?:\/([\w-]+))?/.exec(hash))) {
     const page = m[2] || 'machines';
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    state.routeArg = m[3] || null;
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -166,13 +167,13 @@ function authPage(mode) {
 // ---------- shell ----------
 // Provider staff work from one menu (Dashboard … Reports); a customer opens in its own frame with tabs.
 const isStaff = () => !!state.me.provider && (!!state.me.provider.staff || !!state.me.user.superadmin);
-const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
     ['overview', 'Overview', 'dashboard'],
     ['machines', 'Devices', 'devices', ['machines', 'add']],
-    ['tickets', 'Tickets', 'tickets', ['tickets', 'newticket'], true, t.stats.tickets],
+    ['tickets', 'Tickets', 'tickets', ['tickets', 'newticket', 'ticket'], true, t.stats.tickets],
     ['monitoring', 'Alerts', 'alerts', null, true, t.stats.openAlerts],
     ['vpn', 'VPN', 'vpn', ['vpn', 'sites', 'access'], true, t.stats.pendingRoutes],
     ['remote', 'Remote', 'remote'],
@@ -196,7 +197,7 @@ async function shell(tid, page, fn) {
   const admin = t && (t.role === 'admin' || t.role === 'owner');
   const staff = isStaff(), prov = state.me.provider?.id;
   // Staff: provider-wide pages only in the provider organization; everything else is a customer frame.
-  if (staff && t && tid !== prov && MAIN_PAGES.has(page) && !['tickets', 'newticket', 'patches'].includes(page)) return go(`#/t/${tid}/overview`);
+  if (staff && t && tid !== prov && MAIN_PAGES.has(page) && !['tickets', 'newticket', 'ticket', 'patches'].includes(page)) return go(`#/t/${tid}/overview`);
   if (!staff && t && page === 'dashboard') return go(`#/t/${tid}/overview`);
   const framed = staff && t && !(tid === prov && MAIN_PAGES.has(page));
   const many = !staff && state.me.tenants.length > 1;
@@ -254,7 +255,7 @@ async function customerFrame(main, t, page, admin) {
 // Provider staff: the same menu everywhere.
 function staffNav(t, tid, page, framed) {
   const prov = state.me.provider.id;
-  const on = (p) => (framed ? p === 'customers' : p === page || (p === 'tickets' && page === 'newticket'));
+  const on = (p) => (framed ? p === 'customers' : p === page || (p === 'tickets' && (page === 'newticket' || page === 'ticket')));
   const item = (p, label, ic, count) => h('a', { href: `#/t/${prov}/${p}`, class: `item ${on(p) ? 'on' : ''}` }, icon(ic), h('span', { class: 'lbl' }, label), count ? h('span', { class: 'count' }, count) : null);
   if (t.isProvider) state.navCounts = { tickets: t.stats.tickets, alerts: t.stats.allAlerts };
   const s = state.navCounts || {};
@@ -2965,75 +2966,188 @@ async function newTicketPage(main, t) {
   (all ? customer : tech ? contactBox.input : title).focus();
 }
 
-async function ticketModal(id) {
-  const d = await api('GET', `/api/tickets/${id}`);
-  const k = d.ticket;
+// Opening a ticket goes to its own page (Atera-style), in the organization being viewed.
+function ticketModal(id) {
+  if (modal.open) closeModal();
+  const tid = state.tenant?.id || state.me.provider?.id || state.me.tenants[0]?.id;
+  go(`#/t/${tid}/ticket/${id}`);
+}
+const tkInitials = (name) => (String(name || '?').replace(/\(.*?\)/g, '').replace(/[<@].*$/, '').trim().split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((x) => x[0]).join('') || '?').toUpperCase();
+const avatar = (name, cls = '') => h('span', { class: `tkp-av ${cls}`, title: name || '' }, tkInitials(name));
+const dayLabel = (t) => {
+  const d = new Date(t), now = new Date(), y = new Date(now); y.setDate(now.getDate() - 1);
+  const md = d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return d.toDateString() === now.toDateString() ? `Today, ${md}` : d.toDateString() === y.toDateString() ? `Yesterday, ${md}` : d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
+};
+const tkpUI = { tab: 'conversation', newest: true };
+// Work timer per ticket, kept in this browser: { start (running since), acc (seconds before) }.
+const tkTimer = {
+  get(id) { try { return JSON.parse(localStorage.getItem(`tktimer:${id}`)) || { start: null, acc: 0 }; } catch { return { start: null, acc: 0 }; } },
+  set(id, v) { try { if (!v.start && !v.acc) localStorage.removeItem(`tktimer:${id}`); else localStorage.setItem(`tktimer:${id}`, JSON.stringify(v)); } catch { /* private mode */ } },
+  secs(v) { return v.acc + (v.start ? Math.floor((Date.now() - v.start) / 1000) : 0); },
+};
+
+async function ticketPage(main, t) {
+  const id = state.routeArg;
+  if (!id) return go(`#/t/${t.id}/tickets`);
+  let d;
+  try { d = await api('GET', `/api/tickets/${id}`); } catch (e) { main.append(h('div', { class: 'err' }, e.message), h('a', { href: `#/t/${t.id}/tickets` }, '← Back to tickets')); return; }
   const err = h('div');
-  const update = (patch) => action(async () => { await api('PATCH', `/api/tickets/${id}`, patch); await ticketModal(id); }, err);
-  const reply = richEditor(d.tech ? 'Reply to the customer, or write an internal note' : 'Add a reply');
+  const head = h('div', { class: 'tkp-head' }), tabsEl = h('div', { class: 'tkp-tabs' }), feed = h('div', { class: 'tkp-feed' }), side = h('aside', { class: 'tkp-side' });
+  const closed = (k) => ['resolved', 'closed'].includes(k.status);
+  async function refresh() { d = await api('GET', `/api/tickets/${id}`); draw(); }
+  const update = (patch, msg) => action(async () => { await api('PATCH', `/api/tickets/${id}`, patch); if (msg) toast(msg); await refresh(); }, err);
+  const nodes = d.tech ? await api('GET', `/api/t/${d.ticket.tenantId}/nodes`).catch(() => []) : [];
+
+  // Reply box: built once, so a draft survives property changes.
+  const reply = richEditor(d.tech ? 'Type your message here' : 'Add a reply');
   const replyFiles = filePicker();
-  const internal = h('input', { type: 'checkbox' });
-  const sendReply = action(async () => {
-    const text = reply.value();
-    if (text) await api('POST', `/api/tickets/${id}/comments`, { body: text, internal: internal.checked });
-    else if (!replyFiles.files.length) throw new Error('write something first');
-    const failed = await uploadFiles(id, replyFiles.files, internal.checked);
-    if (failed.length) toast(`Not attached: ${failed.join('; ')}`);
-    await ticketModal(id);
-  }, err);
-  const sel = (value, opts, key) => h('select', { style: 'width:auto', onchange: (e) => update({ [key]: e.target.value || null })() }, opts.map(([v, l]) => h('option', { value: v, selected: v === (value || '') }, l)));
-  openModal(`#${k.number} ${k.subject}`, err,
-    h('div', { class: 'row', style: 'margin-bottom:10px' }, statusChip(k.status), prioChip(k.priority), h('span', { class: 'sub' }, `${k.customer} · ${T_SOURCE[k.source] || k.source} · opened ${fmtDate(k.createdAt)}`)),
-    h('dl', { class: 'kv' },
-      [h('dt', {}, 'Requested by'), h('dd', {}, [k.requester.name, k.requester.email && `<${k.requester.email}>`].filter(Boolean).join(' ') || '—')],
-      k.machine && [h('dt', {}, 'Computer'), h('dd', {}, k.nodeId ? h('a', { href: `#/t/${k.tenantId}/machines`, onclick: () => closeModal() }, k.machine) : k.machine)],
-      k.dueAt && [h('dt', {}, 'Due'), h('dd', { style: k.dueAt < Date.now() && !['resolved', 'closed'].includes(k.status) ? 'color:var(--bad);font-weight:600' : '' }, `${fmtDate(k.dueAt)}${k.dueAt < Date.now() && !['resolved', 'closed'].includes(k.status) ? ' (overdue)' : ''}`)],
-      d.tech && [h('dt', {}, 'Work time'), h('dd', {}, fmtDur(d.workSeconds || 0),
-        h('span', { class: 'sub', style: 'margin-left:8px' }, `billable ${fmtDur(d.time.filter((x) => x.billable).reduce((n, x) => n + x.seconds, 0))}`),
-        h('button', { class: 'sm', style: 'margin-left:10px', onclick: () => timeEntryModal(id, d) }, '+ Add time entry'))]),
-    d.tech && d.time.length ? h('div', { class: 'tablewrap te-list' }, h('table', {},
-      h('thead', {}, h('tr', {}, ['Technician', 'Description', 'Duration', 'Billable', ''].map((x) => h('th', {}, x)))),
-      h('tbody', {}, d.time.map((x) => h('tr', {},
-        h('td', {}, x.by, h('div', { class: 'sub' }, fmtWhen(x.startAt))),
-        h('td', { class: 'te-note', title: x.note }, x.note || h('span', { class: 'sub' }, '—')),
-        h('td', { class: 'mono' }, fmtDur(x.seconds)),
-        h('td', { title: x.rate?.price != null ? `${x.rate.price} $ per hour` : '' }, x.billable ? x.rate?.name || 'Billable' : h('span', { class: 'sub' }, 'No')),
-        h('td', { style: 'white-space:nowrap;text-align:right' },
+  let internal = false;
+  const modeBtns = h('div', { class: 'tkp-modes' });
+  const drawModes = () => modeBtns.replaceChildren(
+    h('button', { class: `tkp-mode ${!internal ? 'on' : ''}`, onclick: () => { internal = false; drawModes(); } }, 'Public reply'),
+    d.tech ? h('button', { class: `tkp-mode ${internal ? 'on' : ''}`, onclick: () => { internal = true; drawModes(); } }, 'Internal note') : null);
+  drawModes();
+  const replyBox = h('div', { class: 'tkp-reply' }, modeBtns, reply.el,
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-top:8px' }, replyFiles.el,
+      h('div', { class: 'row' },
+        h('button', { class: 'primary', onclick: action(async () => {
+          const text = reply.value();
+          if (text) await api('POST', `/api/tickets/${id}/comments`, { body: text, internal });
+          else if (!replyFiles.files.length) throw new Error('write something first');
+          const failed = await uploadFiles(id, replyFiles.files, internal);
+          if (failed.length) toast(`Not attached: ${failed.join('; ')}`);
+          reply.clear(); replyFiles.files.splice(0); replyFiles.el.querySelector('.att-list')?.replaceChildren();
+          toast(internal ? 'Note added' : 'Reply sent'); await refresh();
+        }, err) }, internal ? 'Add note' : 'Send'))));
+
+  const timerTxt = h('span', { class: 'tkp-timer-t mono' });
+  let tick = null;
+  function draw() {
+    const k = d.ticket;
+    const comments = d.comments.filter((c) => c.via !== 'event');
+    const events = d.comments.filter((c) => c.via === 'event');
+    // ---- header
+    const statusSel = h('select', { class: `tkp-status st-${k.status}`, disabled: !d.tech && !['resolved', 'closed', 'open'].includes(k.status) && false,
+      onchange: (e) => update({ status: e.target.value })() },
+    Object.entries(T_STATUS).filter(([v]) => d.tech || ['open', 'resolved', v === k.status ? v : 'closed'].includes(v)).map(([v, l]) => h('option', { value: v, selected: v === k.status }, l)));
+    const menu = h('div', { class: 'tkp-menu', style: 'display:none' });
+    const menuItem = (label, fn, cls = '') => h('button', { class: `tkp-mi ${cls}`, onclick: () => { menu.style.display = 'none'; fn(); } }, label);
+    if (d.tech) menu.append(
+      menuItem('Add time entry', () => timeEntryModal(id, d)),
+      k.assigneeId !== state.me.user.id ? menuItem('Assign to me', () => update({ assigneeId: state.me.user.id, status: k.status === 'open' ? 'in_progress' : k.status }, 'Assigned to you')()) : null,
+      menuItem('Rename ticket', () => { const v = prompt('Ticket subject', k.subject); if (v && v.trim() && v !== k.subject) update({ subject: v.trim() })(); }),
+      state.me.provider ? menuItem('Move to another customer', () => moveModal()) : null,
+      menuItem('Delete ticket', action(async () => { if (!confirm(`Delete ticket #${k.number}? This cannot be undone.`)) return; await api('DELETE', `/api/tickets/${id}`); toast('Ticket deleted'); go(`#/t/${t.id}/tickets`); }, err), 'danger'));
+    const manage = d.tech ? h('div', { class: 'tkp-manage' }, h('button', { onclick: (e) => { e.stopPropagation(); menu.style.display = menu.style.display === 'none' ? '' : 'none'; } }, '+ Manage ticket ⌄'), menu) : null;
+    document.addEventListener('click', () => { menu.style.display = 'none'; }, { once: true });
+    head.replaceChildren(
+      h('div', { class: 'tkp-titlerow' },
+        h('a', { class: 'tkp-back', href: `#/t/${t.id}/tickets`, title: 'Back to tickets' }, '←'),
+        h('h1', {}, h('span', { class: 'tkp-num' }, `#${k.number}`), h('span', { class: 'tkp-bar' }, '|'), k.subject),
+        h('span', { style: 'flex:1' }), manage,
+        d.tech || ['resolved', 'closed', 'open'].includes(k.status) ? statusSel : statusChip(k.status)),
+      h('div', { class: 'tkp-meta' }, `Created: ${ago(k.createdAt)}`, h('span', {}, '•'), `Modified: ${ago(k.updatedAt || k.createdAt)}`, h('span', {}, '•'), T_SOURCE[k.source] || k.source));
+    // ---- tabs
+    tabsEl.replaceChildren(
+      h('button', { class: `tkp-tab ${tkpUI.tab === 'conversation' ? 'on' : ''}`, onclick: () => { tkpUI.tab = 'conversation'; draw(); } }, '💬 Conversation ', h('span', { class: 'tkp-cnt' }, String(comments.length))),
+      h('button', { class: `tkp-tab ${tkpUI.tab === 'activity' ? 'on' : ''}`, onclick: () => { tkpUI.tab = 'activity'; draw(); } }, '🕘 Ticket activity ', h('span', { class: 'tkp-cnt' }, String(events.length))),
+      h('span', { style: 'flex:1' }),
+      h('button', { class: 'tkp-pill', onclick: () => { tkpUI.newest = !tkpUI.newest; draw(); } }, tkpUI.newest ? '⇅ Newest' : '⇅ Oldest'));
+    // ---- feed
+    const list = (tkpUI.tab === 'conversation' ? comments : events).slice().sort((a, b) => (tkpUI.newest ? b.at - a.at : a.at - b.at));
+    const out = []; let lastDay = '';
+    for (const c of list) {
+      const day = dayLabel(c.at);
+      if (day !== lastDay) { out.push(h('div', { class: 'tkp-day' }, h('span', {}, day))); lastDay = day; }
+      if (tkpUI.tab === 'activity') {
+        out.push(h('div', { class: 'tkp-event' }, avatar(c.author, 'sm'), h('div', {}, h('b', {}, c.author), ' ', c.body.replace(/(status: )(\w+)/g, (_, a, b) => a + (T_STATUS[b] || b)).replace(/(priority: )(\w+)/g, (_, a, b) => a + (T_PRIO[b] || b)), h('div', { class: 'sub' }, new Date(c.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })))));
+        continue;
+      }
+      out.push(h('div', { class: `tkp-msg ${c.internal ? 'internal' : ''}` }, avatar(c.author),
+        h('div', { class: 'tkp-bubble' },
+          h('div', { class: 'tkp-bhead' }, h('b', {}, c.author), c.internal ? h('span', { class: 'chip warn', style: 'margin-left:8px' }, 'Internal note') : null,
+            h('span', { style: 'flex:1' }), h('span', { class: 'sub', title: new Date(c.at).toLocaleString() }, `${c.via === 'email' ? '✉ ' : ''}${new Date(c.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`)),
+          h('div', { class: 'tkp-bbody' }, mdView(c.body)))));
+    }
+    if (!out.length) out.push(h('div', { class: 'empty' }, tkpUI.tab === 'activity' ? 'No changes yet.' : 'No messages yet.'));
+    if (tkpUI.tab === 'conversation' && d.files.length) out.push(h('div', { class: 'att-list tkp-files' }, d.files.map((f) => h('a', { class: 'att', href: `/api/tickets/${id}/files/${f.id}`, download: f.name, title: `${f.by} · ${fmtDate(f.at)}` },
+      `📎 ${f.name} (${fmtBytes(f.size)})`, f.internal ? h('span', { class: 'chip warn', style: 'margin-left:4px' }, 'internal') : null))));
+    feed.replaceChildren(...out);
+    // ---- side panel
+    const prop = (ic, label, val) => h('div', { class: 'tkp-prop' }, h('span', { class: 'tkp-pl' }, ic, ' ', label), h('span', { class: 'tkp-pv' }, val));
+    const sel = (value, opts, key) => h('select', { class: 'tkp-sel', onchange: (e) => update({ [key]: e.target.value || null })() }, opts.map(([v, l]) => h('option', { value: v, selected: v === (value || '') }, l)));
+    const overdue = k.dueAt && k.dueAt < Date.now() && !closed(k);
+    const due = (() => { const x = h('input', { type: 'datetime-local', class: 'tkp-sel', value: k.dueAt ? new Date(k.dueAt - new Date(k.dueAt).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '' });
+      x.addEventListener('change', () => update({ dueAt: x.value ? new Date(x.value).getTime() : null })()); return x; })();
+    const tm = tkTimer.get(id);
+    const billable = d.time.filter((x) => x.billable).reduce((n, x) => n + x.seconds, 0);
+    side.replaceChildren(...[
+      d.tech ? h('div', { class: 'tkp-timer' }, avatar(state.me.user.name || state.me.user.email, 'sm'),
+        h('div', { class: 'tkp-timerbox' }, h('span', { title: 'Work timer (kept in this browser)' }, '⏱'), timerTxt,
+          h('button', { class: 'tkp-ib', title: tm.start ? 'Pause the timer' : 'Start the timer', onclick: () => { const v = tkTimer.get(id); tkTimer.set(id, v.start ? { start: null, acc: tkTimer.secs(v) } : { start: Date.now(), acc: v.acc }); draw(); } }, tm.start ? '⏸' : '▶'),
+          h('button', { class: 'tkp-ib', title: 'Save the timer as a time entry (or add one)', onclick: () => { const v = tkTimer.get(id); timeEntryModal(id, d, null, tkTimer.secs(v) || null); } }, '+'),
+          tkTimer.secs(tm) ? h('button', { class: 'tkp-ib', title: 'Reset the timer', onclick: () => { if (confirm('Reset the timer to 0?')) { tkTimer.set(id, { start: null, acc: 0 }); draw(); } } }, '↺') : null)) : null,
+      h('h2', { class: 'tkp-h' }, 'Overview'),
+      h('div', { class: 'tkp-req' }, avatar(k.requester.name || k.requester.email, 'lg'),
+        h('div', {}, k.requester.email ? h('a', { href: `mailto:${k.requester.email}` }, k.requester.name || k.requester.email) : h('b', {}, k.requester.name || '—'),
+          h('div', {}, state.me.provider ? h('a', { href: `#/t/${k.tenantId}/overview` }, k.customer) : h('span', { class: 'sub' }, k.customer)))),
+      h('div', { class: 'tkp-sub' }, 'Ticket properties'),
+      d.tech ? [
+        prop('👤', 'Assignee', sel(k.assigneeId, [['', 'Unassigned'], ...d.technicians.map((u) => [u.id, u.name || u.email])], 'assigneeId')),
+        prop('👥', 'Group Assignee', sel(k.group, [['', 'Unassigned'], ...d.groups.map((g) => [g, g])], 'group')),
+        prop('⏰', 'Due', h('div', {}, due, overdue ? h('div', { class: 'tkp-overdue' }, 'Overdue') : null)),
+        prop('〰', 'Activity status', h('span', {}, h('span', { class: `dot ${k.unread ? 'on' : ''}` }), k.unread ? ' Unread' : ' Read')),
+        prop('📄', 'Type', sel(k.type, Object.entries(T_TYPE), 'type')),
+        prop('◎', 'Impact', sel(k.impact, Object.entries(T_IMPACT), 'impact')),
+        prop('⚑', 'Priority', sel(k.priority, Object.entries(T_PRIO), 'priority')),
+      ] : [
+        prop('👤', 'Assignee', k.assignee || 'Unassigned'),
+        prop('⚑', 'Priority', T_PRIO[k.priority] || k.priority),
+        k.dueAt ? prop('⏰', 'Due', fmtDate(k.dueAt)) : null,
+      ],
+      h('div', { class: 'tkp-sub' }, 'Associated device'),
+      k.nodeId || k.machine
+        ? h('div', { class: 'tkp-dev' }, '🖥 ', k.nodeId ? h('a', { href: `#/t/${k.tenantId}/machines` }, k.machine) : k.machine,
+          d.tech ? h('button', { class: 'sm ghost', title: 'Unlink', onclick: update({ nodeId: null }, 'Device unlinked') }, '✕') : null)
+        : d.tech ? (() => {
+          const pick = h('select', { class: 'tkp-sel', style: 'display:none' }, h('option', { value: '' }, 'Choose a device…'), nodes.map((n) => h('option', { value: n.id }, n.name)));
+          pick.addEventListener('change', () => { if (pick.value) update({ nodeId: pick.value }, 'Device linked')(); });
+          return h('div', {}, h('button', { class: 'sm', disabled: !nodes.length, title: nodes.length ? '' : 'This customer has no devices yet', onclick: (e) => { e.target.style.display = 'none'; pick.style.display = ''; pick.focus(); } }, '🖥 Link device'), pick);
+        })() : h('div', { class: 'sub' }, 'None'),
+      d.tech ? [h('div', { class: 'tkp-sub row', style: 'justify-content:space-between' }, h('span', {}, 'Time entries'), h('button', { class: 'linkbtn', onclick: () => timeEntryModal(id, d) }, '+ Add')),
+        h('div', { class: 'sub', style: 'margin-bottom:6px' }, `Total ${fmtDur(d.workSeconds || 0)} · billable ${fmtDur(billable)}`),
+        ...d.time.map((x) => h('div', { class: 'tkp-te' },
+          h('div', { style: 'flex:1;min-width:0' }, h('div', {}, h('b', { class: 'mono' }, fmtDur(x.seconds)), ' ', h('span', { class: 'sub' }, `${x.by} · ${fmtWhen(x.startAt)}`)),
+            x.note ? h('div', { class: 'sub tkp-tenote', title: x.note }, x.note) : null,
+            h('div', { class: 'sub' }, x.billable ? x.rate?.name || 'Billable' : 'Not billable')),
           h('button', { class: 'sm ghost', title: 'Edit', onclick: () => timeEntryModal(id, d, x) }, '✎'),
-          h('button', { class: 'sm ghost', title: 'Delete', onclick: action(async () => { if (!confirm('Delete this time entry?')) return; await api('DELETE', `/api/tickets/${id}/time/${x.id}`); await ticketModal(id); }, err) }, '✕'))))))) : null,
-    d.tech ? h('div', { class: 'row', style: 'margin-bottom:12px' },
-      h('label', { class: 'small' }, 'Status ', sel(k.status, Object.entries(T_STATUS), 'status')),
-      h('label', { class: 'small' }, 'Priority ', sel(k.priority, Object.entries(T_PRIO), 'priority')),
-      h('label', { class: 'small' }, 'Assigned to ', sel(k.assigneeId, [['', 'Unassigned'], ...d.technicians.map((u) => [u.id, u.name || u.email])], 'assigneeId')),
-      h('label', { class: 'small' }, 'Group ', sel(k.group, [['', 'Unassigned'], ...d.groups.map((g) => [g, g])], 'group')),
-      h('label', { class: 'small' }, 'Type ', sel(k.type, Object.entries(T_TYPE), 'type')),
-      h('label', { class: 'small' }, 'Impact ', sel(k.impact, Object.entries(T_IMPACT), 'impact')),
-      h('label', { class: 'small' }, 'Due ', (() => { const x = h('input', { type: 'datetime-local', style: 'width:auto', value: k.dueAt ? new Date(k.dueAt - new Date(k.dueAt).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '' });
-        x.addEventListener('change', () => update({ dueAt: x.value ? new Date(x.value).getTime() : null })()); return x; })()),
-      k.assigneeId !== state.me.user.id && h('button', { class: 'sm', onclick: update({ assigneeId: state.me.user.id, status: k.status === 'open' ? 'in_progress' : k.status }) }, 'Take it'),
-      state.me.provider && h('label', { class: 'small' }, 'Customer ', sel(k.tenantId, state.me.tenants.map((x) => [x.id, x.name]), 'tenantId')))
-      : h('div', { class: 'row', style: 'margin-bottom:12px' },
-        ['resolved', 'closed'].includes(k.status) ? h('button', { class: 'sm', onclick: update({ status: 'open' }) }, 'Reopen') : h('button', { class: 'sm', onclick: update({ status: 'resolved' }) }, 'Mark as solved')),
-    h('div', { class: 'thread' }, d.comments.map((c) => (c.via === 'event'
-      ? h('div', { class: 'tevent' }, `${c.author}: ${c.body} · ${ago(c.at)}`)
-      : h('div', { class: `tmsg ${c.internal ? 'internal' : ''} ${c.mine ? 'mine' : ''}` },
-        h('div', { class: 'tmeta' }, h('b', {}, c.author), c.internal && h('span', { class: 'chip warn', style: 'margin-left:6px' }, 'internal note'), h('span', { class: 'sub', style: 'margin-left:8px' }, fmtDate(c.at))),
-        h('div', { class: 'tbody' }, mdView(c.body)))))),
-    d.files.length ? h('div', { class: 'att-list', style: 'margin-top:10px' }, d.files.map((f) => h('a', { class: 'att', href: `/api/tickets/${id}/files/${f.id}`, download: f.name, title: `${f.by} · ${fmtDate(f.at)}` },
-      `📎 ${f.name} (${fmtBytes(f.size)})`, f.internal ? h('span', { class: 'chip warn', style: 'margin-left:4px' }, 'internal') : null))) : null,
-    h('div', { class: 'field', style: 'margin-top:12px' }, reply.el, replyFiles.el),
-    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: sendReply }, 'Send'),
-      d.tech && h('label', { class: 'check', style: 'margin:0' }, internal, h('span', {}, 'Internal note (technicians only)')),
-      d.tech && !['resolved', 'closed'].includes(k.status) && h('button', { onclick: update({ status: 'resolved' }) }, 'Resolve')));
+          h('button', { class: 'sm ghost', title: 'Delete', onclick: action(async () => { if (!confirm('Delete this time entry?')) return; await api('DELETE', `/api/tickets/${id}/time/${x.id}`); await refresh(); }, err) }, '✕')))] : null,
+      !d.tech ? h('div', { style: 'margin-top:14px' }, closed(k) ? h('button', { onclick: update({ status: 'open' }) }, 'Reopen') : h('button', { onclick: update({ status: 'resolved' }) }, 'Mark as solved')) : null].flat(2).filter(Boolean));
+    const showTimer = () => { const v = tkTimer.get(id); timerTxt.textContent = fmtDur(tkTimer.secs(v)); };
+    showTimer();
+    clearInterval(tick);
+    if (tm.start) tick = setInterval(() => { if (!timerTxt.isConnected) { clearInterval(tick); return; } showTimer(); }, 1000);
+  }
+  function moveModal() {
+    const e2 = h('div');
+    const pick = h('select', {}, state.me.tenants.map((x) => h('option', { value: x.id, selected: x.id === d.ticket.tenantId }, x.name)));
+    openModal('Move to another customer', e2, h('div', { class: 'field' }, h('label', {}, 'Customer'), pick),
+      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => { await api('PATCH', `/api/tickets/${id}`, { tenantId: pick.value }); closeModal(); toast('Ticket moved'); await refresh(); }, e2) }, 'Move')));
+  }
+  state.ticketRefresh = refresh;
+  main.classList.add('tkp-main');
+  main.append(h('div', { class: 'tkp' }, h('div', { class: 'tkp-left' }, head, tabsEl, err, feed, replyBox), side));
+  draw();
 }
 
 // "Add time entry" (Atera-style): a duration, or a start and end; billable at a rate; for a technician.
 const parseDur = (v) => { const m = /^\s*(\d{1,2}):([0-5]?\d)(?::([0-5]?\d))?\s*$/.exec(v); return m ? (+m[1]) * 3600 + (+m[2]) * 60 + (+(m[3] || 0)) : null; };
-function timeEntryModal(ticketId, d, entry = null) {
+function timeEntryModal(ticketId, d, entry = null, presetSec = null) {
   const err = h('div');
   const clock = { h12: localStorage.getItem('clock24') !== '1' };
   const now = Date.now();
-  let start = entry ? entry.startAt : now - 15 * 60_000, end = entry ? entry.endAt : now;
+  let start = entry ? entry.startAt : now - (presetSec || 15 * 60) * 1000, end = entry ? entry.endAt : now;
   const dur = h('input', { type: 'text', value: fmtDur(Math.round((end - start) / 1000)), placeholder: '00:15:00' });
   const note = h('textarea', { rows: 2, maxlength: 4000, placeholder: 'Enter your description' }, entry?.note || '');
   const count = h('div', { class: 'te-count' }, `${note.value.length}/4000`);
@@ -3084,7 +3198,8 @@ function timeEntryModal(ticketId, d, entry = null) {
     const body = { seconds: sec, startAt: start, note: note.value, billable: billable.checked, rateId: billable.checked ? rate.value : undefined, userId: tech.value };
     if (entry) await api('PATCH', `/api/tickets/${ticketId}/time/${entry.id}`, body); else await api('POST', `/api/tickets/${ticketId}/time`, body);
     toast(entry ? 'Time entry saved' : 'Time entry added');
-    await ticketModal(ticketId);
+    if (presetSec) tkTimer.set(ticketId, { start: null, acc: 0 }); // the timer became this entry
+    closeModal(); if (state.ticketRefresh) await state.ticketRefresh(); else ticketModal(ticketId);
   }, err);
   openModal(entry ? 'Edit time entry' : 'Add time entry', err,
     h('div', { class: 'field' }, h('label', {}, 'Duration ', h('span', { class: 'te-help', title: 'How long you worked. Changing it moves the end time; changing the start or end changes it.' }, '?')), dur, h('div', { class: 'hint' }, 'hh:mm:ss')),
@@ -3094,7 +3209,7 @@ function timeEntryModal(ticketId, d, entry = null) {
     h('div', { class: 'te-sep' }, toggle),
     more,
     h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:18px' },
-      h('button', { onclick: () => ticketModal(ticketId) }, 'Cancel'),
+      h('button', { onclick: () => closeModal() }, 'Cancel'),
       h('button', { class: 'primary', onclick: save }, entry ? 'Save' : 'Add time entry')));
   dur.focus(); dur.select();
 }

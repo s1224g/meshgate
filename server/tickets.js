@@ -302,6 +302,13 @@ function install(deps) {
       if (!tech || !isTech(user, body.tenantId)) throw new HttpError(403, 'you cannot move tickets there');
       set.tenant_id = body.tenantId;
       set.node_id = null; set.node_name = '';
+    } else if (body.nodeId !== undefined) { // link a device to the ticket (or unlink it)
+      if (!tech) throw new HttpError(403, 'only technicians link devices');
+      if (body.nodeId) {
+        const n = db.get('SELECT id, name FROM nodes WHERE id = ? AND tenant_id = ?', String(body.nodeId), t.tenant_id);
+        if (!n) throw bad('that device is not in this customer');
+        if (n.id !== t.node_id) { set.node_id = n.id; set.node_name = n.name; }
+      } else if (t.node_id || t.node_name) { set.node_id = null; set.node_name = ''; }
     }
     const pv = ['type', 'impact', 'group', 'dueAt'].some((k) => body[k] !== undefined);
     if (pv) {
@@ -327,8 +334,8 @@ function install(deps) {
     const keys = Object.keys(set);
     if (!keys.length) { if (tech) markRead(t.id, user.id); return publicTicket(getTicket(user, t.id), tech, user); }
     db.run(`UPDATE tickets SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`, ...keys.map((k) => set[k]), U.now(), t.id);
-    const label = (k) => (k === 'assignee_id' ? userName(set[k]) || 'nobody' : k === 'tenant_id' ? db.get('SELECT name FROM tenants WHERE id = ?', set[k])?.name : set[k]);
-    const what = keys.filter((k) => !['resolved_at', 'node_id', 'node_name'].includes(k)).map((k) => `${k === 'tenant_id' ? 'customer' : k.replace('_id', '')}: ${label(k)}`).join(', ');
+    const label = (k) => (k === 'assignee_id' ? userName(set[k]) || 'nobody' : k === 'tenant_id' ? db.get('SELECT name FROM tenants WHERE id = ?', set[k])?.name : k === 'node_name' ? set[k] || 'none' : set[k]);
+    const what = keys.filter((k) => !['resolved_at', 'node_id'].includes(k) && !(k === 'node_name' && set.tenant_id)).map((k) => `${k === 'tenant_id' ? 'customer' : k === 'node_name' ? 'device' : k.replace('_id', '')}: ${label(k)}`).join(', ');
     db.run('INSERT INTO ticket_comments (id, ticket_id, author_id, author_name, author_email, body, internal, via, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
       U.id('tcm'), t.id, user.id, user.name || user.email, user.email, `Changed ${what}`, keys.includes('assignee_id') || keys.includes('priority') ? 1 : 0, 'event', U.now());
     audit(set.tenant_id || t.tenant_id, user.email, 'ticket.update', `#${t.number}`, set);
