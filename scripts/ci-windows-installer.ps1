@@ -68,7 +68,7 @@ try {
   if (-not $sc.device.scannedAt) { throw 'no scan time recorded' }
 
   Write-Output '==> Scripts (PowerShell and Batch, run by the agent as SYSTEM)'
-  net user sbs-ci-test 'Ci-Start-Pass-123!' /add | Out-Null # for the reset-password script
+  New-LocalUser -Name 'sbs-ci-test' -Password (ConvertTo-SecureString 'Ci-Start-Pass-123!' -AsPlainText -Force) | Out-Null # for the reset-password script
   $runs = node scripts/ci-msi.js run-scripts
   if ($LASTEXITCODE -ne 0) { Get-Content "$env:ProgramData\Meshgate\meshgate0.log" -Tail 20 | Write-Output; throw 'the scripts did not run' }
   $runs | Write-Output
