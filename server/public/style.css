@@ -560,3 +560,51 @@ a.tel:hover { text-decoration: underline; }
 .cf-addr { color: var(--ink); text-decoration: none; }
 .cf-addr:hover { color: var(--accent); text-decoration: underline; }
 .cf-addinfo { margin-left: 18px; font-weight: 500; color: var(--accent); }
+
+/* ---------- Remote: RemotePC-style computer list ---------- */
+.rc-head { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; }
+.rc-head h1 { margin: 0; font-size: 22px; }
+.rc-used { color: var(--muted); font-size: 14px; }
+.rc-toolbar { display: flex; align-items: center; gap: 4px; padding: 8px 10px; border: 1px solid var(--line); border-bottom: 0; border-radius: 10px 10px 0 0; background: var(--panel); flex-wrap: wrap; }
+.rc-tool { display: inline-flex; align-items: center; gap: 6px; background: none; border: 0; color: var(--ink); padding: 6px 10px; border-radius: 6px; font-weight: 500; }
+.rc-tool:hover:not(:disabled) { background: var(--soft); }
+.rc-tool:disabled { opacity: .45; cursor: default; }
+.rc-tool .ico, .rc-ibtn .ico { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.rc-selcount { margin-left: auto; color: var(--muted); font-size: 13px; }
+.rc-settings { border: 1px solid var(--line); border-bottom: 0; padding: 14px 16px; background: var(--panel); }
+.rc-settings h3 { margin: 0 0 4px; font-size: 15px; }
+.rc-tablewrap { border: 1px solid var(--line); border-radius: 0 0 10px 10px; overflow-x: auto; background: var(--panel); }
+.rc-tablewrap > .empty { padding: 30px; }
+.rc-table { width: 100%; border-collapse: collapse; }
+.rc-table th { text-align: left; font-weight: 600; font-size: 13px; color: var(--muted); padding: 10px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.rc-table th.rc-sort { cursor: pointer; user-select: none; }
+.rc-table th.rc-sort:hover { color: var(--ink); }
+.rc-table td { padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.rc-table .rc-cb { width: 34px; padding-right: 0; }
+.rc-group td { background: var(--soft); font-weight: 600; cursor: pointer; user-select: none; padding: 8px 12px; }
+.rc-chev { display: inline-block; width: 16px; transition: transform .15s; color: var(--muted); }
+.rc-chev.open { transform: rotate(90deg); }
+.rc-count { display: inline-block; margin-left: 8px; padding: 0 8px; border-radius: 10px; background: var(--line); font-size: 12px; font-weight: 600; color: var(--muted); }
+.rc-row:hover td { background: var(--soft); }
+.rc-row.sel td { background: var(--accent-soft); }
+.rc-name { display: flex; align-items: center; gap: 10px; font-weight: 500; }
+.rc-org { color: var(--muted); font-weight: 400; }
+.rc-os { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; flex: none; }
+.rc-os .ico { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.rc-os.windows { color: #0a7cd6; }
+.rc-os.apple { color: var(--muted); }
+.rc-os.linux { color: #c27c0e; }
+.rc-connect { white-space: nowrap; width: 1%; }
+.rc-btn { padding: 5px 18px; border-radius: 6px; border: 1px solid var(--accent); color: var(--accent); background: none; font-weight: 600; }
+.rc-btn:hover:not(:disabled) { background: var(--accent); color: #fff; }
+.rc-btn:disabled { border-color: var(--line); color: var(--muted); opacity: .7; cursor: default; }
+.rc-ibtn { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: none; color: var(--ink); font-size: 12px; opacity: 0; transition: opacity .1s; }
+.rc-row:hover .rc-ibtn, .rc-ibtn:focus { opacity: 1; }
+.rc-ibtn:disabled { color: var(--muted); }
+.rc-status { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.rc-dot { width: 9px; height: 9px; border-radius: 50%; background: #9aa3ad; }
+.rc-dot.on { background: #22a559; }
+.rc-acc { white-space: nowrap; color: var(--muted); }
+.rc-edit { margin-left: 10px; padding: 2px 8px; font-size: 12px; border-radius: 5px; border: 1px solid var(--line); background: none; color: var(--ink); opacity: 0; }
+.rc-row:hover .rc-edit, .rc-edit:focus { opacity: 1; }
+@media (hover: none) { .rc-ibtn, .rc-edit { opacity: 1; } }

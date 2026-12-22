@@ -3168,87 +3168,135 @@ function openScreen(t, n) {
   if (!window.open(url, `screen-${n.id}`)) location.href = url;
 }
 
-async function screenSection(main, t, admin) {
-  const sc = await api('GET', `/api/t/${t.id}/screen`);
-  const err = h('div');
-  main.append(h('div', { class: 'row', style: 'justify-content:space-between;margin:0 0 10px' }, h('h2', { style: 'margin:0' }, 'Screen sharing'),
-    admin && h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('span', { class: 'sub' }, 'When someone connects:'),
-      h('select', { style: 'width:auto', onchange: action(async (e) => { await api('PUT', `/api/t/${t.id}/screen/settings`, { mode: e.target.value }); toast('Saved'); }, err) },
-        h('option', { value: 'ask', selected: sc.mode === 'ask' }, 'Ask the person at the computer'),
-        h('option', { value: 'unattended', selected: sc.mode === 'unattended' }, 'Connect without asking (unattended)')))));
-  main.append(err, h('p', { class: 'muted small', style: 'margin:-4px 0 12px' },
-    'See and control the screen of the person signed in to a Windows machine, through its Command Center agent. Works on Windows Home too. ',
-    'The person sees a red "being shared" bar with a Stop button for the whole session.'));
-  const list = sc.machines.filter((m) => m.available || /windows/i.test(m.os));
-  main.append(list.length ? h('div', { class: 'rdgrid', style: 'margin-bottom:26px' }, list.map((m) => h('div', { class: 'rdcard' },
-    h('div', { class: 'name' }, h('span', { class: `dot ${m.online ? 'on' : ''}` }), m.name),
-    h('div', { class: 'sub' }, [m.os, m.mine && 'yours'].filter(Boolean).join(' · ') || '—'),
-    h('div', { class: 'sub' }, m.available ? 'Ready' : m.remote === false ? 'Remote is off for this device (All devices)' : m.online ? 'Update its agent to enable screen sharing' : 'Offline'),
-    h('div', { class: 'row', style: 'margin-top:auto;padding-top:10px' },
-      h('button', { class: 'primary', style: 'flex:1;justify-content:center', disabled: !m.available, onclick: () => openScreen(t, m) }, 'View screen')))))
-    : h('div', { class: 'tablewrap', style: 'margin-bottom:26px' }, h('div', { class: 'empty' }, 'No Windows machines yet. Add one with the Windows agent (Add device → Windows).')));
-}
+// ---------- Remote (RemotePC-style computer list) ----------
+const OS_ICON = {
+  windows: () => [svg('path', { d: 'M3 5.5l7.5-1v7H3zM11.5 4.4L21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.5zM11.5 12.5H21V21l-9.5-1.3z', fill: 'currentColor', stroke: 'none' })],
+  apple: () => [svg('path', { d: 'M16.5 12.6c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.1-2.8.9-3.5.9-.7 0-1.8-.8-3-.8-1.6 0-3 .9-3.8 2.3-1.6 2.8-.4 6.9 1.2 9.1.8 1.1 1.7 2.3 2.9 2.3 1.2 0 1.6-.7 3-.7s1.8.7 3 .7c1.3 0 2.1-1.1 2.8-2.2.9-1.3 1.3-2.5 1.3-2.6-.1 0-2.5-.9-2.5-3.7zM14.2 5.8c.6-.8 1.1-1.8 1-2.8-.9 0-2 .6-2.7 1.4-.6.7-1.1 1.7-1 2.7 1 .1 2-.5 2.7-1.3z', fill: 'currentColor', stroke: 'none' })],
+  linux: () => [svg('rect', { x: 3, y: 4, width: 18, height: 13, rx: 2 }), svg('path', { d: 'M7 9l3 2-3 2M12 14h5M8 20h8' })],
+};
+const osKind = (os) => (/windows/i.test(os || '') ? 'windows' : /darwin|mac/i.test(os || '') ? 'apple' : 'linux');
+const osIcon = (os) => h('span', { class: `rc-os ${osKind(os)}`, title: os || '' }, svg('svg', { viewBox: '0 0 24 24', class: 'ico' }, ...OS_ICON[osKind(os)]()));
+const rpUIr = { sel: new Set(), open: {}, showSettings: false, sort: 'name' };
 
 async function remotePage(main, t, admin) {
   if (featureOff(main, t, 'remote')) return;
-  const [rd, nodes] = await Promise.all([api('GET', `/api/t/${t.id}/rd`), api('GET', `/api/t/${t.id}/nodes`)]);
-  const gw = rd.gateway;
-  main.append(header('Remote desktop', 'Reach your computers from the browser. The computer you connect from needs nothing installed.'));
-  await screenSection(main, t, admin);
-  main.append(h('div', { class: 'row', style: 'justify-content:space-between;margin:0 0 10px' }, h('h2', { style: 'margin:0' }, 'RDP, VNC and SSH'),
-    h('button', { class: 'primary', onclick: () => rdTargetModal(t, null, nodes, admin) }, '+ Add computer')));
+  const all = isStaff() && t.isProvider;
+  const orgs = all ? [{ id: t.id, name: t.name }, ...(await api('GET', '/api/provider/customers')).customers.map((c) => ({ id: c.id, name: c.name }))] : [{ id: t.id, name: t.name }];
+  const data = await Promise.all(orgs.map(async (o) => {
+    const [sc, rd] = await Promise.all([api('GET', `/api/t/${o.id}/screen`).catch(() => ({ machines: [] })), api('GET', `/api/t/${o.id}/rd`).catch(() => ({ targets: [], gateway: null }))]);
+    return { org: o, sc, rd };
+  }));
+  // One row per computer: its screen sharing (agent) and any RDP/VNC/SSH entries for it.
+  const rows = [];
+  for (const { org, sc, rd } of data) {
+    const used = new Set();
+    for (const m of sc.machines) {
+      const extra = rd.targets.filter((x) => x.nodeId === m.id);
+      extra.forEach((x) => used.add(x.id));
+      rows.push({ key: `${org.id}:${m.id}`, org, rd, name: m.name, os: m.os, online: m.online, screen: m, targets: extra,
+        accessedAt: Math.max(m.accessedAt || 0, ...extra.map((x) => x.accessedAt || 0)) || null });
+    }
+    for (const x of rd.targets) if (!used.has(x.id)) rows.push({ key: `${org.id}:rd:${x.id}`, org, rd, name: x.name, os: x.os, online: x.online, screen: null, targets: [x], accessedAt: x.accessedAt || null });
+  }
+  const here = data.find((x) => x.org.id === t.id);
+  main.append(h('div', { class: 'rc-head' }, h('h1', {}, 'Computers'), h('span', { style: 'flex:1' }), h('span', { class: 'rc-used' }, `Computers used: ${rows.length}`)));
+  const toolbar = h('div', { class: 'rc-toolbar' });
+  const settings = h('div', { class: 'rc-settings', style: rpUIr.showSettings ? '' : 'display:none' });
+  const table = h('div', { class: 'rc-tablewrap' });
+  main.append(toolbar, settings, table);
+  const ctx = (o) => (o.id === t.id ? t : { id: o.id, name: o.name });
+  const connectFor = (r) => {
+    const opts = [];
+    if (r.screen) opts.push({ label: 'Screen sharing', icon: 'remote', ok: r.screen.available, why: r.screen.remote === false ? 'Remote is off for this device' : r.screen.online ? 'Update its agent to enable screen sharing' : 'Offline', go: () => openScreen(ctx(r.org), r.screen) });
+    for (const x of r.targets) opts.push({ label: x.protocol.toUpperCase(), icon: 'devices', ok: !!r.rd.gateway?.online, why: r.rd.gateway ? 'The remote desktop gateway is offline' : 'No remote desktop gateway yet (Settings)', go: () => openRemote(ctx(r.org), x) });
+    return opts;
+  };
+  async function nodesOf(o) { return api('GET', `/api/t/${o.id}/nodes`); }
 
-  // Gateway status / setup
+  function draw() {
+    const sel = rows.filter((r) => rpUIr.sel.has(r.key));
+    const tb = (ic, label, fn, dis, title) => h('button', { class: 'rc-tool', disabled: dis, title, onclick: action(fn) }, icon(ic), label);
+    const removable = sel.filter((r) => !r.screen);
+    toolbar.replaceChildren(
+      tb('add', 'Add Computer', async () => { const o = sel[0]?.org || { id: t.id, name: t.name }; rdTargetModal(ctx(o), null, await nodesOf(o), admin); }, false,
+        'Add an RDP, VNC or SSH computer (PCs with the agent are listed by themselves)'),
+      tb('trash', 'Remove Computer', async () => {
+        if (!confirm(`Remove ${removable.length} computer${removable.length === 1 ? '' : 's'} from remote access?`)) return;
+        for (const r of removable) for (const x of r.targets) await api('DELETE', `/api/t/${r.org.id}/rd/targets/${x.id}`);
+        rpUIr.sel.clear(); toast('Removed'); render();
+      }, !removable.length || !admin, 'Removes added RDP/VNC/SSH computers. PCs with the agent stay: switch off their Remote icon instead.'),
+      admin ? tb('admin', 'Settings', () => { rpUIr.showSettings = !rpUIr.showSettings; settings.style.display = rpUIr.showSettings ? '' : 'none'; }, false, 'Asking before connecting, and the RDP gateway') : null,
+      h('span', { class: 'rc-selcount' }, sel.length ? `${sel.length} selected` : ''));
+    const cols = h('tr', {}, h('th', { class: 'rc-cb' }, (() => { const b = h('input', { type: 'checkbox', checked: rows.length && rows.every((r) => rpUIr.sel.has(r.key)) }); b.addEventListener('change', () => { for (const r of rows) b.checked ? rpUIr.sel.add(r.key) : rpUIr.sel.delete(r.key); draw(); }); return b; })()),
+      h('th', { class: 'rc-sort', onclick: () => { rpUIr.sort = 'name'; draw(); } }, 'Computer name', rpUIr.sort === 'name' ? ' ↑' : ''), h('th', {}),
+      h('th', {}, 'Status'), h('th', { class: 'rc-sort', onclick: () => { rpUIr.sort = 'accessed'; draw(); } }, 'Accessed date', rpUIr.sort === 'accessed' ? ' ↓' : ''));
+    const sorter = (a, b) => (rpUIr.sort === 'accessed' ? (b.accessedAt || 0) - (a.accessedAt || 0) : 0) || a.name.localeCompare(b.name);
+    const row = (r) => {
+      const box = h('input', { type: 'checkbox', checked: rpUIr.sel.has(r.key) });
+      box.addEventListener('change', () => { box.checked ? rpUIr.sel.add(r.key) : rpUIr.sel.delete(r.key); draw(); });
+      const opts = connectFor(r), first = opts.find((o) => o.ok) || opts[0];
+      return h('tr', { class: `rc-row ${rpUIr.sel.has(r.key) ? 'sel' : ''}` },
+        h('td', { class: 'rc-cb' }, box),
+        h('td', {}, h('div', { class: 'rc-name' }, osIcon(r.os), h('span', {}, r.name, all ? h('span', { class: 'rc-org' }, ` (${r.org.name})`) : null))),
+        h('td', { class: 'rc-connect' },
+          first ? h('button', { class: 'rc-btn', disabled: !first.ok, title: first.ok ? `Connect: ${first.label}` : first.why, onclick: first.go }, 'Connect') : null,
+          ...opts.filter((o) => o !== first).map((o) => h('button', { class: 'rc-ibtn', disabled: !o.ok, title: o.ok ? `Connect with ${o.label}` : `${o.label}: ${o.why}`, onclick: o.go }, icon(o.icon), h('span', {}, o.label === 'Screen sharing' ? 'Screen' : o.label)))),
+        h('td', {}, r.online === null ? h('span', { class: 'sub' }, 'LAN') : h('span', { class: 'rc-status' }, h('span', { class: `rc-dot ${r.online ? 'on' : ''}` }), r.online ? 'Online' : 'Offline')),
+        h('td', { class: 'rc-acc' }, r.accessedAt ? ago(r.accessedAt) : h('span', { class: 'sub' }, '—'),
+          ...r.targets.filter((x) => admin || x.mine).map((x) => h('button', { class: 'rc-edit', title: `Edit ${x.protocol.toUpperCase()} settings`, onclick: action(async () => rdTargetModal(ctx(r.org), x, await nodesOf(r.org), admin)) }, 'Edit', r.targets.length > 1 ? ` ${x.protocol.toUpperCase()}` : ''))));
+    };
+    const group = (id, title, list, defOpen) => {
+      const open = rpUIr.open[id] ?? defOpen;
+      const out = [h('tr', { class: 'rc-group', onclick: () => { rpUIr.open[id] = !open; draw(); } }, h('td', { colspan: 5 }, h('span', { class: `rc-chev ${open ? 'open' : ''}` }, '›'), title, h('span', { class: 'rc-count' }, String(list.length))))];
+      if (open) out.push(...(list.length ? list.slice().sort(sorter).map(row) : [h('tr', {}, h('td', { colspan: 5, class: 'sub', style: 'padding-left:40px' }, 'No computers'))]));
+      return out;
+    };
+    const recent = rows.filter((r) => r.accessedAt && Date.now() - r.accessedAt < 30 * 86400_000).sort((a, b) => b.accessedAt - a.accessedAt).slice(0, 10);
+    const body = [];
+    if (recent.length) body.push(...group('recent', 'Recently Accessed', recent, true));
+    if (all) for (const { org } of data) { const list = rows.filter((r) => r.org.id === org.id); if (list.length) body.push(...group(org.id, org.name + (org.id === t.id ? ' (your organization)' : ''), list, !recent.length && data.length <= 3)); }
+    else body.push(...group('all', t.name, rows, true));
+    table.replaceChildren(rows.length ? h('table', { class: 'rc-table' }, h('thead', {}, cols), h('tbody', {}, body))
+      : h('div', { class: 'empty' }, h('p', {}, 'No computers yet. Install the agent on a Windows PC (Download installer), or add an RDP, VNC or SSH computer.')));
+  }
+  draw();
+
+  // Settings: asking before connecting (screen sharing) and the RDP/VNC/SSH gateway, for this organization.
   if (admin) {
     const err = h('div');
+    const sc = here.sc, gw = here.rd.gateway;
+    const nodes = await nodesOf(t);
     const pick = h('select', {}, h('option', { value: '' }, '— none —'),
       nodes.filter((n) => n.managed).map((n) => h('option', { value: n.id, selected: gw && gw.nodeId === n.id }, `${n.name} (${n.ip})${n.online ? '' : ' — offline'}`)));
-    const status = !gw ? h('span', { class: 'chip warn' }, 'not set up')
-      : gw.disabled ? h('span', { class: 'chip bad' }, `${gw.name} is disabled`)
-        : gw.online ? h('span', { class: 'chip ok' }, `${gw.name} online`) : h('span', { class: 'chip warn' }, `${gw.name} offline`);
-    main.append(h('div', { class: 'card' },
-      h('div', { class: 'row', style: 'justify-content:space-between' }, h('h2', { style: 'margin:0' }, 'Gateway'), status),
-      h('p', { class: 'muted small', style: 'margin-top:8px' },
-        'One Linux machine in this organization runs the remote-desktop service (guacd) and connects out to Command Center. ',
-        'It only reaches the computers you enable below, on their remote-desktop port: Command Center adds those access rules for you.'),
-      err,
-      h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:240px' }, pick),
-        h('button', { onclick: action(async () => { await api('PUT', `/api/t/${t.id}/rd/gateway`, { nodeId: pick.value || null }); toast('Gateway saved'); render(); }, err) }, 'Save')),
-      h('details', { style: 'margin-top:12px' }, h('summary', { class: 'small' }, 'How to set up a gateway machine'),
-        h('p', { class: 'small', style: 'margin-top:10px' }, '1. On a Linux machine already in this network (or add one first), start guacd on localhost:'),
-        codeBlock('sudo docker run -d --name guacd --restart unless-stopped -p 127.0.0.1:4822:4822 guacamole/guacd:1.5.5'),
-        h('p', { class: 'small' }, '2. Run the agent with the gateway option (Node.js 22+), and install it as a service:'),
-        codeBlock(`sudo meshgate-agent up --server ${location.origin} --rd-gateway\nsudo meshgate-agent install-service --server ${location.origin} --rd-gateway`),
-        h('p', { class: 'small' }, '3. Choose that machine above and click Save.'))));
-  } else if (!gw || !gw.online) {
-    main.append(h('div', { class: 'secret' }, gw ? `The remote desktop gateway (${gw.name}) is offline. Ask an admin to check it.` : 'Remote desktop is not set up yet. An admin needs to choose a gateway machine.'));
-  }
-
-  // Computers
-  const groups = rd.targets.length ? h('div', { class: 'rdgrid' }, rd.targets.map((x) => h('div', { class: 'rdcard' },
-    h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:nowrap' },
-      h('div', { class: 'name' }, x.online !== null && h('span', { class: `dot ${x.online ? 'on' : ''}`, title: x.online ? 'online' : 'offline' }), x.name),
-      h('span', { class: 'chip' }, x.protocol.toUpperCase())),
-    h('div', { class: 'sub mono' }, `${x.address}:${x.port}`),
-    h('div', { class: 'sub' }, [x.nodeName ? (x.nodeName === x.name ? 'mesh machine' : `on ${x.nodeName}`) : 'LAN computer', x.mine && 'yours', x.os].filter(Boolean).join(' · ')),
-    h('div', { class: 'row', style: 'margin-top:auto;padding-top:10px' },
-      h('button', { class: 'primary', style: 'flex:1;justify-content:center', disabled: !gw || !gw.online, onclick: () => openRemote(t, x) }, 'Connect'),
-      (admin || x.mine) && h('button', { onclick: () => rdTargetModal(t, x, nodes, admin) }, 'Edit')))))
-    : h('div', { class: 'tablewrap' }, h('div', { class: 'empty' },
-      h('p', {}, admin ? 'No computers yet. Add a machine from this network, or a computer on an office LAN behind a site gateway.' : 'No computers are shared with you yet. You can add your own machines.'),
-      h('button', { class: 'primary', onclick: () => rdTargetModal(t, null, nodes, admin) }, 'Add computer')));
-  main.append(groups);
-
-  if (admin) {
-    const sessions = await api('GET', `/api/t/${t.id}/rd/sessions`);
-    const dur = (a, b) => { const s = Math.round(((b || Date.now()) - a) / 1000); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`; };
-    main.append(h('h2', { style: 'margin:26px 0 10px' }, 'Recent sessions'), h('div', { class: 'tablewrap' }, sessions.length ? h('table', {},
-      h('thead', {}, h('tr', {}, ['Computer', 'User', 'From', 'Started', 'Duration', 'Status'].map((x) => h('th', {}, x)))),
-      h('tbody', {}, sessions.map((s) => h('tr', {},
-        h('td', {}, s.target), h('td', {}, s.user), h('td', { class: 'mono sub' }, s.clientIp || ''),
-        h('td', { class: 'sub' }, fmtDate(s.connectedAt)), h('td', {}, dur(s.connectedAt, s.endedAt)),
-        h('td', {}, s.endedAt ? h('span', { class: 'chip' }, s.endReason || 'ended') : h('span', { class: 'chip ok' }, 'live'))))))
-      : h('div', { class: 'empty' }, 'No sessions yet.')));
+    const status = !gw ? h('span', { class: 'chip warn' }, 'not set up') : gw.disabled ? h('span', { class: 'chip bad' }, `${gw.name} is disabled`)
+      : gw.online ? h('span', { class: 'chip ok' }, `${gw.name} online`) : h('span', { class: 'chip warn' }, `${gw.name} offline`);
+    settings.append(err,
+      h('div', { class: 'grid2' },
+        h('div', {}, h('h3', {}, 'Screen sharing'), h('p', { class: 'muted small' }, `When someone connects to a ${t.name} computer:`),
+          h('select', { onchange: action(async (e) => { await api('PUT', `/api/t/${t.id}/screen/settings`, { mode: e.target.value }); toast('Saved'); }, err) },
+            h('option', { value: 'ask', selected: sc.mode === 'ask' }, 'Ask the person at the computer'),
+            h('option', { value: 'unattended', selected: sc.mode === 'unattended' }, 'Connect without asking (unattended)')),
+          h('p', { class: 'muted small' }, 'The person always sees a red "being shared" bar with a Stop button.')),
+        h('div', {}, h('div', { class: 'row', style: 'justify-content:space-between' }, h('h3', { style: 'margin:0' }, 'RDP, VNC and SSH gateway'), status),
+          h('p', { class: 'muted small' }, 'A Linux machine in this organization that runs guacd and reaches the RDP, VNC and SSH computers.'),
+          h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:200px' }, pick),
+            h('button', { onclick: action(async () => { await api('PUT', `/api/t/${t.id}/rd/gateway`, { nodeId: pick.value || null }); toast('Gateway saved'); render(); }, err) }, 'Save')),
+          h('details', { style: 'margin-top:10px' }, h('summary', { class: 'small' }, 'How to set up a gateway machine'),
+            h('p', { class: 'small' }, '1. On a Linux machine in this network, start guacd:'),
+            codeBlock('sudo docker run -d --name guacd --restart unless-stopped -p 127.0.0.1:4822:4822 guacamole/guacd:1.5.5'),
+            h('p', { class: 'small' }, '2. Run the agent with the gateway option and install it as a service:'),
+            codeBlock(`sudo meshgate-agent up --server ${location.origin} --rd-gateway\nsudo meshgate-agent install-service --server ${location.origin} --rd-gateway`),
+            h('p', { class: 'small' }, '3. Choose that machine above and click Save.')))));
+    // Recent sessions (this organization)
+    const sessions = await api('GET', `/api/t/${t.id}/rd/sessions`).catch(() => []);
+    if (sessions.length) {
+      const dur = (a, b) => { const x = Math.round(((b || Date.now()) - a) / 1000); return x < 60 ? `${x}s` : x < 3600 ? `${Math.floor(x / 60)}m` : `${Math.floor(x / 3600)}h ${Math.floor((x % 3600) / 60)}m`; };
+      main.append(h('details', { style: 'margin-top:18px' }, h('summary', {}, h('b', {}, 'Recent RDP/VNC/SSH sessions')), h('div', { class: 'tablewrap', style: 'margin-top:10px' }, h('table', {},
+        h('thead', {}, h('tr', {}, ['Computer', 'User', 'From', 'Started', 'Duration', 'Status'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, sessions.map((x) => h('tr', {}, h('td', {}, x.target), h('td', {}, x.user), h('td', { class: 'mono sub' }, x.clientIp || ''),
+          h('td', { class: 'sub' }, fmtDate(x.connectedAt)), h('td', {}, dur(x.connectedAt, x.endedAt)),
+          h('td', {}, x.endedAt ? h('span', { class: 'chip' }, x.endReason || 'ended') : h('span', { class: 'chip ok' }, 'live')))))))));
+    }
   }
 }
 

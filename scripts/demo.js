@@ -217,5 +217,10 @@ rt.listenOrExplain(server, port, undefined, async () => {
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, globex, '1200 Main Street, Suite 300', 'Richmond', 'VA', '23219', 'USA', '(804) 555-0142 x12', '(804) 555-0143', 'www.globex.example', 'globex.example', '',
   'Store opens at **9 am**; call Maria before restarting the POS.\n- Alarm code with the manager\n- Guest Wi-Fi: Globex-Guest', Date.now());
   db.run("INSERT INTO contacts (id, tenant_id, name, email, phone, created_at) VALUES ('ctc_demo1', ?, 'Maria Lopez', 'maria@globex.example', '804-555-0177', ?)", globex, Date.now());
+  { // remote access history, so the Remote tab shows accessed dates
+    const nodes = db.all("SELECT id, tenant_id, name FROM nodes WHERE managed = 1 ORDER BY name");
+    nodes.slice(0, 4).forEach((n, i) => db.run(`INSERT INTO screen_sessions (id, tenant_id, node_id, node_name, user_email, requested_at, connected_at, ended_at, end_reason)
+      VALUES (?,?,?,?, 'admin@acme.com', ?, ?, ?, 'closed')`, `scs_demo${i}`, n.tenant_id, n.id, n.name, Date.now() - (i * 26 + 2) * 3600_000, Date.now() - (i * 26 + 2) * 3600_000, Date.now() - (i * 26 + 1) * 3600_000));
+  }
   console.log(`\nDemo is running — open http://localhost:${port} in your browser\nSign in as admin@acme.com / demo-password   (Ctrl+C to stop)\n`);
 });
