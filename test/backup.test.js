@@ -51,6 +51,7 @@ test('setup: organizations, a machine with files, a plan', async () => {
   beta = (await other.post('/api/auth/signup', { email: 'eve@beta.io', password: 'password-456', orgName: 'Beta' })).data.tenantId;
   const tmpPw = (await admin.post(`/api/t/${acme}/members`, { email: 'sam@acme.com', role: 'member' })).data.tempPassword;
   await member.post('/api/auth/login', { email: 'sam@acme.com', password: tmpPw });
+  await member.post('/api/me/password', { current: tmpPw, password: tmpPw });
   docs = path.join(tmp, 'docs');
   fs.mkdirSync(path.join(docs, 'invoices'), { recursive: true });
   fs.writeFileSync(path.join(docs, 'letter.txt'), 'Dear customer');

@@ -32,7 +32,7 @@ function browser() {
   };
   return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), put: (p, b) => call('PUT', p, b), patch: (p, b) => call('PATCH', p, b), del: (p) => call('DELETE', p) };
 }
-const login = async (email, password) => { const b = browser(); await b.post('/api/auth/login', { email, password }); return b; };
+const login = async (email, password) => { const b = browser(); await b.post('/api/auth/login', { email, password }); await b.post('/api/me/password', { current: password, password }); return b; };
 const agentCall = (token, p, body) => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body || {}) }).then(async (r) => ({ status: r.status, data: await r.json().catch(() => ({})) }));
 async function enroll(b, tid, name, features) {
   const k = (await b.post(`/api/t/${tid}/keys`, features ? { features } : {})).data;

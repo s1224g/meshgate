@@ -3746,16 +3746,21 @@ async function usersPage(main, t, admin) {
   const email = h('input', { type: 'email', placeholder: 'person@company.com', required: true });
   const role = h('select', {}, ['member', 'admin', ...(t.role === 'owner' ? ['owner'] : [])].map((r) => h('option', { value: r }, r)));
   main.append(header('Users', 'People who can sign in to this organization and add their own devices.'));
+  const mailIt = h('input', { type: 'checkbox', checked: localStorage.getItem('mailTempPw') !== '0' });
+  mailIt.addEventListener('change', () => { try { localStorage.setItem('mailTempPw', mailIt.checked ? '1' : '0'); } catch { /* private mode */ } });
+  const tempPwNote = (who, r, reset) => h('div', { class: 'secret' },
+    r.emailed ? `${reset ? 'Password reset' : 'Account created'}. We emailed ${who} the temporary password and a sign-in link. In case they need it again (shown once): `
+      : `${reset ? 'Password reset' : 'Account created'}. Send ${who} this temporary password (shown once)${mailIt.checked ? ' — email is not set up (Settings → Ticket email), so it was not emailed' : ''}: `,
+    h('code', {}, r.tempPassword), ' — they’ll choose their own when they sign in.');
   if (admin) {
     main.append(h('div', { class: 'card' }, h('h2', {}, 'Add a person'), err,
       h('form', { class: 'row', onsubmit: action(async () => {
-        const r = await api('POST', `/api/t/${t.id}/members`, { email: email.value, role: role.value });
-        res.replaceChildren(r.tempPassword
-          ? h('div', { class: 'secret' }, `Account created. Send ${email.value} this temporary password (shown once): `, h('code', {}, r.tempPassword), ' — they’ll be asked to change it.')
-          : h('div', { class: 'okbox' }, `${email.value} added.`));
+        const r = await api('POST', `/api/t/${t.id}/members`, { email: email.value, role: role.value, sendEmail: mailIt.checked });
+        res.replaceChildren(r.tempPassword ? tempPwNote(email.value, r, false) : h('div', { class: 'okbox' }, `${email.value} added. They already had an account, so they sign in with their own password.`));
         email.value = '';
         const list = await api('GET', `/api/t/${t.id}/members`); table.replaceChildren(rows(list));
-      }, err) }, h('div', { style: 'flex:1;min-width:220px' }, email), role, h('button', { class: 'primary', type: 'submit' }, 'Add')), res));
+      }, err) }, h('div', { style: 'flex:1;min-width:220px' }, email), role, h('button', { class: 'primary', type: 'submit' }, 'Add')),
+      h('label', { class: 'check', style: 'margin-top:8px' }, mailIt, h('span', {}, 'Email new people and password resets their temporary password')), res));
   }
   const roleHelp = { owner: 'Everything, including deleting the organization', admin: 'Machines, routes, rules, keys and users', member: 'Adds and manages their own devices' };
   const rows = (list) => h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Machines', 'Joined', ''].map((x) => h('th', {}, x)))),
@@ -3769,8 +3774,8 @@ async function usersPage(main, t, admin) {
       h('td', { class: 'sub' }, fmtDate(m.joinedAt)),
       h('td', { style: 'white-space:nowrap' }, admin && m.id !== state.me.user.id ? h('button', { class: 'sm', style: 'margin-right:6px', onclick: action(async () => {
         if (!confirm(`Reset the password for ${m.email}? They will be signed out and need the new temporary password to sign in.`)) return;
-        const r = await api('POST', `/api/t/${t.id}/members/${m.id}/reset-password`, {});
-        res.replaceChildren(h('div', { class: 'secret' }, `New temporary password for ${m.email} (shown once): `, h('code', {}, r.tempPassword), ' — they’ll be asked to choose their own when they sign in.'));
+        const r = await api('POST', `/api/t/${t.id}/members/${m.id}/reset-password`, { sendEmail: mailIt.checked });
+        res.replaceChildren(tempPwNote(m.email, r, true));
         res.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }, err) }, 'Reset password') : null,
       (admin || m.id === state.me.user.id) && h('button', { class: 'sm danger', onclick: action(async () => {

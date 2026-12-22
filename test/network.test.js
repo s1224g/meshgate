@@ -123,6 +123,7 @@ test('setup: an organization with one agent', async () => {
   beta = (await other.post('/api/auth/signup', { email: 'eve@beta.io', password: 'password-456', orgName: 'Beta' })).data.tenantId;
   const tmpPw = (await admin.post(`/api/t/${acme}/members`, { email: 'sam@acme.com', role: 'member' })).data.tempPassword;
   await member.post('/api/auth/login', { email: 'sam@acme.com', password: tmpPw });
+  await member.post('/api/me/password', { current: tmpPw, password: tmpPw });
   const key = (await admin.post(`/api/t/${acme}/keys`, { tags: ['tag:office'] })).data.key;
   agentProc = spawn(process.execPath, [path.join(__dirname, '..', 'agent', 'meshgate-agent.js'), 'up', '--server', base, '--auth-key', key,
     '--hostname', 'office-server', '--dry-run', '--state-dir', path.join(tmp, 'agent'), '--no-backup', '--no-screen',

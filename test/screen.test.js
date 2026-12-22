@@ -56,6 +56,7 @@ test('setup: an agent that offers screen sharing', async () => {
   beta = (await other.post('/api/auth/signup', { email: 'eve@beta.io', password: 'password-456', orgName: 'Beta' })).data.tenantId;
   const tmp = (await admin.post(`/api/t/${acme}/members`, { email: 'sam@acme.com', role: 'member' })).data.tempPassword;
   await member.post('/api/auth/login', { email: 'sam@acme.com', password: tmp });
+  await member.post('/api/me/password', { current: tmp, password: tmp });
   const key = (await admin.post(`/api/t/${acme}/keys`, { tags: ['tag:office'] })).data.key;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-scr-'));
   agentProc = spawn(process.execPath, [path.join(__dirname, '..', 'agent', 'meshgate-agent.js'), 'up', '--server', base, '--auth-key', key,
