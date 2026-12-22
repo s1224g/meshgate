@@ -504,6 +504,62 @@ CREATE TABLE IF NOT EXISTS contacts (
 );
 CREATE INDEX IF NOT EXISTS contacts_tenant ON contacts(tenant_id);
 
+-- Patch Management: what each Windows device is missing (Windows Update and winget apps), jobs, policies.
+CREATE TABLE IF NOT EXISTS patch_state (
+  node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  scanned_at INTEGER,
+  reboot_pending INTEGER NOT NULL DEFAULT 0,
+  last_install_at INTEGER,
+  os_error TEXT NOT NULL DEFAULT '',
+  apps_error TEXT NOT NULL DEFAULT '',
+  apps_supported INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS patch_items (
+  node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('os','app')),
+  key TEXT NOT NULL,               -- Windows Update ID, or the winget package id
+  title TEXT NOT NULL,
+  kb TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'other',
+  severity TEXT NOT NULL DEFAULT '',
+  size INTEGER,
+  version TEXT NOT NULL DEFAULT '',   -- apps: installed version
+  available TEXT NOT NULL DEFAULT '', -- apps: newer version
+  reboot INTEGER NOT NULL DEFAULT 0,
+  released_at INTEGER,
+  first_seen INTEGER NOT NULL,
+  PRIMARY KEY (node_id, kind, key)
+);
+CREATE TABLE IF NOT EXISTS patch_policies (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  days TEXT NOT NULL DEFAULT '[3]',          -- 0 = Sunday … 6 = Saturday
+  at TEXT NOT NULL DEFAULT '03:00',          -- the device's local time
+  categories TEXT NOT NULL DEFAULT '["security","critical","definitions"]',
+  apps INTEGER NOT NULL DEFAULT 0,
+  reboot TEXT NOT NULL DEFAULT 'if_needed',  -- never | if_needed | always
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS patch_jobs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  node_id TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+  node_name TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL,                        -- scan | install | auto
+  status TEXT NOT NULL DEFAULT 'queued',     -- queued | sent | running | success | partial | failed
+  request TEXT NOT NULL DEFAULT '{}',
+  result TEXT NOT NULL DEFAULT '{}',
+  message TEXT NOT NULL DEFAULT '',
+  requested_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
+  finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS patch_jobs_node ON patch_jobs(node_id, status);
+CREATE INDEX IF NOT EXISTS patch_jobs_tenant ON patch_jobs(tenant_id, created_at);
+
 -- Billing: each customer's usage per day (the hourly maximum), and special prices / seats per customer.
 CREATE TABLE IF NOT EXISTS billing_usage (
   tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,

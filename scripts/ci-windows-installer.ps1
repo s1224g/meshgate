@@ -60,6 +60,13 @@ try {
   $nic | Format-Table Name, Status | Out-String | Write-Output
   if (-not ($nic | Where-Object Status -eq 'Up')) { throw 'the VPN tunnel is not up' }
 
+  Write-Output '==> Patch scan (real Windows Update and winget on this PC)'
+  $scan = node scripts/ci-msi.js patch-scan
+  if ($LASTEXITCODE -ne 0) { Get-Content "$env:ProgramData\Meshgate\meshgate0.log" -Tail 20 | Write-Output; throw 'the patch scan did not report back' }
+  $scan | Write-Output
+  $sc = ($scan -join "`n") | ConvertFrom-Json
+  if (-not $sc.device.scannedAt) { throw 'no scan time recorded' }
+
   Write-Output '==> Automatic agent update (a new agent appears on the server)'
   $installed = 'C:\Program Files\Meshgate\meshgate-agent.js'
   $agentLog = "$env:ProgramData\Meshgate\meshgate0.log"

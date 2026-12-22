@@ -185,5 +185,33 @@ rt.listenOrExplain(server, port, undefined, async () => {
   if (db1) { run(db1, acmePlan, 'success', 5 * H, 20); run(db1, acmePlan, 'running', 0.1 * H, 0); }
   if (br) { run(br, acmePlan, 'success', 9 * H, 4); run(br, acmePlan, 'failed', 1 * H, 2, { canceled: true }, 'Canceled by admin@acme.com'); }
   if (gxPlan) for (const n of gx) run(n, gxPlan, 'success', 15 * H, 14);
+  // Patch Management: a few Windows PCs with things missing.
+  {
+    const now = Date.now(), H = 3600_000;
+    const win = db.all("SELECT id, name, tenant_id FROM nodes WHERE name IN ('nyc-frontdesk','dana-thinkpad','build-runner','globex-pos-01')");
+    for (const n of win) db.run("UPDATE nodes SET os = 'Windows 11 Pro 23H2', agent_version = '1.2.0' WHERE id = ?", n.id);
+    const items = {
+      'nyc-frontdesk': [['os', 'u1', '2026-12 Cumulative Update for Windows 11 Version 23H2 for x64-based Systems (KB5050001)', 'KB5050001', 'security', 'Critical', 650e6, 1],
+        ['os', 'u2', 'Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.421.123.0)', 'KB2267602', 'definitions', '', 90e6, 0],
+        ['app', 'Google.Chrome', 'Google Chrome', '', 'app', '', null, 0, '120.0.6099.130', '131.0.6778.205'], ['app', 'Adobe.Acrobat.Reader.64-bit', 'Adobe Acrobat Reader (64-bit)', '', 'app', '', null, 0, '24.002.20933', '24.005.20320']],
+      'dana-thinkpad': [['os', 'u3', 'Intel Corporation - Display - 31.0.101.5186', '', 'drivers', '', 400e6, 1], ['app', 'Zoom.Zoom', 'Zoom Workplace', '', 'app', '', null, 0, '6.0.2', '6.3.0']],
+      'build-runner': [],
+      'globex-pos-01': [['os', 'u1', '2026-12 Cumulative Update for Windows 11 Version 23H2 for x64-based Systems (KB5050001)', 'KB5050001', 'security', 'Critical', 650e6, 1], ['os', 'u4', '2026-12 .NET 8.0.11 Security Update for x64 Client (KB5049999)', 'KB5049999', 'critical', 'Important', 60e6, 0]],
+    };
+    for (const n of win) {
+      const list = items[n.name] || [];
+      db.run('INSERT OR REPLACE INTO patch_state (node_id, tenant_id, scanned_at, reboot_pending, last_install_at, os_error, apps_error, apps_supported) VALUES (?,?,?,?,?,?,?,1)',
+        n.id, n.tenant_id, now - 2 * H, n.name === 'dana-thinkpad' ? 1 : 0, now - 6 * 24 * H, '', '');
+      for (const [kind, key, title, kb, cat, sev, size, reboot, version, available] of list) {
+        db.run('INSERT OR REPLACE INTO patch_items (node_id, kind, key, title, kb, category, severity, size, version, available, reboot, released_at, first_seen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          n.id, kind, key, title, kb, cat, sev, size, version || '', available || '', reboot, now - 5 * 24 * H, now - 5 * 24 * H);
+      }
+    }
+    const bn = win.find((n) => n.name === 'build-runner');
+    if (bn) db.run(`INSERT INTO patch_jobs (id, tenant_id, node_id, node_name, kind, status, request, result, message, requested_by, created_at, started_at, finished_at)
+      VALUES ('pjb_demo1', ?, ?, ?, 'auto', 'success', ?, ?, '3 installed; restarting in 5 minutes', 'schedule', ?, ?, ?)`, bn.tenant_id, bn.id, bn.name,
+    JSON.stringify({ os: ['a', 'b', 'c'], apps: [], reboot: 'if_needed', titles: { os: ['KB5050001', 'KB2267602', 'KB5049999'], apps: [] } }), JSON.stringify({ installed: ['KB5050001', 'KB2267602', 'KB5049999'], failed: [], rebootRequired: true, rebooting: true }), now - 20 * H, now - 20 * H, now - 19 * H);
+    db.run(`INSERT OR REPLACE INTO patch_policies (tenant_id, enabled, days, at, categories, apps, reboot, updated_by, updated_at) VALUES (?, 1, '[3,6]', '02:00', '["security","critical","definitions"]', 1, 'if_needed', 'admin@acme.com', ?)`, acme, now);
+  }
   console.log(`\nDemo is running — open http://localhost:${port} in your browser\nSign in as admin@acme.com / demo-password   (Ctrl+C to stop)\n`);
 });

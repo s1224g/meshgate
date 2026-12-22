@@ -27,7 +27,7 @@ const crypto = require('node:crypto');
 const { execFileSync, spawn } = require('node:child_process');
 // (screen sharing also uses node:net and node:crypto, required above)
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 
 // ---------- args ----------
 function parseArgs(argv) {
@@ -2345,6 +2345,242 @@ async function register(server) {
   return state;
 }
 
+// ---------- patch management (Windows Update + winget) ----------
+// Scans report what is missing; installs do what an admin asked, or what the organization's automatic
+// schedule says, at its time in this computer's local time. Everything runs in child processes so the
+// rest of the agent keeps working during a long Windows Update.
+const PATCH = !args['no-patch'] && !args.once && !!(args['patch-cmd'] || (WIN && !DRY));
+const PATCH_STATE = () => P.join(STATE_DIR, `${IFACE}.patch.json`);
+function runAsync(bin, argv, { input, timeout = 3600_000 } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(bin, argv, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    let out = '', err = '';
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } err += '\ntimed out'; }, timeout);
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { if (err.length < 20_000) err += d; });
+    child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out, err: e.message }); });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, out, err }); });
+    if (input) child.stdin.end(input); else child.stdin.end();
+  });
+}
+const psAsync = (script, opts) => runAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand',
+  Buffer.from(`$ProgressPreference = 'SilentlyContinue'\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\n${script}`, 'utf16le').toString('base64')], opts);
+const lastJson = (text) => { const l = String(text).trim().split('\n').filter((x) => x.trim().startsWith('{')).pop(); return l ? JSON.parse(l) : null; };
+function patchCategory(names = []) { // same as the server's
+  const n = names.map((x) => String(x).toLowerCase());
+  if (n.some((x) => x.includes('security'))) return 'security';
+  if (n.some((x) => x.includes('critical'))) return 'critical';
+  if (n.some((x) => x.includes('definition'))) return 'definitions';
+  if (n.some((x) => x.includes('driver'))) return 'drivers';
+  if (n.some((x) => x.includes('feature') || x.includes('upgrade'))) return 'features';
+  if (n.some((x) => x.includes('update') || x.includes('rollup') || x.includes('service pack'))) return 'updates';
+  return 'other';
+}
+
+const WU_SCAN = String.raw`
+$out = @{ updates = @(); rebootPending = $false; lastInstallAt = $null; error = '' }
+try {
+  $s = New-Object -ComObject Microsoft.Update.Session
+  $s.ClientApplicationID = 'SBS Command Center'
+  $searcher = $s.CreateUpdateSearcher()
+  $r = $searcher.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+  foreach ($u in $r.Updates) {
+    $kb = @($u.KBArticleIDs) | Select-Object -First 1
+    $rel = $null; try { $rel = ([DateTimeOffset]$u.LastDeploymentChangeTime).ToUnixTimeMilliseconds() } catch {}
+    $out.updates += @{ key = $u.Identity.UpdateID; title = $u.Title; kb = $(if ($kb) { "KB$kb" } else { '' }); categories = @($u.Categories | ForEach-Object { $_.Name });
+      severity = [string]$u.MsrcSeverity; size = [int64]$u.MaxDownloadSize; reboot = ($u.InstallationBehavior.RebootBehavior -ne 0); releasedAt = $rel }
+  }
+  try {
+    $n = $searcher.GetTotalHistoryCount()
+    if ($n -gt 0) {
+      $h = $searcher.QueryHistory(0, [Math]::Min($n, 100)) | Where-Object { $_.Operation -eq 1 -and ($_.ResultCode -eq 2 -or $_.ResultCode -eq 3) } | Sort-Object Date -Descending | Select-Object -First 1
+      if ($h) { $out.lastInstallAt = ([DateTimeOffset]$h.Date).ToUnixTimeMilliseconds() }
+    }
+  } catch {}
+} catch { $out.error = "Windows Update: $($_.Exception.Message)" }
+try { $out.rebootPending = [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired } catch {}
+if (-not $out.rebootPending -and (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')) { $out.rebootPending = $true }
+$out | ConvertTo-Json -Depth 6 -Compress
+`;
+const WU_INSTALL = (ids) => String.raw`
+$ids = @(${ids.map(psQuote).join(',')})
+$out = @{ installed = @(); failed = @(); rebootRequired = $false }
+try {
+  $s = New-Object -ComObject Microsoft.Update.Session
+  $s.ClientApplicationID = 'SBS Command Center'
+  $r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+  $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+  $found = @()
+  foreach ($u in $r.Updates) { if ($ids -contains $u.Identity.UpdateID) { if (-not $u.EulaAccepted) { $u.AcceptEula() }; [void]$coll.Add($u); $found += $u.Identity.UpdateID } }
+  foreach ($id in $ids) { if ($found -notcontains $id) { $out.failed += @{ title = $id; error = 'no longer offered (already installed or replaced)' } } }
+  if ($coll.Count -gt 0) {
+    $d = $s.CreateUpdateDownloader(); $d.Updates = $coll; [void]$d.Download()
+    $i = $s.CreateUpdateInstaller(); $i.Updates = $coll; $res = $i.Install()
+    for ($k = 0; $k -lt $coll.Count; $k++) {
+      $ur = $res.GetUpdateResult($k); $t = $coll.Item($k).Title
+      if ($ur.ResultCode -eq 2 -or $ur.ResultCode -eq 3) { $out.installed += $t } else { $out.failed += @{ title = $t; error = ('result {0}, 0x{1:X8}' -f $ur.ResultCode, $ur.HResult) } }
+    }
+    $out.rebootRequired = [bool]$res.RebootRequired
+  }
+} catch { $out.failed += @{ title = 'Windows Update'; error = $_.Exception.Message } }
+$out | ConvertTo-Json -Depth 6 -Compress
+`;
+let wingetPath = null;
+async function findWinget() {
+  if (wingetPath) return wingetPath;
+  const r = await psAsync(String.raw`
+$w = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
+if (-not $w) { $w = Get-ChildItem "$env:ProgramFiles\WindowsApps\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\winget.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName }
+$w`, { timeout: 60_000 });
+  wingetPath = r.out.trim().split('\n').pop().trim() || null;
+  return wingetPath;
+}
+// winget's "upgrade" table → [{ key, title, version, available }]
+function parseWinget(text) {
+  const lines = String(text).split(/\r?\n/).map((l) => l.split('\r').pop());
+  const hi = lines.findIndex((l) => /\bId\b/.test(l) && /\bVersion\b/.test(l) && /\bAvailable\b/.test(l));
+  if (hi < 0) return /no installed package found matching|no applicable upgrade|no available upgrade/i.test(text) ? [] : null;
+  const head = lines[hi];
+  const col = (name) => head.search(new RegExp(`\\b${name}\\b`));
+  const ci = col('Id'), cv = col('Version'), ca = col('Available'), cs = col('Source');
+  const out = [];
+  for (const l of lines.slice(hi + 1)) {
+    if (/^-{5,}/.test(l.trim())) continue;
+    if (!l.trim() || /upgrades? available|package\(s\) have version numbers|require explicit targeting/i.test(l)) { if (out.length) break; continue; }
+    const cut = (a, b) => l.slice(a, b > 0 ? b : undefined).trim();
+    const id = cut(ci, cv);
+    if (!id || /\s/.test(id)) continue;
+    out.push({ key: id, title: cut(0, ci) || id, version: cut(cv, ca), available: cut(ca, cs) });
+  }
+  return out;
+}
+async function patchScan() {
+  if (args['patch-cmd']) { const r = await runAsync(String(args['patch-cmd']), ['scan'], { timeout: 120_000 }); return lastJson(r.out) || { os: { error: r.err || 'no output' }, apps: { supported: false } }; }
+  const wu = await psAsync(WU_SCAN, { timeout: 45 * 60_000 });
+  let os;
+  try { os = lastJson(wu.out) || { error: (wu.err || 'Windows Update did not answer').trim().slice(0, 300) }; } catch { os = { error: 'Windows Update answer not understood' }; }
+  if (!Array.isArray(os.updates)) os.updates = os.updates ? [os.updates] : [];
+  let apps = { supported: false, items: [] };
+  const w = await findWinget().catch(() => null);
+  if (w) {
+    const r = await runAsync(w, ['upgrade', '--include-unknown', '--accept-source-agreements', '--disable-interactivity'], { timeout: 10 * 60_000 });
+    const items = parseWinget(r.out);
+    apps = items ? { supported: true, items } : { supported: true, error: `winget: ${(r.out + r.err).trim().split('\n').pop().slice(0, 200)}` };
+  } else apps.error = 'winget is not installed on this computer';
+  return { os, apps };
+}
+async function patchInstall(job) {
+  const result = { installed: [], failed: [], rebootRequired: false };
+  if (args['patch-cmd']) {
+    const r = await runAsync(String(args['patch-cmd']), ['install'], { input: JSON.stringify({ os: job.os, apps: job.apps }), timeout: 120_000 });
+    Object.assign(result, lastJson(r.out) || { failed: [{ title: 'install', error: r.err || 'no output' }] });
+  } else {
+    if (job.os?.length) {
+      const r = await psAsync(WU_INSTALL(job.os), { timeout: 3 * 3600_000 });
+      let x = null; try { x = lastJson(r.out); } catch { /* below */ }
+      if (x) { result.installed.push(...[].concat(x.installed || [])); result.failed.push(...[].concat(x.failed || [])); result.rebootRequired = !!x.rebootRequired; }
+      else result.failed.push({ title: 'Windows Update', error: (r.err || 'no answer').trim().slice(0, 300) });
+    }
+    if (job.apps?.length) {
+      const w = await findWinget().catch(() => null);
+      for (const id of job.apps) {
+        if (!w) { result.failed.push({ title: id, error: 'winget is not installed' }); continue; }
+        const r = await runAsync(w, ['upgrade', '--id', id, '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'], { timeout: 30 * 60_000 });
+        if (r.code === 0) result.installed.push(id);
+        else result.failed.push({ title: id, error: `winget exit ${r.code}: ${(r.out + r.err).trim().split('\n').filter(Boolean).pop()?.slice(0, 200) || ''}` });
+      }
+    }
+  }
+  const reboot = job.reboot === 'always' ? result.installed.length > 0 || !!job.os?.length : job.reboot === 'if_needed' && result.rebootRequired;
+  if (reboot) {
+    result.rebooting = true;
+    if (WIN && !DRY && !args['patch-cmd']) await runAsync('shutdown.exe', ['/r', '/t', '300', '/c', 'SBS Command Center: this computer restarts in 5 minutes to finish installing updates. Please save your work.'], { timeout: 30_000 });
+    else log('would restart now to finish installing updates');
+  }
+  return result;
+}
+
+async function patchLoop(state, server) {
+  log('patch management available');
+  const report = (p, body) => api(server, `/api/agent/v1/patch/${p}`, { token: state.nodeToken, body, timeout: 60_000 });
+  const mem = (() => { try { return JSON.parse(fs.readFileSync(PATCH_STATE(), 'utf8')); } catch { return {}; } })();
+  const save = () => { try { fs.writeFileSync(PATCH_STATE(), JSON.stringify(mem)); } catch { /* best effort */ } };
+  let config = null, hash = null, busy = false, backoff = 2000;
+  const queue = [];
+  let lastScan = null; // the latest scan, to pick updates for the schedule
+  async function scan(jobId) {
+    const r = await patchScan();
+    lastScan = r;
+    mem.lastScan = Date.now(); save();
+    await report('report', { jobId, ...r }).catch((e) => log(`patch report failed: ${e.message}`));
+    log(`patch scan: ${r.os?.updates?.length ?? 0} Windows update(s), ${r.apps?.items?.length ?? 0} app update(s) missing${r.os?.error ? ` (${r.os.error})` : ''}`);
+    return r;
+  }
+  async function installJob(job) {
+    let jobId = job.id;
+    const started = await report('job', { jobId, status: 'running', request: job.request }).catch(() => null);
+    jobId = jobId || started?.jobId;
+    let result, status, message = '';
+    try {
+      result = await patchInstall(job);
+      status = !result.failed.length ? 'success' : result.installed.length ? 'partial' : 'failed';
+      message = `${result.installed.length} installed${result.failed.length ? `, ${result.failed.length} failed` : ''}${result.rebooting ? '; restarting in 5 minutes' : result.rebootRequired ? '; restart needed' : ''}`;
+    } catch (e) { result = { installed: [], failed: [{ title: 'install', error: e.message }] }; status = 'failed'; message = e.message; }
+    log(`patch install: ${message}`);
+    await report('job', { jobId, status, result, message }).catch((e) => log(`patch result not reported: ${e.message}`));
+    if (!result.rebooting) await scan(null).catch(() => {});
+  }
+  async function work() {
+    if (busy) return;
+    busy = true;
+    try {
+      while (queue.length) {
+        const job = queue.shift();
+        if (job.kind === 'scan') await scan(job.id);
+        else if (job.kind === 'install' || job.kind === 'auto') await installJob(job);
+      }
+    } catch (e) { log(`patch error: ${e.message}`); }
+    busy = false;
+  }
+  // Regular scans, and the automatic schedule in local time.
+  const tick = async () => {
+    if (!config) return;
+    const now = new Date();
+    if (!mem.lastScan || Date.now() - mem.lastScan > (config.scanEveryHours || 6) * 3600_000) { if (!queue.some((j) => j.kind === 'scan')) queue.push({ kind: 'scan' }); }
+    const pol = config.policy;
+    const today = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+    if (pol?.enabled && pol.days.includes(now.getDay()) && mem.lastAuto !== today) {
+      const [hh, mm] = pol.at.split(':').map(Number);
+      const mins = now.getHours() * 60 + now.getMinutes(), at = hh * 60 + mm;
+      if (mins >= at && mins < at + 180) {
+        mem.lastAuto = today; save();
+        const fresh = busy ? lastScan : await scan(null).catch(() => null);
+        const os = (fresh?.os?.updates || []).filter((u) => pol.categories.includes(patchCategory(u.categories))).map((u) => u.key);
+        const apps = pol.apps ? (fresh?.apps?.items || []).map((a) => a.key) : [];
+        if (os.length || apps.length) {
+          const titles = { os: (fresh.os.updates || []).filter((u) => os.includes(u.key)).map((u) => u.title), apps };
+          queue.push({ kind: 'auto', os, apps, reboot: pol.reboot, request: { os, apps, reboot: pol.reboot, titles } });
+        }
+      }
+    }
+    work();
+  };
+  setTimeout(() => tick().catch(() => {}), args['patch-cmd'] ? 1000 : 120_000).unref?.();
+  setInterval(() => tick().catch(() => {}), 60_000).unref?.();
+  for (;;) {
+    try {
+      const r = await api(server, '/api/agent/v1/patch/poll', { token: state.nodeToken, body: { hash }, timeout: 40_000 });
+      backoff = 2000;
+      if (r.config) { config = r.config; hash = r.hash; }
+      for (const job of r.jobs || []) if (!queue.some((q) => q.id === job.id)) queue.push(job);
+      work();
+    } catch (e) {
+      if (/401|403|unknown node/i.test(e.message)) throw e;
+      await new Promise((r) => setTimeout(r, backoff)); backoff = Math.min(backoff * 2, 60_000);
+    }
+  }
+}
+
 // ---------- automatic updates ----------
 // The server says which agent it has (its SHA-256). When it differs from this file, the agent downloads it,
 // checks the hash and the syntax, replaces itself and restarts (the startup task or systemd starts it again).
@@ -2417,6 +2653,7 @@ async function up() {
   if (BACKUP) backupLoop(state, server).catch((e) => log(`file backup stopped: ${e.message}`));
   if (PROTECT) await startProtection();
   if (NETSCAN) netLoop(state, server).catch((e) => log(`network discovery stopped: ${e.message}`));
+  if (PATCH) patchLoop(state, server).catch((e) => log(`patch management stopped: ${e.message}`));
   if (SUPPORT_DIR && !args.once) supportLoop(state, server).catch((e) => log(`support requests stopped: ${e.message}`));
   refreshTray(server).catch((e) => log(`tray refresh failed: ${e.message}`));
   if (SECURITY) {

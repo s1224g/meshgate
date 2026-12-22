@@ -46,6 +46,26 @@ async function main() {
     const r = await call(`/api/t/${tid}/nodes`, null, cookie);
     return console.log(JSON.stringify((r.data.nodes || r.data).map?.((n) => ({ name: n.name, os: n.os, online: n.online, ip: n.ip })) ?? r.data));
   }
-  throw new Error('usage: ci-msi.js build OUT | seed DB | machines');
+  if (cmd === 'patch-scan') { // ask the PC for a real Windows Update + winget scan, print what it reported
+    const { cookie, tid, call } = await login();
+    const nodes = (await call(`/api/t/${tid}/nodes`, null, cookie)).data;
+    const pc = nodes.find((n) => n.managed);
+    const r = await call(`/api/t/${tid}/patches/scan`, { nodeIds: [pc.id] }, cookie);
+    if (!r.r.ok || !r.data.started?.length) throw new Error(`scan not started: ${JSON.stringify(r.data)}`);
+    const t0 = Date.now();
+    for (;;) {
+      const d = (await call(`/api/t/${tid}/patches`, null, cookie)).data;
+      const job = d.jobs.find((j) => j.kind === 'scan');
+      if (job && ['success', 'failed'].includes(job.status)) {
+        const dev = d.devices.find((x) => x.id === pc.id);
+        const items = (await call(`/api/t/${tid}/patches/devices/${pc.id}`, null, cookie)).data.items;
+        console.log(JSON.stringify({ job: { status: job.status, message: job.message }, device: dev, sample: items.slice(0, 8).map((i) => `${i.kind}: ${i.title} ${i.available || i.kb || ''}`) }, null, 1));
+        return;
+      }
+      if (Date.now() - t0 > 25 * 60_000) throw new Error('the scan did not finish in 25 minutes');
+      await new Promise((res) => setTimeout(res, 10_000));
+    }
+  }
+  throw new Error('usage: ci-msi.js build OUT | seed DB | machines | patch-scan');
 }
 main().catch((e) => { console.error(`error: ${e.message}`); process.exit(1); });

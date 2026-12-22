@@ -261,6 +261,15 @@ Replies are threaded back to the right ticket. Every reply address is signed. A 
 
 New emails open tickets for the sender's customer. The customer is found by the sender's login, then by the customer's **ticket email domains** (set in that customer's Settings). Anything else lands under the provider, where a technician moves it to the right customer. Automatic replies and duplicate deliveries are ignored.
 
+## Patch Management
+
+Windows computers with agent 1.2.0 or later (agents update themselves) report what they're missing. Windows Update comes in by category: security, critical, definitions, updates, drivers and feature packs. Third-party apps come from winget: Chrome, Zoom, Adobe Reader and the like. Each computer scans every 6 hours and after every install.
+
+- **Patch Management** (menu) covers every customer; each customer also has a **Patches** tab.
+- **Install on demand:** tick computers and use **Install updates…** to install whole categories, with or without apps. Or click a computer to pick single updates. Choose the restart: never, if needed, or always. A restart shows a 5-minute warning on screen first.
+- **Automatic patching:** set per organization the days, the time (each computer's own local time), what to install and the restart rule. The agent scans, installs and restarts at that time.
+- **History:** every scan and install, with what was installed and what failed.
+
 ## Automatic agent updates
 
 Agents installed as a service (Windows startup task, Linux systemd) update themselves. With each check-in the server says which agent it has. When a PC's copy differs, it downloads the new one, checks its fingerprint and that it parses, keeps the old copy as `meshgate-agent.js.old`, and restarts within about a minute. The tray icon restarts too when it changed. Updating the server (`deploy/install.sh`) is all it takes.
