@@ -87,7 +87,7 @@ test('SBS scripts are in the library under SBS; arguments reach the script', asy
   const d = (await owner.get('/api/automation')).data;
   for (const n of ['Computer-Rename', 'Get Windows 11 Upgrade Date', 'Enable RDP', 'Get-Printers', 'Delete Temporary Files for All Users', 'Sync Workstation Time With External NTP Server',
     'Disables Firewall Profiles', 'get-disk-models', 'Reboot-at-Specific-Time', 'HardwareReadiness', 'DHCP Start', 'Retrieve CPU Processes', 'sophosuninstall',
-    'Show Mapped Network Drive Share Path', 'Get-Mapped-Drives-get-smbmapping', 'Tailscale - Remove Folders', 'Broadcast Message', 'Check-FirewallProfileStatus']) assert.ok(d.scripts.some((x) => x.name === n && x.category === 'SBS'), n);
+    'Show Mapped Network Drive Share Path', 'Get-Mapped-Drives-get-smbmapping', 'Tailscale - Remove Folders', 'Broadcast Message', 'Check-FirewallProfileStatus', 'reset_password_for_local_user', 'Retrieve device Startup Apps list']) assert.ok(d.scripts.some((x) => x.name === n && x.category === 'SBS'), n);
   assert.equal(d.scripts.find((x) => x.name === 'Reboot-at-Specific-Time').defaultArgs, '23:00');
   assert.equal(d.scripts.find((x) => x.name === 'Flush DNS cache').category, 'Starter library');
   const s = (await owner.post('/api/automation/scripts', { name: 'Echo args', shell: 'bash', body: 'echo "one=$1 two=$2 count=$#"', category: 'Tests', defaultArgs: 'alpha' })).data;

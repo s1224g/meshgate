@@ -283,4 +283,43 @@ $p | Format-Table -AutoSize Name, Enabled, DefaultInboundAction, DefaultOutbound
 $off = @($p | Where-Object { -not $_.Enabled })
 if ($off) { "Firewall is OFF for: $(($off.Name) -join ', ')"; exit 1 } else { 'Firewall is on for every profile.' }`,
   },
+  {
+    name: 'reset_password_for_local_user', shell: 'powershell', timeout: 2, args: '',
+    description: 'Resets a local user\'s password. Arguments: user name, new password (leave out to make a random one), and optionally "change" to make them pick a new one at next sign-in.',
+    body: `param([string]$UserName, [string]$Password, [string]$Change)
+if (-not $UserName) { 'Give the local user name as the first argument (and the new password as the second).'; Get-LocalUser | Format-Table -AutoSize Name, Enabled, LastLogon; exit 1 }
+$u = Get-LocalUser -Name $UserName -ErrorAction SilentlyContinue
+if (-not $u) { "There is no local user named '$UserName' on this computer. Local users:"; Get-LocalUser | Format-Table -AutoSize Name, Enabled; exit 1 }
+$made = $false
+if (-not $Password) {
+  $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#%'
+  $Password = -join (1..14 | ForEach-Object { $chars[(Get-Random -Maximum $chars.Length)] })
+  $made = $true
+}
+Set-LocalUser -Name $UserName -Password (ConvertTo-SecureString $Password -AsPlainText -Force)
+if ($u.Enabled -eq $false) { Enable-LocalUser -Name $UserName; 'The account was disabled; it is enabled now.' }
+if ($Change -eq 'change') { net user $UserName /logonpasswordchg:yes | Out-Null; 'They will be asked to choose a new password at next sign-in.' }
+"Password reset for $UserName."
+if ($made) { "New password: $Password" }`,
+  },
+  {
+    name: 'Retrieve device Startup Apps list', shell: 'powershell', timeout: 2, args: '',
+    description: 'Retrieves the Windows Startup apps list: what starts at sign-in (Run keys and Startup folders, for the computer and each user) and whether each is enabled.',
+    body: `# Startup apps a user turned off in Task Manager / Settings are listed under StartupApproved with a first byte that is odd.
+function Approved($hive, $name, $kind) {
+  $v = (Get-ItemProperty "$hive\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\$kind" -ErrorAction SilentlyContinue).$name
+  if ($v -and ($v[0] % 2) -eq 1) { 'Disabled' } else { 'Enabled' }
+}
+$rows = foreach ($s in Get-CimInstance Win32_StartupCommand) {
+  $hive = if ($s.Location -like 'HKLM*') { 'HKLM:' } elseif ($s.Location -like 'HKU\\*') { 'Registry::HKEY_USERS\\' + ($s.Location -split '\\\\')[1] } else { $null }
+  $kind = if ($s.Location -like '*Run*') { if ($s.Location -like '*Wow6432Node*') { 'Run32' } else { 'Run' } } else { 'StartupFolder' }
+  $state = if ($kind -eq 'StartupFolder') {
+    $h = if ($s.User -match 'Public|All Users') { 'HKLM:' } else { try { 'Registry::HKEY_USERS\\' + (New-Object System.Security.Principal.NTAccount($s.User)).Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { $null } }
+    if ($h) { Approved $h (Split-Path $s.Command -Leaf) 'StartupFolder' } else { '' }
+  } elseif ($hive) { Approved $hive $s.Name $kind } else { '' }
+  [pscustomobject]@{ Name = $s.Name; Status = $state; User = $s.User; Command = $s.Command; Location = $s.Location }
+}
+$rows | Sort-Object User, Name | Format-Table -AutoSize -Wrap Name, Status, User, Command
+"$(@($rows).Count) startup item(s); $(@($rows | Where-Object Status -eq 'Disabled').Count) disabled."`,
+  },
 ];
