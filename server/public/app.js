@@ -224,8 +224,9 @@ async function shell(tid, page, fn) {
 // The header and tabs of one customer (provider staff).
 async function customerFrame(main, t, page, admin) {
   const prov = state.me.provider?.id;
-  const feats = await api('GET', `/api/t/${t.id}/features`).catch(() => null);
+  const [feats, prof] = await Promise.all([api('GET', `/api/t/${t.id}/features`).catch(() => null), api('GET', `/api/t/${t.id}/profile`).catch(() => null)]);
   const tabs = customerTabs(t, admin);
+  const addr = prof ? [prof.address, [prof.city, prof.state].filter(Boolean).join(', ') + (prof.zip ? ` ${prof.zip}` : '')].map((x) => (x || '').trim()).filter(Boolean).join(', ') : '';
   const cur = tabs.find(([p, , , subs]) => p === page || subs?.includes(page))?.[0];
   const subs = cur && SUBTABS[cur];
   main.append(
@@ -234,7 +235,11 @@ async function customerFrame(main, t, page, admin) {
       h('div', { class: 'cf-title' }, t.canManageLogo
         ? h('button', { class: 'cf-logo-btn', title: t.logo ? 'Change logo' : 'Add a logo', onclick: () => logoModal(t) }, orgBadge(t.id, t.name, t.logo, 'cf-avatar'), h('span', { class: 'cf-logo-edit' }, t.logo ? '✎' : '+'))
         : orgBadge(t.id, t.name, t.logo, 'cf-avatar'),
-        h('div', {}, h('h1', {}, t.name), h('div', { class: 'sub' }, t.isProvider ? 'Your organization' : `Customer · ${t.stats.online} of ${t.stats.nodes} devices online`))),
+        h('div', {}, h('h1', {}, t.name), h('div', { class: 'sub' }, t.isProvider ? 'Your organization' : `Customer · ${t.stats.online} of ${t.stats.nodes} devices online`)),
+        prof?.phone || addr ? h('div', { class: 'cf-contact' },
+          prof?.phone ? h('div', {}, phoneLink(prof.phone)) : null,
+          addr ? h('div', {}, h('a', { href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(addr)}`, target: '_blank', rel: 'noopener noreferrer', class: 'cf-addr', title: 'Open in Google Maps' }, '📍 ', addr)) : null)
+          : h('button', { class: 'linkbtn cf-addinfo', onclick: () => profileModal(t, prof || {}) }, '+ Add phone and address')),
       h('div', { class: 'row' },
         feats && customerPills({ id: t.id, name: t.name, services: feats.counts }, feats.canChange, () => render(), feats.services),
         h('button', { class: 'sm', title: `Windows installer (.msi) for ${t.name}`, onclick: action(() => downloadInstaller(t.id)) }, 'Download installer'),
