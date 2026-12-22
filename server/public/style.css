@@ -555,3 +555,8 @@ tr.cx-row > td { background: #f8fafc; padding: 14px 18px 18px 52px !important; c
 .cx-notes { max-height: 160px; overflow: auto; font-size: 13.5px; }
 a.tel { font-weight: 600; text-decoration: none; }
 a.tel:hover { text-decoration: underline; }
+/* phone + address next to the customer's name */
+.cf-contact { margin-left: 18px; padding-left: 18px; border-left: 1px solid var(--line); font-size: 14px; line-height: 1.7; }
+.cf-addr { color: var(--ink); text-decoration: none; }
+.cf-addr:hover { color: var(--accent); text-decoration: underline; }
+.cf-addinfo { margin-left: 18px; font-weight: 500; color: var(--accent); }
