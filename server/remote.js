@@ -76,6 +76,7 @@ function install(deps) {
       nodeId: t.node_id, nodeName: t.node_name || null, address: addressOf(t), os: t.node_os || '',
       online: t.node_id ? !!t.node_last_seen && U.now() - t.node_last_seen < GATEWAY_ONLINE_MS && !t.node_disabled : null,
       mine: !!t.node_id && t.node_user_id === user.id,
+      accessedAt: db.get('SELECT MAX(COALESCE(connected_at, requested_at)) AS a FROM rd_sessions WHERE target_id = ?', t.id)?.a || null,
       ...(admin || (t.node_id && t.node_user_id === user.id) ? {
         username: t.username, domain: t.domain, hasSecret: !!t.secret_enc, options: o, allow: JSON.parse(t.allow),
       } : {}),

@@ -53,6 +53,7 @@ function install(deps) {
         id: n.id, name: n.name, os: n.os, mine: n.user_id === req.user.id, disabled: !!n.disabled,
         online: !!n.last_seen && U.now() - n.last_seen < AGENT_SEEN_MS, remote: features(n.id, p.tid).remote,
         available: capable(n.id) && !n.disabled && features(n.id, p.tid).remote,
+        accessedAt: db.get('SELECT MAX(COALESCE(connected_at, requested_at)) AS a FROM screen_sessions WHERE node_id = ?', n.id)?.a || null,
       })),
     };
   });
