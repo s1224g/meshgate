@@ -1446,7 +1446,7 @@ function backupConsole(t, groups, opts) {
         const old = m.agentVersion && opts.latestAgent && m.agentVersion !== opts.latestAgent;
         rows.push(h('tr', { class: `bk-row ${bkUI.sel.has(k) ? 'sel' : ''}` },
           h('td', { class: 'bk-cb' }, check([k])),
-          h('td', {}, h('div', { class: 'name' }, m.name), h('div', { class: 'sub' }, m.removed ? 'removed' : m.os || '')),
+          h('td', {}, h('button', { class: 'bk-namelink', title: 'Open this computer\'s backup', onclick: () => deviceBackupView(ctx(g), m, { onClose: reload }) }, m.name), h('div', { class: 'sub' }, m.removed ? 'removed' : m.os || '')),
           h('td', {}, m.removed ? h('span', { class: 'sub' }, '—') : h('span', { class: 'bk-online' }, h('span', { class: `dot ${m.online ? 'on' : ''}` }), m.online ? 'Online' : 'Offline')),
           h('td', {}, h('span', { class: `bk-state ${cls}` }, label), st ? h('div', { class: 'sub bk-why', title: st }, st) : null),
           h('td', {}, m.storageBytes != null ? fmtBytes(m.storageBytes) : m.hasBackups && opts.storage ? h('span', { class: 'sub', title: 'Counted every few hours' }, 'counting…') : h('span', { class: 'sub' }, '—')),
@@ -1508,17 +1508,6 @@ async function backupPage(main, t, admin) {
   const groups = all ? all.groups : [{ id: t.id, name: t.name, machines: d.machines, plans: d.plans.length }];
   main.append(backupConsole(t, groups, { storage: d.storage, resticOnServer: d.resticOnServer, latestAgent: d.latestAgent, provider: !!all, thisNodes: nodes }));
 
-  // Plans
-  main.append(h('h2', { style: 'margin:6px 0 10px' }, all ? `Plans for ${t.name}` : 'Plans'));
-  main.append(d.plans.length ? h('div', { class: 'rdgrid', style: 'margin-bottom:22px' }, d.plans.map((p) => h('div', { class: 'rdcard' },
-    h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:nowrap' }, h('div', { class: 'name' }, p.name), !p.enabled && h('span', { class: 'chip' }, 'paused')),
-    h('div', { class: 'sub mono', style: 'white-space:pre-line' }, p.paths.join('\n')),
-    h('div', { class: 'sub' }, `${fmtSchedule(p.schedule)} · keep ${fmtRetention(p.retention)}`),
-    h('div', { class: 'sub' }, `${p.nodeIds.length} machine${p.nodeIds.length === 1 ? '' : 's'}`),
-    h('div', { class: 'row', style: 'margin-top:auto;padding-top:10px' }, h('button', { onclick: () => planModal(t, p, nodes) }, 'Edit')))))
-    : h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, h('div', { class: 'empty' }, h('p', {}, 'No backup plans yet. A plan says which folders to back up, how often, how long to keep backups, and on which machines.'),
-      h('button', { class: 'primary', onclick: () => planModal(t, null, nodes) }, 'Create a plan'))));
-
   // Activity
   main.append(h('h2', { style: 'margin:0 0 10px' }, 'Recent activity'), h('div', { class: 'tablewrap' }, d.runs.length ? h('table', {},
     h('thead', {}, h('tr', {}, ['When', 'Machine', 'What', 'Status', 'Details'].map((x) => h('th', {}, x)))),
@@ -1531,6 +1520,155 @@ async function backupPage(main, t, admin) {
       h('td', { class: 'sub' }, r.message || (r.kind === 'backup' && r.filesTotal != null ? `${r.filesTotal} files, ${fmtBytes(r.bytesAdded)} new` : r.filesRestored != null ? `${r.filesRestored} files restored` : ''))))))
     : h('div', { class: 'empty' }, 'Nothing yet.')));
   state.timer = setInterval(() => { if (!modal.open) render(); }, 20_000);
+}
+
+// ---------- One computer's backup, IDrive-style: Backup / Restore / Scheduler / Settings / View Logs ----------
+const dbUI = { tab: 'backup' };
+async function deviceBackupView(t, m, opts = {}) {
+  const root = h('div', { class: 'dbv' }, h('div', { class: 'sub' }, 'Loading…'));
+  modal.classList.add('wide');
+  openModal(m.name, root);
+  let changed = false, editing = null;
+  modal.addEventListener('close', () => { modal.classList.remove('wide'); if (changed) (opts.onClose || render)(); }, { once: true });
+  const err = h('div');
+  async function load() {
+    const [d, nodes, runs] = await Promise.all([
+      api('GET', `/api/t/${t.id}/backup`), api('GET', `/api/t/${t.id}/nodes`),
+      api('GET', `/api/t/${t.id}/backup/machines/${m.id}/runs`).catch(() => []),
+    ]);
+    const mm = d.machines.find((x) => x.id === m.id) || m;
+    const pickNodes = nodes.filter((x) => x.managed).map((x) => ({ ...x, available: !!d.machines.find((y) => y.id === x.id)?.available }));
+    return { d, mm, runs, pickNodes, plans: d.plans.filter((p) => p.nodeIds.includes(m.id)) };
+  }
+  const shared = (p) => (p.nodeIds.length > 1 ? h('div', { class: 'dbv-note' }, `This plan also backs up ${p.nodeIds.length - 1} other computer${p.nodeIds.length > 2 ? 's' : ''}; changes here apply to them too.`) : null);
+  const save = async (p, body, msg) => { await api('PATCH', `/api/t/${t.id}/backup/plans/${p.id}`, body); changed = true; toast(msg || 'Saved'); };
+  const lastOk = (runs, p) => runs.find((r) => r.kind === 'backup' && r.planId === p.id && (r.status === 'success' || r.status === 'warning') && r.filesTotal != null);
+
+  async function draw() {
+    let x;
+    try { x = await load(); } catch (e) { root.replaceChildren(h('div', { class: 'err' }, e.message)); return; }
+    const { d, mm, runs, pickNodes, plans } = x;
+    const why = mm.state === 'blocked' ? 'Backup is switched off for this computer (its Backup icon on Devices).' : !d.storage ? 'Backup storage is not set up yet.' : !mm.available ? `${m.name} is offline, so it can't back up right now.` : '';
+    const busy = mm.state === 'running';
+    const TABS = [['backup', 'Backup'], ['restore', 'Restore'], ['scheduler', 'Scheduler'], ['settings', 'Settings'], ['logs', 'View Logs']];
+    const tabs = h('div', { class: 'dbv-tabs' }, TABS.map(([k, l]) => h('button', { class: `dbv-tab ${dbUI.tab === k ? 'on' : ''}`, onclick: () => { dbUI.tab = k; editing = null; draw(); } }, l)));
+    const backUp = h('button', { class: 'primary', disabled: !!why || busy || !plans.some((p) => p.enabled), title: why || (!plans.length ? 'Choose folders first (Change…)' : ''),
+      onclick: action(async () => { const r = await api('POST', `/api/t/${t.id}/backup/machines/${m.id}/run`, {}); changed = true; toast(`Backup started: ${r.plans.join(', ')}`); setTimeout(draw, 2500); }, err) }, busy ? 'Backing up…' : 'Back up now');
+    const stopBtn = busy ? h('button', { onclick: action(async () => { await api('POST', `/api/t/${t.id}/backup/machines/${m.id}/cancel`, {}); changed = true; toast('Stopping the backup'); setTimeout(draw, 3000); }, err) }, 'Stop') : null;
+    let body;
+
+    if (dbUI.tab === 'backup') {
+      const where = !d.storage ? 'not set up' : d.storage.kind === 'disk' ? 'SBS server disk' : 'SBS cloud backup storage';
+      const rows = [];
+      let files = 0, bytes = 0, counted = false;
+      for (const p of plans) {
+        const ok = lastOk(runs, p);
+        if (ok) { files += ok.filesTotal || 0; bytes += ok.bytesTotal || 0; counted = true; }
+        if (plans.length > 1) rows.push(h('div', { class: 'dbv-plan' }, h('b', {}, p.name), h('span', { class: 'sub' }, ` · ${fmtSchedule(p.schedule)}${p.enabled ? '' : ' · paused'}`), h('span', { style: 'flex:1' }),
+          ok ? h('span', { class: 'sub' }, `${ok.filesTotal.toLocaleString()} files · ${fmtBytes(ok.bytesTotal)}`) : null,
+          h('button', { class: 'sm ghost', onclick: () => { editing = p.id; draw(); } }, 'Change…')));
+        p.paths.forEach((path) => rows.push(h('div', { class: 'dbv-row' }, h('span', { class: 'dbv-folder' }, '📁'), h('span', { class: 'dbv-path' }, path),
+          plans.length === 1 && p.paths.length === 1 && ok ? [h('span', { class: 'dbv-num' }, `${ok.filesTotal.toLocaleString()} files`), h('span', { class: 'dbv-num' }, fmtBytes(ok.bytesTotal))] : null)));
+        if (p.excludes.length) rows.push(h('div', { class: 'dbv-row sub', style: 'padding-left:34px' }, `Skipping: ${p.excludes.join(', ')}`));
+      }
+      // Change…: folder picker for one plan (or a new plan for this computer).
+      let editor = null;
+      if (editing) {
+        const p = plans.find((q) => q.id === editing) || null;
+        const paths = h('textarea', { rows: 3 }, (p?.paths || ['C:\\Users']).join('\n'));
+        const excludes = h('textarea', { rows: 2 }, (p?.excludes || ['*.tmp', '**\\AppData\\Local\\Temp']).join('\n'));
+        const chosen = h('div', { class: 'chips' });
+        const drawChosen = () => {
+          const list = paths.value.split('\n').map((v) => v.trim()).filter(Boolean);
+          chosen.replaceChildren(...(list.length ? list.map((v) => h('span', { class: 'chip pathchip' }, v, h('button', { type: 'button', class: 'ghost', title: 'Remove', onclick: () => { paths.value = list.filter((y) => y !== v).join('\n'); drawChosen(); picker.redraw(); } }, '✕'))) : [h('span', { class: 'sub' }, 'Nothing chosen yet.')]));
+        };
+        const picker = folderPicker(t, pickNodes, () => [m.id], paths, excludes, drawChosen);
+        paths.addEventListener('input', () => { drawChosen(); picker.redraw(); });
+        drawChosen();
+        editor = h('div', { class: 'dbv-editor' }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('b', {}, p ? `Folders for ${p.name}` : `Choose folders to back up on ${m.name}`), picker.openBtn),
+          shared(p || { nodeIds: [] }), chosen, picker.panel,
+          h('details', { style: 'margin-top:8px' }, h('summary', { class: 'small' }, 'Type paths and skip patterns'), h('div', { class: 'field' }, h('label', {}, 'Folders'), paths), h('div', { class: 'field' }, h('label', {}, 'Skip'), excludes)),
+          h('div', { class: 'row', style: 'margin-top:10px' },
+            h('button', { class: 'primary', onclick: action(async () => {
+              if (p) await save(p, { paths: paths.value, excludes: excludes.value }, 'Folders saved');
+              else { await api('POST', `/api/t/${t.id}/backup/plans`, { name: `${m.name} backup`, paths: paths.value, excludes: excludes.value, nodeIds: [m.id], schedule: { type: 'daily', at: '22:00' } }); changed = true; toast('Folders saved; backs up daily at 10 PM (change it under Scheduler)'); }
+              editing = null; draw();
+            }, err) }, 'Save'),
+            h('button', { onclick: () => { editing = null; draw(); } }, 'Cancel')));
+        setTimeout(() => { if (!picker.panel.isConnected) return; picker.openBtn.click(); }, 0);
+      }
+      body = h('div', {},
+        h('div', { class: 'dbv-to' }, h('span', {}, 'Backup files to'), h('label', { class: 'dbv-radio' }, h('input', { type: 'radio', checked: true, disabled: true }), h('span', {}, where))),
+        h('div', { class: 'dbv-box' }, h('div', { class: 'dbv-boxhead' }, 'Files / folders for online backup'),
+          editor || h('div', { class: 'dbv-list' }, rows.length ? rows : h('div', { class: 'empty' }, h('p', {}, 'No folders chosen for this computer yet.'), h('p', { class: 'sub' }, 'Click Change… to pick folders.'))),
+          !editor ? h('div', { class: 'dbv-foot' },
+            h('button', { class: 'dbv-change', onclick: () => { editing = plans[0]?.id || 'new'; draw(); } }, 'Change …'),
+            h('b', {}, counted ? `Total: ${files.toLocaleString()} files / ${fmtBytes(bytes)}` : plans.length ? 'Total: counted after the first backup' : ''),
+            mm.storageBytes != null ? h('span', { class: 'sub' }, `Stored: ${fmtBytes(mm.storageBytes)}`) : null,
+            h('span', { style: 'flex:1' }), stopBtn, backUp,
+            h('button', { onclick: () => { dbUI.tab = 'scheduler'; draw(); } }, 'Schedule')) : null,
+          h('div', { class: 'dbv-next' }, `Next Scheduled Event: ${bkNext(mm)}`,
+            mm.last?.at ? h('span', { class: 'sub', style: 'margin-left:16px' }, `Last backup: ${fmtWhen(mm.last.at)} · `, runChip(mm.last.status || '')) : null)),
+        why ? h('div', { class: 'sub', style: 'margin-top:8px' }, why) : null);
+    } else if (dbUI.tab === 'restore') {
+      const restores = runs.filter((r) => r.kind === 'restore').slice(0, 10);
+      body = h('div', {},
+        h('p', {}, mm.hasBackups ? 'Pick a backup, browse its folders and restore files or folders, to this computer or another one.' : 'There are no backups of this computer yet.'),
+        h('button', { class: 'primary', disabled: !mm.hasBackups || !d.resticOnServer, title: d.resticOnServer ? '' : 'restic is not installed on the server',
+          onclick: () => { modal.classList.remove('wide'); browseModal(t, m, d.machines); } }, 'Browse backups and restore…'),
+        restores.length ? h('div', { class: 'tablewrap', style: 'margin-top:16px' }, h('table', {}, h('thead', {}, h('tr', {}, ['When', 'What', 'Status', 'Details'].map((c) => h('th', {}, c)))),
+          h('tbody', {}, restores.map((r) => h('tr', {}, h('td', { class: 'sub' }, fmtDate(r.startedAt || r.createdAt)), h('td', {}, `${showPath(r.item || '')} → ${r.target || ''}`), h('td', {}, runChip(r.status)), h('td', { class: 'sub' }, r.message || (r.filesRestored != null ? `${r.filesRestored} files` : ''))))))) : null);
+    } else if (dbUI.tab === 'scheduler') {
+      body = h('div', {}, plans.length ? plans.map((p) => {
+        const kind = h('select', { style: 'width:auto' }, h('option', { value: 'daily', selected: p.schedule.type === 'daily' }, 'Daily at'), h('option', { value: 'hours', selected: p.schedule.type === 'hours' }, 'Every … hours'));
+        const at = h('input', { type: 'time', value: p.schedule.at || '22:00', style: 'width:auto' });
+        const every = h('input', { type: 'number', min: 1, max: 24, value: p.schedule.every || 4, style: 'width:80px' });
+        const on = h('input', { type: 'checkbox', checked: p.enabled });
+        const sync = () => { at.style.display = kind.value === 'daily' ? '' : 'none'; every.style.display = kind.value === 'hours' ? '' : 'none'; };
+        kind.addEventListener('change', sync); sync();
+        return h('div', { class: 'card' }, h('h2', { style: 'margin-top:0' }, p.name), shared(p),
+          h('div', { class: 'row' }, kind, at, every, h('span', { class: 'sub' }, "in the computer's own time zone")),
+          h('label', { class: 'check', style: 'margin-top:10px' }, on, h('span', {}, 'Scheduled backups are on')),
+          h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'primary', onclick: action(async () => {
+            await save(p, { schedule: kind.value === 'daily' ? { type: 'daily', at: at.value } : { type: 'hours', every: +every.value }, enabled: on.checked }, 'Schedule saved'); draw();
+          }, err) }, 'Save')));
+      }) : h('div', { class: 'empty' }, h('p', {}, 'Choose folders first (Backup tab → Change …); then set when it runs here.')),
+      h('div', { class: 'sub' }, `Next: ${bkNext(mm)}. A computer that is off at that time catches up when it comes back.`));
+    } else if (dbUI.tab === 'settings') {
+      body = h('div', {}, plans.length ? plans.map((p) => {
+        const name = h('input', { type: 'text', value: p.name });
+        const rt = p.retention;
+        const keep = (v) => h('input', { type: 'number', min: 0, max: 366, value: v, style: 'width:80px' });
+        const kd = keep(rt.daily), kw = keep(rt.weekly), km = keep(rt.monthly);
+        const ex = h('textarea', { rows: 3 }, p.excludes.join('\n'));
+        return h('div', { class: 'card' }, shared(p),
+          h('div', { class: 'field' }, h('label', {}, 'Plan name'), name),
+          h('div', { class: 'field' }, h('label', {}, 'Keep backups'), h('div', { class: 'row' }, kd, 'daily', kw, 'weekly', km, 'monthly'), h('div', { class: 'hint' }, 'Older backups are removed by the server, never by the computer.')),
+          h('div', { class: 'field' }, h('label', {}, 'Skip files and folders'), ex, h('div', { class: 'hint' }, 'One per line, for example *.tmp or C:\\Users\\*\\AppData')),
+          h('div', { class: 'row' },
+            h('button', { class: 'primary', onclick: action(async () => { await save(p, { name: name.value, excludes: ex.value, retention: { daily: +kd.value, weekly: +kw.value, monthly: +km.value } }); draw(); }, err) }, 'Save'),
+            p.nodeIds.length > 1
+              ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Stop backing up ${m.name} with "${p.name}"? Backups already made are kept.`)) return; await save(p, { nodeIds: p.nodeIds.filter((id) => id !== m.id) }, 'Removed from the plan'); draw(); }, err) }, 'Remove this computer from the plan')
+              : h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete the plan "${p.name}"? Backups already made are kept.`)) return; await api('DELETE', `/api/t/${t.id}/backup/plans/${p.id}`); changed = true; toast('Plan deleted'); draw(); }, err) }, 'Delete plan')));
+      }) : h('div', { class: 'empty' }, 'No backup plan for this computer yet.'),
+      h('div', { class: 'sub' }, `Agent ${mm.agentVersion || '—'} · ${m.os || ''}`));
+    } else {
+      body = runs.length ? h('div', { class: 'tablewrap', style: 'max-height:55vh;overflow:auto' }, h('table', {},
+        h('thead', {}, h('tr', {}, ['When', 'What', 'Status', 'Files', 'Details'].map((c) => h('th', {}, c)))),
+        h('tbody', {}, runs.map((r) => h('tr', {},
+          h('td', { class: 'sub', style: 'white-space:nowrap' }, fmtDate(r.startedAt || r.createdAt)),
+          h('td', {}, r.kind === 'backup' ? `Backup · ${r.plan || ''}` : `Restore ${showPath(r.item || '')}`, r.requestedBy && r.requestedBy !== 'schedule' ? h('div', { class: 'sub' }, `by ${r.requestedBy}`) : null),
+          h('td', {}, runChip(r.status)),
+          h('td', { class: 'sub' }, r.filesTotal != null ? `${r.filesTotal.toLocaleString()} (${fmtBytes(r.bytesAdded || 0)} new)` : r.filesRestored != null ? `${r.filesRestored} restored` : ''),
+          h('td', { class: 'sub' }, r.message || '')))))) : h('div', { class: 'empty' }, 'No backups or restores yet.');
+    }
+    root.replaceChildren(
+      h('div', { class: 'dbv-top' }, osIcon(m.os), h('span', { class: 'dbv-ver' }, `Agent ${mm.agentVersion || '—'}`),
+        h('span', { class: `chip ${mm.online ? 'ok' : ''}`, style: 'margin-left:8px' }, mm.online ? 'Online' : 'Offline'), t.name ? h('span', { class: 'sub', style: 'margin-left:auto' }, t.name) : null),
+      tabs, err, body);
+    if (busy && root.isConnected && !editing) setTimeout(() => { if (root.isConnected && !editing) draw(); }, 8000);
+  }
+  draw();
 }
 
 // Folder picker: browse a machine's folders through its agent and tick what to back up.
