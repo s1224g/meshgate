@@ -3207,7 +3207,15 @@ async function remotePage(main, t, admin) {
   const ctx = (o) => (o.id === t.id ? t : { id: o.id, name: o.name });
   const connectFor = (r) => {
     const opts = [];
-    if (r.screen) opts.push({ label: 'Screen sharing', icon: 'remote', ok: r.screen.available, why: r.screen.remote === false ? 'Remote is off for this device' : r.screen.online ? 'Update its agent to enable screen sharing' : 'Offline', go: () => openScreen(ctx(r.org), r.screen) });
+    if (r.screen) opts.push({ label: 'Screen sharing', icon: 'remote', ok: r.screen.available,
+      why: r.screen.disabled ? 'This device is disabled' : r.screen.remote === false ? 'Remote is switched off for this device' : !r.screen.online ? 'Offline' : 'Waiting for its agent (update the agent if this stays)',
+      fix: r.screen.remote === false && !r.screen.disabled ? async () => {
+        if (!confirm(`Switch on Remote for ${r.name}? Remote is a billed service.`)) return;
+        await api('PUT', `/api/t/${r.org.id}/nodes/${r.screen.id}/features`, { remote: true });
+        toast(`Remote is on for ${r.name}. Connect will be ready in a few seconds.`);
+        render(); setTimeout(() => { if (location.hash.endsWith('/remote')) render(); }, 6000);
+      } : null,
+      go: () => openScreen(ctx(r.org), r.screen) });
     for (const x of r.targets) opts.push({ label: x.protocol.toUpperCase(), icon: 'devices', ok: !!r.rd.gateway?.online, why: r.rd.gateway ? 'The remote desktop gateway is offline' : 'No remote desktop gateway yet (Settings)', go: () => openRemote(ctx(r.org), x) });
     return opts;
   };
@@ -3237,9 +3245,11 @@ async function remotePage(main, t, admin) {
       const opts = connectFor(r), first = opts.find((o) => o.ok) || opts[0];
       return h('tr', { class: `rc-row ${rpUIr.sel.has(r.key) ? 'sel' : ''}` },
         h('td', { class: 'rc-cb' }, box),
-        h('td', {}, h('div', { class: 'rc-name' }, osIcon(r.os), h('span', {}, r.name, all ? h('span', { class: 'rc-org' }, ` (${r.org.name})`) : null))),
+        h('td', {}, h('div', { class: 'rc-name' }, osIcon(r.os), h('div', {}, h('span', {}, r.name, all ? h('span', { class: 'rc-org' }, ` (${r.org.name})`) : null),
+          first && !first.ok ? h('div', { class: 'rc-why' }, first.why) : null))),
         h('td', { class: 'rc-connect' },
-          first ? h('button', { class: 'rc-btn', disabled: !first.ok, title: first.ok ? `Connect: ${first.label}` : first.why, onclick: first.go }, 'Connect') : null,
+          first && !first.ok && first.fix ? h('button', { class: 'rc-btn', title: first.why, onclick: action(first.fix) }, 'Turn on Remote')
+            : first ? h('button', { class: 'rc-btn', disabled: !first.ok, title: first.ok ? `Connect: ${first.label}` : first.why, onclick: first.go }, 'Connect') : null,
           ...opts.filter((o) => o !== first).map((o) => h('button', { class: 'rc-ibtn', disabled: !o.ok, title: o.ok ? `Connect with ${o.label}` : `${o.label}: ${o.why}`, onclick: o.go }, icon(o.icon), h('span', {}, o.label === 'Screen sharing' ? 'Screen' : o.label)))),
         h('td', {}, r.online === null ? h('span', { class: 'sub' }, 'LAN') : h('span', { class: 'rc-status' }, h('span', { class: `rc-dot ${r.online ? 'on' : ''}` }), r.online ? 'Online' : 'Offline')),
         h('td', { class: 'rc-acc' }, r.accessedAt ? ago(r.accessedAt) : h('span', { class: 'sub' }, '—'),
