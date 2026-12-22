@@ -682,6 +682,7 @@ function install(deps) {
   return {
     usage,
     rest,
+    machinesOf: (tid) => machinesOf(tid, tenantPlans(tid), cachedRepoBytes()),
     staleCheck,
     shutdown: () => clearInterval(timer),
     whenRetentionIdle: async () => { while (retentionBusy || retentionQueue.length) await new Promise((r) => setTimeout(r, 50)); },

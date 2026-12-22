@@ -2175,9 +2175,112 @@ function policyModal(pol, catLabels) {
     }, err) }, 'Save'));
 }
 
-async function reportsPage(main) {
-  main.append(header('Reports', 'Device inventory, patch and backup status, tickets and time, and a monthly summary per customer.'),
-    h('div', { class: 'empty' }, h('p', {}, 'Reports are being built and arrive in an upcoming update.')));
+// ---------- Reports ----------
+const rpUI = { tab: 'inventory', tenant: '', from: '', to: '', month: '', problems: false };
+async function reportsPage(main, t) {
+  const orgs = (await api('GET', '/api/provider/customers').catch(() => ({ customers: [] }))).customers;
+  const all = [{ id: t.id, name: `${t.name} (your organization)` }, ...orgs];
+  const today = new Date(), iso = (x) => x.toISOString().slice(0, 10);
+  if (!rpUI.from) { rpUI.from = iso(new Date(today.getFullYear(), today.getMonth(), 1)); rpUI.to = iso(today); rpUI.month = iso(today).slice(0, 7); }
+  main.append(h('div', { class: 'no-print' }, header('Reports', 'Device inventory, patch and backup status, tickets and time, and a monthly summary to send to a customer.')));
+  const TABS = [['inventory', 'Device inventory'], ['health', 'Patch & backup status'], ['tickets', 'Tickets & time'], ['summary', 'Customer summary']];
+  main.append(h('div', { class: 'bk-tabs no-print', style: 'margin-bottom:14px' }, TABS.map(([k, l]) => h('button', { class: `bk-tab ${rpUI.tab === k ? 'on' : ''}`, onclick: () => { rpUI.tab = k; render(); } }, l))));
+  const cust = h('select', { style: 'width:auto' }, rpUI.tab !== 'summary' ? h('option', { value: '' }, 'All customers') : null, all.map((c) => h('option', { value: c.id, selected: c.id === rpUI.tenant }, c.name)));
+  if (rpUI.tab === 'summary' && !rpUI.tenant) rpUI.tenant = orgs[0]?.id || t.id;
+  cust.value = rpUI.tenant;
+  cust.addEventListener('change', () => { rpUI.tenant = cust.value; render(); });
+  const q = (extra = {}) => new URLSearchParams(Object.fromEntries(Object.entries({ tenant: rpUI.tenant, ...extra }).filter(([, v]) => v !== '' && v != null))).toString();
+  const csvBtn = (path, extra) => h('a', { class: 'btn', href: `/api/reports/${path}?${q({ ...extra, format: 'csv' })}` }, '⬇ Export CSV');
+  const bar = h('div', { class: 'row no-print', style: 'gap:8px;margin-bottom:12px' }, cust);
+  const out = h('div');
+  main.append(bar, out);
+  const num = (v, cls) => (v ? h('span', { class: `chip ${cls}` }, String(v)) : h('span', { class: 'sub' }, '0'));
+
+  if (rpUI.tab === 'inventory') {
+    const d = await api('GET', `/api/reports/inventory?${q()}`);
+    bar.append(h('span', { class: 'sub' }, `${d.rows.length} devices`), h('span', { style: 'flex:1' }), csvBtn('inventory'));
+    out.append(h('div', { class: 'tablewrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Device', 'Customer', 'OS', 'Address', 'Agent', 'CPU', 'Memory', 'Disk (free)', 'Uptime', 'Last seen'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, d.rows.map((r) => h('tr', {},
+        h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${r.online ? 'on' : ''}` }), r.name), r.hostname && r.hostname !== r.name ? h('div', { class: 'sub' }, r.hostname) : null),
+        h('td', {}, r.customer), h('td', { class: 'sub' }, r.os || ''), h('td', { class: 'mono sub' }, r.ip),
+        h('td', { class: 'sub' }, r.managed ? r.agentVersion || 'yes' : 'no agent'),
+        h('td', { class: 'sub' }, r.cores ? `${r.cores} cores` : '—'), h('td', { class: 'sub' }, r.memGB ? `${r.memGB} GB` : '—'),
+        h('td', { class: 'sub' }, r.diskGB ? `${r.diskGB} GB (${r.diskFreeGB} free)` : '—'), h('td', { class: 'sub' }, r.uptimeDays != null ? `${r.uptimeDays} d` : '—'),
+        h('td', { class: 'sub' }, r.online ? 'Online' : r.lastSeen ? ago(r.lastSeen) : 'never')))))));
+  }
+
+  if (rpUI.tab === 'health') {
+    const prob = h('input', { type: 'checkbox', checked: rpUI.problems });
+    prob.addEventListener('change', () => { rpUI.problems = prob.checked; render(); });
+    const d = await api('GET', `/api/reports/health?${q({ problems: rpUI.problems ? '1' : '' })}`);
+    bar.append(h('label', { class: 'check', style: 'margin:0' }, prob, h('span', {}, 'Only devices that need attention')), h('span', { class: 'sub' }, `${d.rows.length} devices`), h('span', { style: 'flex:1' }), csvBtn('health', { problems: rpUI.problems ? '1' : '' }));
+    const BK = { ok: ['ok', 'OK'], running: ['run', 'Backing up'], failure: ['bad', 'Failed'], canceled: ['', 'Canceled'], notProtected: ['warn', 'Not protected'], blocked: ['off', 'Off'] };
+    out.append(h('div', { class: 'tablewrap' }, d.rows.length ? h('table', {},
+      h('thead', {}, h('tr', {}, ['Device', 'Customer', 'Patches', 'Security', 'Critical', 'Other', 'Apps', 'Restart', 'Backup', 'Last good backup'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, d.rows.map((r) => { const [pc, pl] = PATCH_STATUS[r.patch.status] || ['', r.patch.status]; const [bc, bl] = r.backup ? (r.backup.on ? BK[r.backup.state] || ['', r.backup.state] : BK.blocked) : ['off', 'n/a'];
+        return h('tr', {},
+          h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${r.online ? 'on' : ''}` }), r.name), h('div', { class: 'sub' }, r.os || '')),
+          h('td', {}, r.customer),
+          h('td', {}, h('span', { class: `bk-state ${pc}` }, pl)), h('td', {}, num(r.patch.security, 'bad')), h('td', {}, num(r.patch.critical, 'bad')), h('td', {}, num(r.patch.other, 'warn')), h('td', {}, num(r.patch.apps, '')),
+          h('td', {}, r.patch.rebootPending ? h('span', { class: 'chip warn' }, 'pending') : h('span', { class: 'sub' }, '—')),
+          h('td', {}, h('span', { class: `bk-state ${bc}` }, bl), r.backup?.message && r.backup.state === 'failure' ? h('div', { class: 'sub bk-why', title: r.backup.message }, r.backup.message) : null),
+          h('td', { class: 'sub' }, r.backup?.lastSuccessAt ? fmtWhen(r.backup.lastSuccessAt) : '—'));
+      }))) : h('div', { class: 'empty' }, rpUI.problems ? 'Nothing needs attention. 🎉' : 'No devices.')));
+  }
+
+  if (rpUI.tab === 'tickets') {
+    const from = h('input', { type: 'date', value: rpUI.from, style: 'width:auto' }), to = h('input', { type: 'date', value: rpUI.to, style: 'width:auto' });
+    for (const el of [from, to]) el.addEventListener('change', () => { rpUI.from = from.value; rpUI.to = to.value; render(); });
+    const d = await api('GET', `/api/reports/tickets?${q({ from: rpUI.from, to: rpUI.to })}`);
+    bar.append(h('span', { class: 'sub' }, 'From'), from, h('span', { class: 'sub' }, 'to'), to, h('span', { style: 'flex:1' }), csvBtn('tickets', { from: rpUI.from, to: rpUI.to }));
+    const tt = d.totals;
+    out.append(h('div', { class: 'stats' }, [['Tickets opened', tt.opened], ['Tickets resolved', tt.closed], ['Hours worked', tt.hours], ['Billable', `${tt.billableHours} h · ${tt.amount.toFixed(2)}`]]
+      .map(([l, n]) => h('div', { class: 'stat' }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))),
+    h('div', { class: 'grid2' },
+      h('div', {}, h('h2', {}, 'By customer'), h('div', { class: 'tablewrap' }, d.customers.length ? h('table', {},
+        h('thead', {}, h('tr', {}, ['Customer', 'Opened', 'Resolved', 'Open now', 'Hours', 'Billable', 'Amount'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, d.customers.map((c) => h('tr', {}, h('td', { class: 'name' }, c.customer), h('td', {}, c.opened), h('td', {}, c.closed), h('td', {}, c.openNow), h('td', {}, c.hours), h('td', {}, c.billableHours), h('td', {}, c.amount.toFixed(2))))))
+        : h('div', { class: 'empty' }, 'Nothing in this period.'))),
+      h('div', {}, h('h2', {}, 'By technician'), h('div', { class: 'tablewrap' }, d.technicians.length ? h('table', {},
+        h('thead', {}, h('tr', {}, ['Technician', 'Entries', 'Hours', 'Billable', 'Amount'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, d.technicians.map((x) => h('tr', {}, h('td', { class: 'name' }, x.technician), h('td', {}, x.entries), h('td', {}, x.hours), h('td', {}, x.billableHours), h('td', {}, x.amount.toFixed(2))))))
+        : h('div', { class: 'empty' }, 'No time logged in this period.')))),
+    h('h2', { style: 'margin-top:18px' }, 'Time entries'),
+    h('div', { class: 'tablewrap' }, d.entries.length ? h('table', {},
+      h('thead', {}, h('tr', {}, ['When', 'Customer', 'Ticket', 'Technician', 'Hours', 'Billable', 'Amount', 'Description'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, d.entries.map((e) => h('tr', {}, h('td', { class: 'sub' }, fmtWhen(e.at)), h('td', {}, e.customer), h('td', {}, `#${e.ticket} ${e.subject}`), h('td', {}, e.technician), h('td', {}, e.hours),
+        h('td', {}, e.billable ? e.rate || 'yes' : h('span', { class: 'sub' }, 'no')), h('td', {}, e.amount.toFixed(2)), h('td', { class: 'te-note', title: e.note }, e.note)))))
+      : h('div', { class: 'empty' }, 'No time logged in this period.')));
+  }
+
+  if (rpUI.tab === 'summary') {
+    const month = h('input', { type: 'month', value: rpUI.month, style: 'width:auto' });
+    month.addEventListener('change', () => { rpUI.month = month.value; render(); });
+    const d = await api('GET', `/api/reports/summary?${q({ month: rpUI.month })}`);
+    bar.append(month, h('span', { style: 'flex:1' }), h('button', { class: 'primary', onclick: () => window.print() }, '🖨 Print / Save as PDF'));
+    const monthName = new Date(`${d.month}-15`).toLocaleDateString([], { month: 'long', year: 'numeric' });
+    const sec = (title, ...kids) => h('section', { class: 'rp-sec' }, h('h2', {}, title), ...kids);
+    const kv = (pairs) => h('div', { class: 'rp-kv' }, pairs.map(([l, v, cls]) => h('div', { class: `rp-k ${cls || ''}` }, h('div', { class: 'n' }, v), h('div', { class: 'l' }, l))));
+    out.append(h('article', { class: 'rp-doc' },
+      h('header', { class: 'rp-head' }, h('img', { src: '/logo-64.png', alt: '' }), h('div', {}, h('div', { class: 'rp-from' }, d.provider || 'SBS Command Center'), h('h1', {}, `${d.customer}`), h('div', { class: 'sub' }, `Monthly IT report · ${monthName}`))),
+      kv([['Devices', `${d.devices.online} / ${d.devices.total} online`], ['Up to date (Windows)', `${d.health.patchedOk} / ${d.health.windows}`, d.health.missingSecurity ? 'warn' : ''],
+        ['Backed up', `${d.health.backupOk} / ${d.health.backupDevices}`], ['Tickets resolved', `${d.tickets.resolved} of ${d.tickets.opened} opened`], ['Hours of support', d.time.hours]]),
+      sec('Updates and security', h('p', {}, `${d.patches.updatesInstalled} update${d.patches.updatesInstalled === 1 ? '' : 's'} installed this month in ${d.patches.installs} install run${d.patches.installs === 1 ? '' : 's'}${d.patches.failed ? ` (${d.patches.failed} failed)` : ''}. `,
+        d.health.missingSecurity ? `${d.health.missingSecurity} computer${d.health.missingSecurity === 1 ? ' is' : 's are'} still missing security updates.` : 'No computer is missing security updates.'),
+      h('p', {}, `${d.alerts.opened} alert${d.alerts.opened === 1 ? '' : 's'} raised (${d.alerts.critical} critical).`)),
+      sec('Backups', h('p', {}, `${d.backups.success || 0} successful backup${(d.backups.success || 0) === 1 ? '' : 's'}${d.backups.warning ? `, ${d.backups.warning} with skipped files` : ''}${d.backups.failed ? `, ${d.backups.failed} failed` : ''}.`)),
+      sec('Computers', h('table', { class: 'rp-table' }, h('thead', {}, h('tr', {}, ['Device', 'Operating system', 'Updates', 'Backup', 'Last seen'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, d.health.rows.map((r) => h('tr', {}, h('td', {}, r.name), h('td', {}, r.os || ''), h('td', {}, (PATCH_STATUS[r.patch.status] || [, r.patch.status])[1]),
+          h('td', {}, r.backup ? (r.backup.on ? r.backup.state === 'ok' ? 'OK' : r.backup.state === 'failure' ? 'Failed' : r.backup.plans ? 'Not yet' : 'No plan' : 'Off') : '—'),
+          h('td', {}, r.online ? 'Online' : d.devices.list.find((x) => x.id === r.id)?.lastSeen ? fmtWhen(d.devices.list.find((x) => x.id === r.id).lastSeen) : '—')))))),
+      sec('Support tickets', d.tickets.list.length ? h('table', { class: 'rp-table' }, h('thead', {}, h('tr', {}, ['#', 'Subject', 'Opened', 'Status'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, d.tickets.list.map((k) => h('tr', {}, h('td', {}, k.number), h('td', {}, k.subject), h('td', {}, fmtWhen(k.created_at)), h('td', {}, T_STATUS[k.status] || k.status)))))
+        : h('p', {}, 'No tickets this month.')),
+      d.bill && d.bill.lines.length ? sec('Charges this month', h('table', { class: 'rp-table' }, h('tbody', {}, d.bill.lines.map((l) => h('tr', {}, h('td', {}, l.label), h('td', {}, `${l.quantity} ${l.unit}${l.quantity === 1 ? '' : 's'} × ${l.price}`), h('td', { style: 'text-align:right' }, l.amount.toFixed(2)))),
+        h('tr', {}, h('td', { colspan: 2 }, h('b', {}, 'Total')), h('td', { style: 'text-align:right' }, h('b', {}, d.bill.total.toFixed(2))))))) : null,
+      h('footer', { class: 'rp-foot' }, `Prepared by ${d.provider || 'your IT provider'} on ${new Date(d.generatedAt).toLocaleDateString()}.`)));
+  }
 }
 
 // ---------- billing ----------
