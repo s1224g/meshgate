@@ -74,21 +74,30 @@ function install(deps) {
     });
   }
   // SBS's own scripts (once), and categories for the starter library.
-  if (!db.get("SELECT 1 FROM platform_settings WHERE key = 'scripts_seeded_sbs'")) {
-    db.tx(() => {
-      const now = U.now();
-      for (const r of db.all("SELECT id FROM scripts WHERE created_by = 'starter library' AND id NOT IN (SELECT script_id FROM script_meta)")) {
-        db.run("INSERT INTO script_meta (script_id, category, default_args) VALUES (?, 'Starter library', '')", r.id);
-      }
-      for (const x of require('./scripts-sbs')) {
-        if (db.get('SELECT 1 FROM scripts WHERE name = ?', x.name)) continue;
-        const id = U.id('scr');
-        db.run('INSERT INTO scripts (id, name, description, shell, body, timeout_min, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)',
-          id, x.name, x.description, x.shell, x.body, x.timeout, 'SBS library', now, now);
-        db.run("INSERT INTO script_meta (script_id, category, default_args) VALUES (?, 'SBS', ?)", id, x.args || '');
-      }
-      db.run("INSERT INTO platform_settings (key, value) VALUES ('scripts_seeded_sbs', '1')");
-    });
+  // SBS's own scripts: each added once, by name (a script you delete is not added back), and categories for the starter library.
+  {
+    const SBS = require('./scripts-sbs');
+    const getSet = (k) => db.get('SELECT value FROM platform_settings WHERE key = ?', k)?.value;
+    let seen = (() => { try { return JSON.parse(getSet('scripts_seeded_names') || 'null'); } catch { return null; } })();
+    if (!seen) seen = getSet('scripts_seeded_sbs') ? SBS.slice(0, 10).map((x) => x.name) : []; // installs from before this list grew
+    const todo = SBS.filter((x) => !seen.includes(x.name));
+    if (todo.length || !getSet('scripts_seeded_names')) {
+      db.tx(() => {
+        const now = U.now();
+        for (const r of db.all("SELECT id FROM scripts WHERE created_by = 'starter library' AND id NOT IN (SELECT script_id FROM script_meta)")) {
+          db.run("INSERT INTO script_meta (script_id, category, default_args) VALUES (?, 'Starter library', '')", r.id);
+        }
+        for (const x of todo) {
+          seen.push(x.name);
+          if (db.get('SELECT 1 FROM scripts WHERE name = ?', x.name)) continue;
+          const id = U.id('scr');
+          db.run('INSERT INTO scripts (id, name, description, shell, body, timeout_min, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)',
+            id, x.name, x.description, x.shell, x.body, x.timeout, 'SBS library', now, now);
+          db.run("INSERT INTO script_meta (script_id, category, default_args) VALUES (?, 'SBS', ?)", id, x.args || '');
+        }
+        db.run("INSERT INTO platform_settings (key, value) VALUES ('scripts_seeded_names', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", JSON.stringify(seen));
+      });
+    }
   }
   const SCRIPT_SQL = 'SELECT s.*, m.category, m.default_args FROM scripts s LEFT JOIN script_meta m ON m.script_id = s.id';
   const getScript = (id) => db.get(`${SCRIPT_SQL} WHERE s.id = ?`, id);
