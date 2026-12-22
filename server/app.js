@@ -1120,6 +1120,7 @@ function createApp(opts = {}) {
   const network = require('./network').install({ route, db, cfg, requireRole, HttpError, bad, audit, nodeAuth, bus, U, features, deviceFeatures, setDeviceFeatures });
 
   // ---- add-on pricing and the monthly billing report
+  const patches = require('./patches').install({ route, db, requireRole, requireUser, providerId, providerRole, HttpError, bad, audit, nodeAuth, bus, U, ONLINE_MS, POLL_WAIT_MS });
   const billing = require('./billing').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, features, backup });
 
   // ---- monitoring (machine health from agent reports, alerts)
