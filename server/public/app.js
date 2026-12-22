@@ -3033,12 +3033,12 @@ async function ticketPage(main, t) {
     Object.entries(T_STATUS).filter(([v]) => d.tech || ['open', 'resolved', v === k.status ? v : 'closed'].includes(v)).map(([v, l]) => h('option', { value: v, selected: v === k.status }, l)));
     const menu = h('div', { class: 'tkp-menu', style: 'display:none' });
     const menuItem = (label, fn, cls = '') => h('button', { class: `tkp-mi ${cls}`, onclick: () => { menu.style.display = 'none'; fn(); } }, label);
-    if (d.tech) menu.append(
+    if (d.tech) menu.append(...[
       menuItem('Add time entry', () => timeEntryModal(id, d)),
       k.assigneeId !== state.me.user.id ? menuItem('Assign to me', () => update({ assigneeId: state.me.user.id, status: k.status === 'open' ? 'in_progress' : k.status }, 'Assigned to you')()) : null,
       menuItem('Rename ticket', () => { const v = prompt('Ticket subject', k.subject); if (v && v.trim() && v !== k.subject) update({ subject: v.trim() })(); }),
       state.me.provider ? menuItem('Move to another customer', () => moveModal()) : null,
-      menuItem('Delete ticket', action(async () => { if (!confirm(`Delete ticket #${k.number}? This cannot be undone.`)) return; await api('DELETE', `/api/tickets/${id}`); toast('Ticket deleted'); go(`#/t/${t.id}/tickets`); }, err), 'danger'));
+      menuItem('Delete ticket', action(async () => { if (!confirm(`Delete ticket #${k.number}? This cannot be undone.`)) return; await api('DELETE', `/api/tickets/${id}`); toast('Ticket deleted'); go(`#/t/${t.id}/tickets`); }, err), 'danger')].filter(Boolean));
     const manage = d.tech ? h('div', { class: 'tkp-manage' }, h('button', { onclick: (e) => { e.stopPropagation(); menu.style.display = menu.style.display === 'none' ? '' : 'none'; } }, '+ Manage ticket ⌄'), menu) : null;
     document.addEventListener('click', () => { menu.style.display = 'none'; }, { once: true });
     head.replaceChildren(
