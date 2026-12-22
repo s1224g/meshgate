@@ -1204,6 +1204,7 @@ function createApp(opts = {}) {
 
   // ---- add-on pricing and the monthly billing report
   const patches = require('./patches').install({ route, db, requireRole, requireUser, providerId, providerRole, HttpError, bad, audit, nodeAuth, bus, U, ONLINE_MS, POLL_WAIT_MS });
+  const automation = require('./scripts').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, nodeAuth, bus, U, ONLINE_MS, POLL_WAIT_MS });
   const billing = require('./billing').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, features, backup });
   require('./reports').install({ route, db, requireUser, requireRole, providerId, providerRole, HttpError, bad, U, ONLINE_MS, deviceFeatures, patches, backup, billing });
 
@@ -1238,7 +1239,7 @@ function createApp(opts = {}) {
   sweeper.unref();
   server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); security.shutdown(); backup.shutdown(); network.shutdown(); billing.shutdown(); });
 
-  return { server, db, cfg, sweep, monitor, backup, network };
+  return { server, db, cfg, sweep, monitor, backup, network, automation };
 }
 
 module.exports = { createApp };

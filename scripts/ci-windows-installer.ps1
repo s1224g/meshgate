@@ -67,6 +67,15 @@ try {
   $sc = ($scan -join "`n") | ConvertFrom-Json
   if (-not $sc.device.scannedAt) { throw 'no scan time recorded' }
 
+  Write-Output '==> Scripts (PowerShell and Batch, run by the agent as SYSTEM)'
+  $runs = node scripts/ci-msi.js run-scripts
+  if ($LASTEXITCODE -ne 0) { Get-Content "$env:ProgramData\Meshgate\meshgate0.log" -Tail 20 | Write-Output; throw 'the scripts did not run' }
+  $runs | Write-Output
+  $rs = ($runs -join "`n") | ConvertFrom-Json
+  foreach ($r in $rs) { if ($r.status -ne 'success') { throw "$($r.script) ended with $($r.status)" } }
+  if (-not (($rs[0].output) -match 'system')) { throw 'the PowerShell script did not run as SYSTEM' }
+  if (-not (($rs[1].output) -match 'batch ok')) { throw 'the Batch script output is missing' }
+
   Write-Output '==> Automatic agent update (a new agent appears on the server)'
   $installed = 'C:\Program Files\Meshgate\meshgate-agent.js'
   $agentLog = "$env:ProgramData\Meshgate\meshgate0.log"

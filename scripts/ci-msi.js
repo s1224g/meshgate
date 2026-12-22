@@ -66,6 +66,31 @@ async function main() {
       await new Promise((res) => setTimeout(res, 10_000));
     }
   }
-  throw new Error('usage: ci-msi.js build OUT | seed DB | machines | patch-scan');
+  if (cmd === 'run-scripts') { // run a PowerShell and a Batch script on the PC (as SYSTEM) and print the results
+    const { cookie, call } = await login();
+    const auto = (await call('/api/automation', null, cookie)).data;
+    const pc = auto.devices.find((d) => d.windows);
+    if (!pc) throw new Error(`no Windows device: ${JSON.stringify(auto.devices)}`);
+    const jobs = [
+      { name: 'CI PowerShell', shell: 'powershell', body: 'whoami\n"PowerShell $($PSVersionTable.PSVersion)"\n"unicode: café"\nexit 0' },
+      { name: 'CI Batch', shell: 'cmd', body: 'echo batch ok\r\nver\r\nexit /b 0' },
+    ];
+    const out = [];
+    for (const j of jobs) {
+      const r = await call('/api/automation/run', { ...j, targets: { nodeIds: [pc.id] } }, cookie);
+      if (!r.r.ok) throw new Error(`run not started: ${JSON.stringify(r.data)}`);
+      const t0 = Date.now();
+      for (;;) {
+        const run = (await call(`/api/automation/runs?batchId=${r.data.batchId}`, null, cookie)).data[0];
+        if (run?.finishedAt) { out.push((await call(`/api/automation/runs/${run.id}`, null, cookie)).data); break; }
+        if (Date.now() - t0 > 5 * 60_000) throw new Error(`${j.name} did not finish in 5 minutes (${run?.status} ${run?.message})`);
+        await new Promise((res) => setTimeout(res, 3000));
+      }
+    }
+    if (!String(out[0].output).includes('café')) throw new Error(`PowerShell output lost non-ASCII text: ${JSON.stringify(out[0].output)}`);
+    console.log(JSON.stringify(out.map((x) => ({ script: x.script, status: x.status, exitCode: x.exitCode, output: x.output, message: x.message })), null, 1));
+    return;
+  }
+  throw new Error('usage: ci-msi.js build OUT | seed DB | machines | patch-scan | run-scripts');
 }
 main().catch((e) => { console.error(`error: ${e.message}`); process.exit(1); });

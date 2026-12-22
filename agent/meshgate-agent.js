@@ -27,7 +27,7 @@ const crypto = require('node:crypto');
 const { execFileSync, spawn } = require('node:child_process');
 // (screen sharing also uses node:net and node:crypto, required above)
 
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 
 // ---------- args ----------
 function parseArgs(argv) {
@@ -2586,6 +2586,76 @@ async function patchLoop(state, server) {
   }
 }
 
+// ---------- automation: scripts sent by the server ----------
+// Runs one script at a time as this agent's account (SYSTEM on Windows, root on Linux), with a time limit,
+// and sends back the output and exit code. PowerShell and Batch on Windows; Bash on Linux and Mac.
+const SCRIPTS = !args['no-scripts'] && !args.once && (!DRY || !!args['scripts-in-dry-run']);
+const SCRIPT_MAX_OUT = 100_000;
+function runScript(job) {
+  return new Promise((resolve) => {
+    const dir = P.join(STATE_DIR, 'scripts');
+    try { fs.mkdirSync(dir, { recursive: true }); } catch { /* exists */ }
+    const ext = { powershell: '.ps1', cmd: '.cmd', bash: '.sh' }[job.shell];
+    if (!ext) { resolve({ exitCode: null, output: '', error: `unknown script type ${job.shell}` }); return; }
+    const file = P.join(dir, `${String(job.runId).replace(/[^\w-]/g, '')}${ext}`);
+    let bin, argv;
+    if (job.shell === 'powershell') {
+      fs.writeFileSync(file, `\ufeff$ProgressPreference = 'SilentlyContinue'\r\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n${String(job.body).replace(/\r?\n/g, '\r\n')}\r\n`, 'utf8');
+      bin = 'powershell.exe'; argv = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file];
+    } else if (job.shell === 'cmd') {
+      fs.writeFileSync(file, `@echo off\r\nchcp 65001 >nul\r\n${String(job.body).replace(/\r?\n/g, '\r\n')}\r\n`, 'utf8');
+      bin = process.env.ComSpec || 'cmd.exe'; argv = ['/d', '/c', file];
+    } else {
+      fs.writeFileSync(file, `${String(job.body).replace(/\r\n/g, '\n')}\n`, { mode: 0o700 });
+      bin = fs.existsSync('/bin/bash') ? '/bin/bash' : 'bash'; argv = [file];
+    }
+    let out = '', timedOut = false;
+    const add = (d) => { if (out.length < SCRIPT_MAX_OUT + 1000) out += d; };
+    const child = spawn(bin, argv, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: !WIN, cwd: dir });
+    child.stdout.on('data', add); child.stderr.on('data', add);
+    const killTree = () => {
+      try { if (WIN) execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); else process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } }
+    };
+    const timer = setTimeout(() => { timedOut = true; killTree(); }, Math.max(1, +job.timeout || 10) * 60_000);
+    const finish = (exitCode, error) => { clearTimeout(timer); try { fs.unlinkSync(file); } catch { /* gone */ } resolve({ exitCode, output: out, timedOut, error }); };
+    child.on('error', (e) => finish(null, e.message));
+    child.on('close', (code) => finish(timedOut ? null : code));
+  });
+}
+async function scriptLoop(state, server) {
+  log('scripts available');
+  const report = (body) => api(server, '/api/agent/v1/script/result', { token: state.nodeToken, body, timeout: 60_000 });
+  const queue = [];
+  let busy = false, backoff = 2000;
+  async function work() {
+    if (busy) return;
+    busy = true;
+    try {
+      while (queue.length) {
+        const job = queue.shift();
+        await report({ runId: job.runId, status: 'running' }).catch(() => {});
+        log(`running script "${job.name}"`);
+        const r = await runScript(job);
+        log(`script "${job.name}" finished: ${r.timedOut ? 'time limit reached' : `exit code ${r.exitCode}`}`);
+        for (let i = 0; i < 5; i++) { // the result matters: retry a few times
+          try { await report({ runId: job.runId, status: 'done', ...r }); break; } catch { await new Promise((x) => setTimeout(x, 5000 * (i + 1))); }
+        }
+      }
+    } finally { busy = false; }
+  }
+  for (;;) {
+    try {
+      const r = await api(server, '/api/agent/v1/script/poll', { token: state.nodeToken, body: {}, timeout: 40_000 });
+      backoff = 2000;
+      for (const job of r.jobs || []) if (!queue.some((q) => q.runId === job.runId)) queue.push(job);
+      work().catch((e) => log(`script runner: ${e.message}`));
+    } catch (e) {
+      if (/401|403|unknown node/i.test(e.message)) throw e;
+      await new Promise((x) => setTimeout(x, backoff)); backoff = Math.min(backoff * 2, 60_000);
+    }
+  }
+}
+
 // ---------- automatic updates ----------
 // The server says which agent it has (its SHA-256). When it differs from this file, the agent downloads it,
 // checks the hash and the syntax, replaces itself and restarts (the startup task or systemd starts it again).
@@ -2666,6 +2736,7 @@ async function up() {
   if (PROTECT) await startProtection();
   if (NETSCAN) netLoop(state, server).catch((e) => log(`network discovery stopped: ${e.message}`));
   if (PATCH) patchLoop(state, server).catch((e) => log(`patch management stopped: ${e.message}`));
+  if (SCRIPTS) scriptLoop(state, server).catch((e) => log(`scripts stopped: ${e.message}`));
   if (SUPPORT_DIR && !args.once) supportLoop(state, server).catch((e) => log(`support requests stopped: ${e.message}`));
   refreshTray(server).catch((e) => log(`tray refresh failed: ${e.message}`));
   try { cleanupRestartTask(); } catch { /* best effort */ }

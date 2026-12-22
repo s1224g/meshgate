@@ -561,6 +561,24 @@ CREATE TABLE IF NOT EXISTS patch_policies (
   updated_by TEXT NOT NULL DEFAULT '',
   updated_at INTEGER
 );
+-- Automation: script library, schedules, runs (server/scripts.js)
+CREATE TABLE IF NOT EXISTS scripts (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', shell TEXT NOT NULL, body TEXT NOT NULL,
+  timeout_min INTEGER NOT NULL DEFAULT 10, created_by TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS script_policies (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, script_id TEXT NOT NULL, targets TEXT NOT NULL, schedule TEXT NOT NULL, tz TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1, last_key TEXT, last_run_at INTEGER, created_by TEXT, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS script_runs (
+  id TEXT PRIMARY KEY, batch_id TEXT, script_id TEXT, script_name TEXT NOT NULL, shell TEXT NOT NULL, body TEXT NOT NULL, timeout_min INTEGER NOT NULL,
+  tenant_id TEXT NOT NULL, node_id TEXT NOT NULL, node_name TEXT NOT NULL, policy_id TEXT,
+  status TEXT NOT NULL, exit_code INTEGER, output TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', requested_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL, sent_at INTEGER, started_at INTEGER, finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS script_runs_node ON script_runs(node_id, status);
+CREATE INDEX IF NOT EXISTS script_runs_time ON script_runs(created_at);
+
 CREATE TABLE IF NOT EXISTS patch_jobs (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
