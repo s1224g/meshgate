@@ -27,7 +27,7 @@ const crypto = require('node:crypto');
 const { execFileSync, spawn } = require('node:child_process');
 // (screen sharing also uses node:net and node:crypto, required above)
 
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 
 // ---------- args ----------
 function parseArgs(argv) {
@@ -2602,6 +2602,9 @@ function runScript(job) {
     if (job.shell === 'powershell') {
       fs.writeFileSync(file, `\ufeff$ProgressPreference = 'SilentlyContinue'\r\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n${String(job.body).replace(/\r?\n/g, '\r\n')}\r\n`, 'utf8');
       bin = 'powershell.exe'; argv = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file];
+      // A param() block must come first in a script file: keep it ahead of the lines added above.
+      const m = /^\s*((?:#.*\r?\n|\s)*param\s*\((?:[^()]|\([^()]*\))*\))/i.exec(String(job.body));
+      if (m) fs.writeFileSync(file, `\ufeff${m[1].replace(/\r?\n/g, '\r\n')}\r\n$ProgressPreference = 'SilentlyContinue'\r\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n${String(job.body).slice(m[0].length).replace(/\r?\n/g, '\r\n')}\r\n`, 'utf8');
     } else if (job.shell === 'cmd') {
       fs.writeFileSync(file, `@echo off\r\nchcp 65001 >nul\r\n${String(job.body).replace(/\r?\n/g, '\r\n')}\r\n`, 'utf8');
       bin = process.env.ComSpec || 'cmd.exe'; argv = ['/d', '/c', file];
@@ -2609,6 +2612,7 @@ function runScript(job) {
       fs.writeFileSync(file, `${String(job.body).replace(/\r\n/g, '\n')}\n`, { mode: 0o700 });
       bin = fs.existsSync('/bin/bash') ? '/bin/bash' : 'bash'; argv = [file];
     }
+    argv.push(...(Array.isArray(job.args) ? job.args.map(String).slice(0, 30) : []));
     let out = '', timedOut = false;
     const add = (d) => { if (out.length < SCRIPT_MAX_OUT + 1000) out += d; };
     const child = spawn(bin, argv, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: !WIN, cwd: dir });

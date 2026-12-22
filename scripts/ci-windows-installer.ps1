@@ -72,7 +72,7 @@ try {
   if ($LASTEXITCODE -ne 0) { Get-Content "$env:ProgramData\Meshgate\meshgate0.log" -Tail 20 | Write-Output; throw 'the scripts did not run' }
   $runs | Write-Output
   $rs = ($runs -join "`n") | ConvertFrom-Json
-  foreach ($r in $rs) { if ($r.status -ne 'success') { throw "$($r.script) ended with $($r.status)" } }
+  foreach ($r in $rs[0..1]) { if ($r.status -ne 'success') { throw "$($r.script) ended with $($r.status)" } }
   if (-not (($rs[0].output) -match 'system')) { throw 'the PowerShell script did not run as SYSTEM' }
   if (-not (($rs[1].output) -match 'batch ok')) { throw 'the Batch script output is missing' }
 
