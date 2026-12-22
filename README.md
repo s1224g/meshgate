@@ -228,6 +228,12 @@ Each customer row on **Customers** (and the customer's **Settings → Services**
 
 ## Tickets
 
+**The ticket list** (like Atera's):
+- **Views:** All Active Tickets, My Tickets, Unassigned, Unread, Waiting on Customer, Scheduled, On Hold, Overdue, Resolved & Closed, All Tickets. **Save View** keeps your own views (in this browser).
+- **Search** and **Filters** (status, priority, technician, customer, type, group, read/unread, overdue).
+- **Bulk actions** on ticked tickets: **Delete**, **Assign ticket**, **Set status**, **Set priority**, **Merge tickets** (comments, files and time move into one; the others close).
+- **Each row:** the customer, details (number, title, customer | contact, created / modified), creation date, SLA (due date: due in / overdue), and drop-downs for technician, priority, **Activity status** (Read / Unread, per technician; a new reply makes it unread again) and **Status**. Statuses: Open, In progress, Scheduled, Waiting on Customer, On Hold, Resolved, Closed.
+
 **New ticket** opens a full page, laid out like Atera's:
 - **Requester:** Customer, then Contact (search by name or email; **+ Add contact** for people without a login), then Device (the contact's own devices listed first).
 - **Ticket details:** Title, a Description with bold/italic/underline/strike, lists and links, and attachments (up to 10 MB each).

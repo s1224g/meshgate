@@ -15,6 +15,8 @@
 const STATUSES = ['open', 'in_progress', 'waiting', 'resolved', 'closed'];
 const PRIORITIES = ['low', 'normal', 'high', 'urgent'];
 const ACTIVE = "('open','in_progress','waiting')";
+// Statuses on top of the built-in ones: [shown as] → stored as base status + this sub-status.
+const SUBSTATUS = { scheduled: 'in_progress', on_hold: 'waiting' };
 const MAX_BODY = 20_000;
 const TYPES = ['incident', 'problem', 'request', 'change'];
 const IMPACTS = ['none', 'minor', 'major', 'site_down', 'server_issue', 'crisis'];
@@ -35,6 +37,8 @@ function install(deps) {
     return ROLE_RANK[roleIn(user, tid)] >= ROLE_RANK.admin;
   }
   // Organizations whose tickets this user works on as a technician.
+  // Admins of the provider (or the organization itself) may delete tickets.
+  const canAdmin = (user, tid) => !!user.is_superadmin || ROLE_RANK[providerRole(user)] >= ROLE_RANK.admin || ROLE_RANK[roleIn(user, tid)] >= ROLE_RANK.admin;
   function techTenants(user) {
     const all = db.all('SELECT id, name FROM tenants ORDER BY name');
     return all.filter((t) => isTech(user, t.id));
@@ -60,10 +64,13 @@ function install(deps) {
   }
   const userName = (id) => { const u = id && db.get('SELECT name, email FROM users WHERE id = ?', id); return u ? (u.name || u.email) : null; };
 
-  function publicTicket(t, tech) {
+  const subOf = (id) => db.get('SELECT substatus FROM ticket_substatus WHERE ticket_id = ?', id)?.substatus || null;
+  const markRead = (id, uid) => db.run('INSERT INTO ticket_reads (ticket_id, user_id, read_at) VALUES (?,?,?) ON CONFLICT(ticket_id, user_id) DO UPDATE SET read_at = excluded.read_at', id, uid, U.now());
+  function publicTicket(t, tech, viewer) {
     const last = db.get(`SELECT author_name, created_at, internal FROM ticket_comments WHERE ticket_id = ? ${tech ? '' : 'AND internal = 0'} ORDER BY created_at DESC LIMIT 1`, t.id);
     return {
-      id: t.id, number: t.number, subject: t.subject, status: t.status, priority: t.priority,
+      id: t.id, number: t.number, subject: t.subject, status: (['in_progress', 'waiting'].includes(t.status) && subOf(t.id)) || t.status, baseStatus: t.status, priority: t.priority,
+      ...(tech && viewer ? { unread: (() => { const r = db.get('SELECT read_at FROM ticket_reads WHERE ticket_id = ? AND user_id = ?', t.id, viewer.id); return !r || r.read_at < t.updated_at; })() } : {}),
       tenantId: t.tenant_id, customer: t.tenant_name, nodeId: t.node_id, machine: t.node_name,
       requester: { name: t.requester_name, email: t.requester_email }, source: t.source,
       assigneeId: t.assignee_id, assignee: userName(t.assignee_id), alertId: tech ? t.alert_id : undefined,
@@ -208,15 +215,16 @@ function install(deps) {
     const status = q.get('status') || 'active';
     let rows = db.all(`SELECT t.*, n.name AS tenant_name FROM tickets t JOIN tenants n ON n.id = t.tenant_id
       WHERE t.tenant_id IN (${scope.map(() => '?').join(',') || "''"}) ${status === 'active' ? `AND t.status IN ${ACTIVE}` : STATUSES.includes(status) ? 'AND t.status = ?' : ''}
-      ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, t.updated_at DESC LIMIT 500`,
+      ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, t.updated_at DESC LIMIT ${status === 'all' ? 2000 : 500}`,
     ...scope, ...(STATUSES.includes(status) ? [status] : []));
     if (!tech) rows = rows.filter((t) => canSee(req.user, t));
     const machines = db.all('SELECT id, name FROM nodes WHERE tenant_id = ? AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY name', p.tid);
     return {
       tech, all, role,
-      tickets: rows.map((t) => publicTicket(t, tech)),
+      tickets: rows.map((t) => publicTicket(t, tech, req.user)),
       technicians: tech ? technicians() : [],
       customers: all ? techTenants(req.user) : [],
+      logos: Object.fromEntries(db.all(`SELECT tenant_id, updated_at FROM tenant_logos WHERE tenant_id IN (${scope.map(() => '?').join(',') || "''"})`, ...scope).map((r) => [r.tenant_id, r.updated_at])),
       machines,
       counts: tech ? {
         mine: db.get(`SELECT COUNT(*) AS c FROM tickets WHERE assignee_id = ? AND status IN ${ACTIVE} AND tenant_id IN (${scope.map(() => '?').join(',')})`, req.user.id, ...scope).c,
@@ -257,6 +265,7 @@ function install(deps) {
     const files = db.all(`SELECT id, name, type, size, internal, uploaded_by, created_at FROM ticket_files WHERE ticket_id = ? ${tech ? '' : 'AND internal = 0'} ORDER BY created_at`, t.id)
       .map((f) => ({ id: f.id, name: f.name, type: f.type, size: f.size, internal: !!f.internal, by: f.uploaded_by, at: f.created_at }));
     const time = tech ? db.all('SELECT * FROM ticket_time WHERE ticket_id = ? ORDER BY started_at', t.id).map(publicTime) : [];
+    if (tech) markRead(t.id, user.id);
     return { ticket: publicTicket(t, tech), comments, files, time, workSeconds: tech ? workSeconds(t.id) : undefined, tech, technicians: tech ? technicians() : [], groups: tech ? groups() : [], rates: tech ? laborRates() : [] };
   });
 
@@ -265,7 +274,9 @@ function install(deps) {
     const t = getTicket(user, p.id);
     const tech = isTech(user, t.tenant_id);
     const set = {};
+    let sub;
     if (body.status !== undefined) {
+      if (SUBSTATUS[body.status]) { if (!tech) throw new HttpError(403, 'only technicians set that status'); sub = body.status; body.status = SUBSTATUS[body.status]; } else sub = null;
       if (!STATUSES.includes(body.status)) throw bad('unknown status');
       // Customers can close their own ticket or reopen it.
       if (!tech && !['resolved', 'closed', 'open'].includes(body.status)) throw new HttpError(403, 'only technicians set that status');
@@ -302,8 +313,19 @@ function install(deps) {
         U.id('tcm'), t.id, user.id, user.name || user.email, user.email, `Changed ${what.join(', ')}`, 'event', U.now());
       touch(t.id); changed(t.tenant_id);
     }
+    if (sub !== undefined && sub !== subOf(t.id)) {
+      if (sub) db.run('INSERT INTO ticket_substatus (ticket_id, substatus) VALUES (?,?) ON CONFLICT(ticket_id) DO UPDATE SET substatus = excluded.substatus', t.id, sub);
+      else db.run('DELETE FROM ticket_substatus WHERE ticket_id = ?', t.id);
+      if (set.status === t.status) { // only the sub-status changed
+        delete set.status; delete set.resolved_at;
+        db.run('INSERT INTO ticket_comments (id, ticket_id, author_id, author_name, author_email, body, internal, via, created_at) VALUES (?,?,?,?,?,?,0,?,?)',
+          U.id('tcm'), t.id, user.id, user.name || user.email, user.email, `Changed status: ${sub || t.status}`, 'event', U.now());
+        touch(t.id); changed(t.tenant_id);
+      }
+    }
+    if (set.status === t.status && sub === undefined) { delete set.status; delete set.resolved_at; }
     const keys = Object.keys(set);
-    if (!keys.length) return publicTicket(getTicket(user, t.id), tech);
+    if (!keys.length) { if (tech) markRead(t.id, user.id); return publicTicket(getTicket(user, t.id), tech, user); }
     db.run(`UPDATE tickets SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`, ...keys.map((k) => set[k]), U.now(), t.id);
     const label = (k) => (k === 'assignee_id' ? userName(set[k]) || 'nobody' : k === 'tenant_id' ? db.get('SELECT name FROM tenants WHERE id = ?', set[k])?.name : set[k]);
     const what = keys.filter((k) => !['resolved_at', 'node_id', 'node_name'].includes(k)).map((k) => `${k === 'tenant_id' ? 'customer' : k.replace('_id', '')}: ${label(k)}`).join(', ');
@@ -312,7 +334,8 @@ function install(deps) {
     audit(set.tenant_id || t.tenant_id, user.email, 'ticket.update', `#${t.number}`, set);
     changed(t.tenant_id);
     if (set.status === 'resolved' && t.status !== 'resolved' && tech) event({ type: 'resolved', ticketId: t.id, byTech: true });
-    return publicTicket(getTicket(user, t.id), tech);
+    if (tech) markRead(t.id, user.id);
+    return publicTicket(getTicket(user, t.id), tech, user);
   });
 
   route('POST', '/api/tickets/:id/comments', ({ req, p, body }) => {
@@ -324,7 +347,56 @@ function install(deps) {
     const internal = !!body.internal;
     if (internal && !tech) throw new HttpError(403, 'only technicians write internal notes');
     addComment(t, { authorId: user.id, name: user.name || user.email, email: user.email, body: text, internal, via: 'web', byTech: tech });
+    if (tech) markRead(t.id, user.id);
     return { ok: true };
+  });
+
+  // Read / Unread (each technician's own).
+  route('POST', '/api/tickets/:id/read', ({ req, p, body }) => {
+    const user = requireUser(req);
+    const t = getTicket(user, p.id);
+    if (!isTech(user, t.tenant_id)) throw new HttpError(403, 'technicians only');
+    if (body.read === false) db.run('DELETE FROM ticket_reads WHERE ticket_id = ? AND user_id = ?', t.id, user.id); else markRead(t.id, user.id);
+    return { unread: body.read === false };
+  });
+  // Delete (technicians who are admins): the ticket and everything on it.
+  route('DELETE', '/api/tickets/:id', ({ req, p }) => {
+    const user = requireUser(req);
+    const t = getTicket(user, p.id);
+    if (!isTech(user, t.tenant_id) || !canAdmin(user, t.tenant_id)) throw new HttpError(403, 'only admins delete tickets');
+    db.run('DELETE FROM tickets WHERE id = ?', t.id);
+    audit(t.tenant_id, user.email, 'ticket.delete', `#${t.number} ${t.subject}`, '');
+    changed(t.tenant_id);
+    return { ok: true };
+  });
+  // Merge: comments, files and time of the others move into the first; the others are closed.
+  route('POST', '/api/tickets/merge', ({ req, body }) => {
+    const user = requireUser(req);
+    const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(String))] : [];
+    if (ids.length < 2) throw bad('choose at least two tickets');
+    const list = ids.map((id) => getTicket(user, id));
+    if (list.some((t) => !isTech(user, t.tenant_id))) throw new HttpError(403, 'technicians only');
+    if (new Set(list.map((t) => t.tenant_id)).size > 1) throw bad('tickets of different customers cannot be merged');
+    const into = list.find((t) => t.id === body.into) || list.slice().sort((a, b) => a.created_at - b.created_at)[0];
+    const now = U.now();
+    db.tx(() => {
+      for (const t of list) {
+        if (t.id === into.id) continue;
+        db.run('UPDATE ticket_comments SET ticket_id = ? WHERE ticket_id = ?', into.id, t.id);
+        db.run('UPDATE ticket_files SET ticket_id = ? WHERE ticket_id = ?', into.id, t.id);
+        db.run('UPDATE ticket_time SET ticket_id = ? WHERE ticket_id = ?', into.id, t.id);
+        db.run('INSERT INTO ticket_comments (id, ticket_id, author_id, author_name, author_email, body, internal, via, created_at) VALUES (?,?,?,?,?,?,0,?,?)',
+          U.id('tcm'), into.id, user.id, user.name || user.email, user.email, `Merged #${t.number} "${t.subject}" into this ticket`, 'event', now);
+        db.run('INSERT INTO ticket_comments (id, ticket_id, author_id, author_name, author_email, body, internal, via, created_at) VALUES (?,?,?,?,?,?,0,?,?)',
+          U.id('tcm'), t.id, user.id, user.name || user.email, user.email, `Merged into #${into.number}`, 'event', now + 1);
+        db.run("UPDATE tickets SET status = 'closed', resolved_at = COALESCE(resolved_at, ?), updated_at = ? WHERE id = ?", now, now, t.id);
+        db.run('DELETE FROM ticket_substatus WHERE ticket_id = ?', t.id);
+      }
+      db.run('UPDATE tickets SET updated_at = ? WHERE id = ?', now, into.id);
+    });
+    audit(into.tenant_id, user.email, 'ticket.merge', `#${into.number}`, list.filter((t) => t.id !== into.id).map((t) => `#${t.number}`).join(', '));
+    changed(into.tenant_id);
+    return { into: into.id, number: into.number };
   });
 
   // ---------- the New ticket form: contacts, devices, groups ----------

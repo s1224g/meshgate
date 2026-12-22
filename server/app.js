@@ -494,7 +494,7 @@ function createApp(opts = {}) {
       const nodes = db.all('SELECT last_seen FROM nodes WHERE tenant_id = ? AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL)', t.id);
       const alerts = db.all('SELECT severity FROM mon_alerts WHERE tenant_id = ? AND resolved_at IS NULL', t.id);
       return {
-        id: t.id, name: t.name, slug: t.slug, createdAt: t.created_at,
+        id: t.id, name: t.name, slug: t.slug, createdAt: t.created_at, logo: logoVersion(t.id),
         machines: nodes.length, online: nodes.filter((n) => n.last_seen && now - n.last_seen < ONLINE_MS).length,
         critical: alerts.filter((a) => a.severity === 'critical').length, warning: alerts.filter((a) => a.severity === 'warning').length,
         users: db.get('SELECT COUNT(*) AS c FROM memberships WHERE tenant_id = ?', t.id).c,
@@ -507,6 +507,44 @@ function createApp(opts = {}) {
       FROM mon_alerts a JOIN tenants t ON t.id = a.tenant_id WHERE a.resolved_at IS NULL AND a.tenant_id != ?
       ORDER BY (a.severity = 'critical') DESC, a.opened_at DESC LIMIT 200`, prov);
     return { customers, alerts, services: services() };
+  });
+
+  // ---------- customer logos ----------
+  // Pictures only (PNG, JPEG, WebP, GIF, checked by their first bytes); never SVG, which can carry script.
+  const logoType = (b) => (b.length > 8 && b[0] === 0x89 && b.toString('latin1', 1, 4) === 'PNG' ? 'image/png'
+    : b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff ? 'image/jpeg'
+      : b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP' ? 'image/webp'
+        : b.toString('latin1', 0, 4) === 'GIF8' ? 'image/gif' : null);
+  const logoVersion = (tid) => db.get('SELECT updated_at FROM tenant_logos WHERE tenant_id = ?', tid)?.updated_at || null;
+  const canManageLogo = (user, tid) => !!user.is_superadmin || ROLE_RANK[providerRole(user)] >= ROLE_RANK.admin || ROLE_RANK[roleIn(user, tid)] >= ROLE_RANK.admin;
+  route('GET', '/api/t/:tid/logo', ({ req, res, p }) => {
+    requireRole(req, p.tid, 'member');
+    const l = db.get('SELECT type, data FROM tenant_logos WHERE tenant_id = ?', p.tid);
+    if (!l) throw new HttpError(404, 'no logo');
+    res.writeHead(200, { 'content-type': l.type, 'content-length': l.data.length, 'x-content-type-options': 'nosniff', 'cache-control': 'private, max-age=86400',
+      'content-security-policy': "default-src 'none'; sandbox" });
+    res.end(Buffer.from(l.data));
+    return undefined;
+  });
+  route('PUT', '/api/t/:tid/logo', ({ req, p, body }) => {
+    requireRole(req, p.tid, 'member');
+    if (!canManageLogo(req.user, p.tid)) throw new HttpError(403, 'only admins change the logo');
+    const data = Buffer.from(String(body.data || ''), 'base64');
+    if (!data.length) throw bad('choose a picture');
+    if (data.length > 512 * 1024) throw new HttpError(413, 'the logo can be up to 512 KB');
+    const type = logoType(data);
+    if (!type) throw bad('use a PNG, JPEG, WebP or GIF picture');
+    db.run('INSERT INTO tenant_logos (tenant_id, type, data, updated_at) VALUES (?,?,?,?) ON CONFLICT(tenant_id) DO UPDATE SET type = excluded.type, data = excluded.data, updated_at = excluded.updated_at',
+      p.tid, type, data, U.now());
+    audit(p.tid, req.user.email, 'tenant.logo', 'logo changed', '');
+    return { logo: logoVersion(p.tid) };
+  }, { maxBody: 1024 * 1024 });
+  route('DELETE', '/api/t/:tid/logo', ({ req, p }) => {
+    requireRole(req, p.tid, 'member');
+    if (!canManageLogo(req.user, p.tid)) throw new HttpError(403, 'only admins change the logo');
+    db.run('DELETE FROM tenant_logos WHERE tenant_id = ?', p.tid);
+    audit(p.tid, req.user.email, 'tenant.logo', 'logo removed', '');
+    return { logo: null };
   });
 
   // Every device of every organization (provider staff), for the Devices page.
@@ -545,7 +583,7 @@ function createApp(opts = {}) {
     const nodes = db.all('SELECT last_seen, advertised_routes, approved_routes FROM nodes WHERE tenant_id = ? AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL)', p.tid);
     const pendingRoutes = nodes.reduce((a, n) => a + JSON.parse(n.advertised_routes).filter((r) => !JSON.parse(n.approved_routes).includes(r)).length, 0);
     return {
-      ...t, role, isProvider: p.tid === prov, managedBy: prov && p.tid !== prov ? db.get('SELECT name FROM tenants WHERE id = ?', prov)?.name : null,
+      ...t, role, isProvider: p.tid === prov, logo: logoVersion(p.tid), canManageLogo: canManageLogo(req.user, p.tid), managedBy: prov && p.tid !== prov ? db.get('SELECT name FROM tenants WHERE id = ?', prov)?.name : null,
       inherited: !directRole(req.user, p.tid) && !req.user.is_superadmin,
       deviceSecurity: canSecure(req.user, p.tid),
       stats: {

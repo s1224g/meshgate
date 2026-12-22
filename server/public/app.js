@@ -231,7 +231,9 @@ async function customerFrame(main, t, page, admin) {
   main.append(
     h('div', { class: 'cf-crumb' }, h('a', { href: `#/t/${prov}/customers` }, 'Customers'), ' › ', t.name),
     h('div', { class: 'cf-head' },
-      h('div', { class: 'cf-title' }, h('div', { class: 'cf-avatar' }, t.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '?'),
+      h('div', { class: 'cf-title' }, t.canManageLogo
+        ? h('button', { class: 'cf-logo-btn', title: t.logo ? 'Change logo' : 'Add a logo', onclick: () => logoModal(t) }, orgBadge(t.id, t.name, t.logo, 'cf-avatar'), h('span', { class: 'cf-logo-edit' }, t.logo ? '✎' : '+'))
+        : orgBadge(t.id, t.name, t.logo, 'cf-avatar'),
         h('div', {}, h('h1', {}, t.name), h('div', { class: 'sub' }, t.isProvider ? 'Your organization' : `Customer · ${t.stats.online} of ${t.stats.nodes} devices online`))),
       h('div', { class: 'row' },
         feats && customerPills({ id: t.id, name: t.name, services: feats.counts }, feats.canChange, () => render(), feats.services),
@@ -2370,52 +2372,187 @@ async function customerPricesModal(d, c) {
 }
 
 // ---------- tickets ----------
-const T_STATUS = { open: 'Open', in_progress: 'In progress', waiting: 'Waiting on customer', resolved: 'Resolved', closed: 'Closed' };
+const T_STATUS = { open: 'Open', in_progress: 'In progress', scheduled: 'Scheduled', waiting: 'Waiting on Customer', on_hold: 'On Hold', resolved: 'Resolved', closed: 'Closed' };
 const T_PRIO = { urgent: 'Critical', high: 'High', normal: 'Medium', low: 'Low' };
 const T_TYPE = { incident: 'Incident', problem: 'Problem', request: 'Request', change: 'Change' };
 const T_IMPACT = { none: 'No impact', minor: 'Minor', major: 'Major', site_down: 'Site down', server_issue: 'Server issue', crisis: 'Crisis' };
 const T_SOURCE = { web: 'Technician', portal: 'Customer', alert: 'Monitoring alert', tray: 'Request support (tray)', email: 'Email' };
-const statusChip = (s) => h('span', { class: `chip ${s === 'open' ? 'accent' : s === 'waiting' ? 'warn' : ['resolved', 'closed'].includes(s) ? 'ok' : ''}` }, T_STATUS[s] || s);
+const statusChip = (s) => h('span', { class: `chip ${s === 'open' ? 'accent' : ['waiting', 'scheduled', 'on_hold'].includes(s) ? 'warn' : ['resolved', 'closed'].includes(s) ? 'ok' : ''}` }, T_STATUS[s] || s);
 const prioChip = (p) => h('span', { class: `chip ${p === 'urgent' ? 'bad' : p === 'high' ? 'warn' : ''}` }, T_PRIO[p] || p);
-const ticketState = { status: 'active', who: '', customer: '', q: '' };
+// ---------- the ticket list (Atera-style) ----------
+const ACTIVE_ST = ['open', 'in_progress', 'scheduled', 'waiting', 'on_hold'];
+const T_VIEWS = [
+  ['active', 'All Active Tickets', { statuses: ACTIVE_ST }],
+  ['mine', 'My Tickets', { statuses: ACTIVE_ST, techs: ['me'] }],
+  ['unassigned', 'Unassigned', { statuses: ACTIVE_ST, techs: ['none'] }],
+  ['unread', 'Unread', { statuses: ACTIVE_ST, read: 'unread' }],
+  ['waiting', 'Waiting on Customer', { statuses: ['waiting'] }],
+  ['scheduled', 'Scheduled', { statuses: ['scheduled'] }],
+  ['on_hold', 'On Hold', { statuses: ['on_hold'] }],
+  ['overdue', 'Overdue', { statuses: ACTIVE_ST, overdue: true }],
+  ['done', 'Resolved & Closed', { statuses: ['resolved', 'closed'] }],
+  ['all', 'All Tickets', {}],
+];
+const tkUI = { view: 'active', filters: null, q: '', sel: new Set(), showFilters: false };
+const savedViews = () => { try { return JSON.parse(localStorage.getItem('ticketViews') || '[]'); } catch { return []; } };
+// A customer's logo, or its initials when it has none.
+function orgBadge(tid, name, version, cls = 'tk-av') {
+  const fallback = () => h('span', { class: cls, style: `background:${avatarColor(name)}`, title: name }, initials(name));
+  if (!version) return fallback();
+  const img = h('img', { class: `${cls} logo`, src: `/api/t/${tid}/logo?v=${version}`, alt: name, title: name });
+  img.addEventListener('error', () => img.replaceWith(fallback()));
+  return img;
+}
+function logoModal(t) {
+  const err = h('div');
+  const input = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif' });
+  const preview = h('div', { class: 'logo-preview' }, orgBadge(t.id, t.name, t.logo, 'cf-avatar'));
+  input.addEventListener('change', action(async () => {
+    const f = input.files[0];
+    if (!f) return;
+    if (f.size > 512 * 1024) throw new Error('the logo can be up to 512 KB');
+    const r = await api('PUT', `/api/t/${t.id}/logo`, { data: await readB64(f) });
+    toast('Logo saved'); closeModal(); t.logo = r.logo; render();
+  }, err));
+  openModal(`${t.name}: logo`, err, preview,
+    h('p', { class: 'muted small' }, 'A PNG, JPEG, WebP or GIF up to 512 KB. A square or wide logo on a white or clear background looks best. It shows in the ticket list, on the customer\'s page and in Customers.'),
+    input,
+    t.logo ? h('button', { class: 'sm', style: 'margin-top:10px', onclick: action(async () => { await api('DELETE', `/api/t/${t.id}/logo`); toast('Logo removed'); closeModal(); render(); }, err) }, 'Remove logo') : null);
+}
+const avatarColor = (s) => `hsl(${[...String(s)].reduce((a, c) => a + c.charCodeAt(0), 0) % 360} 55% 42%)`;
+const initials = (s) => String(s || '?').replace(/\(.*?\)/g, '').trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
 
 async function ticketsPage(main, t) {
-  const d = await api('GET', `/api/t/${t.id}/tickets?status=${ticketState.status === 'active' ? 'active' : 'all'}`);
+  const views = [...T_VIEWS, ...savedViews().map((v) => [v.id, v.name, v.filters, true])];
+  const view = views.find((v) => v[0] === tkUI.view) || views[0];
+  const f = tkUI.filters || structuredClone(view[2]);
+  const needAll = !f.statuses || f.statuses.some((x) => !ACTIVE_ST.includes(x));
+  const d = await api('GET', `/api/t/${t.id}/tickets?status=${needAll ? 'all' : 'active'}`);
   const me = state.me.user.id;
-  main.append(header('Tickets', d.tech ? (d.all ? 'Support requests from every customer.' : `Support requests for ${t.name}.`) : `Ask ${t.managedBy || 'your IT team'} for help, and follow your requests.`,
-    h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/newticket`) }, '+ New ticket')));
-  if (d.tech) {
-    main.append(h('div', { class: 'stats' }, [['Assigned to me', d.counts.mine], ['Unassigned', d.counts.unassigned, d.counts.unassigned ? 'warn' : ''], ['Active', d.tickets.filter((x) => !['resolved', 'closed'].includes(x.status)).length]]
-      .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
+  const tech = d.tech;
+  const changedView = !!tkUI.filters;
+  // Header: Tickets | view ▾ | Save View ▾ ………… + Ticket
+  const viewSel = h('select', { class: 'tk-view' }, h('optgroup', { label: 'Views' }, T_VIEWS.map(([k, l]) => h('option', { value: k, selected: k === view[0] }, l))),
+    savedViews().length ? h('optgroup', { label: 'Saved views' }, savedViews().map((v) => h('option', { value: v.id, selected: v.id === view[0] }, v.name))) : null);
+  viewSel.addEventListener('change', () => { tkUI.view = viewSel.value; tkUI.filters = null; tkUI.sel.clear(); render(); });
+  const saveSel = h('select', { class: 'tk-save' }, h('option', { value: '' }, changedView ? 'Save View •' : 'Save View'), h('option', { value: 'new' }, 'Save as new view…'),
+    view[3] ? h('option', { value: 'update' }, `Update "${view[1]}"`) : null, view[3] ? h('option', { value: 'delete' }, `Delete "${view[1]}"`) : null);
+  saveSel.addEventListener('change', () => {
+    const list = savedViews(), v = saveSel.value; saveSel.value = '';
+    if (v === 'new') { const name = prompt('Name this view'); if (!name) return; const id = `sv_${Date.now()}`; list.push({ id, name: name.trim().slice(0, 40), filters: f }); localStorage.setItem('ticketViews', JSON.stringify(list)); tkUI.view = id; tkUI.filters = null; toast('View saved (on this browser)'); render(); }
+    if (v === 'update') { const x = list.find((y) => y.id === view[0]); if (x) x.filters = f; localStorage.setItem('ticketViews', JSON.stringify(list)); tkUI.filters = null; toast('View updated'); render(); }
+    if (v === 'delete') { localStorage.setItem('ticketViews', JSON.stringify(list.filter((y) => y.id !== view[0]))); tkUI.view = 'active'; tkUI.filters = null; render(); }
+  });
+  main.append(h('div', { class: 'tk-head' }, h('h1', {}, 'Tickets'), h('span', { class: 'tk-sep' }), tech ? viewSel : null, tech ? saveSel : null, h('span', { style: 'flex:1' }),
+    h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/newticket`) }, '+ Ticket')));
+
+  // Filters
+  const nFilters = ['customers', 'statuses', 'priorities', 'techs', 'types', 'groups'].filter((k) => f[k]?.length).length + (f.read ? 1 : 0) + (f.overdue ? 1 : 0);
+  const search = h('input', { type: 'search', class: 'tk-search', placeholder: 'Search', value: tkUI.q });
+  const fBtn = h('button', { class: `tk-filters ${nFilters ? 'on' : ''}`, onclick: () => { tkUI.showFilters = !tkUI.showFilters; drawFilters(); } }, '⏷ Filters', nFilters ? ` • ${nFilters}` : '');
+  const panel = h('div', { class: 'tk-fpanel', style: 'display:none' });
+  const setF = (k, v) => { tkUI.filters = { ...f, [k]: v }; render(); };
+  function multi(label, key, opts) {
+    const cur = new Set(f[key] || []);
+    return h('div', { class: 'tk-fgroup' }, h('div', { class: 'tk-flabel' }, label), h('div', { class: 'tk-fopts' }, opts.map(([v, l]) => {
+      const b = h('input', { type: 'checkbox', checked: cur.has(v) });
+      b.addEventListener('change', () => { b.checked ? cur.add(v) : cur.delete(v); setF(key, [...cur]); });
+      return h('label', { class: 'check', style: 'margin:0' }, b, h('span', {}, l));
+    })));
   }
-  const table = h('div', { class: 'tablewrap' });
-  const draw = () => {
-    const q = ticketState.q.toLowerCase();
-    const list = d.tickets.filter((x) => (ticketState.status === 'active' || ticketState.status === 'all' || x.status === ticketState.status)
-      && (!ticketState.who || (ticketState.who === 'me' ? x.assigneeId === me : ticketState.who === 'none' ? !x.assigneeId : true))
-      && (!ticketState.customer || x.tenantId === ticketState.customer)
-      && (!q || [x.subject, `#${x.number}`, x.customer, x.machine, x.requester.name, x.requester.email].some((v) => v && String(v).toLowerCase().includes(q))));
-    table.replaceChildren(list.length ? h('table', {},
-      h('thead', {}, h('tr', {}, ['Ticket', d.all && 'Customer', 'Status', 'Priority', d.tech && 'Assigned to', 'Updated'].filter(Boolean).map((x) => h('th', {}, x)))),
-      h('tbody', {}, list.map((x) => h('tr', { class: 'click', onclick: () => ticketModal(x.id) },
-        h('td', {}, h('div', { class: 'name' }, h('span', { class: 'sub mono', style: 'margin-right:8px' }, `#${x.number}`), x.subject),
-          h('div', { class: 'sub' }, [x.requester.name || x.requester.email, x.machine, x.group, x.type && x.type !== 'incident' ? T_TYPE[x.type] : '', T_SOURCE[x.source]].filter(Boolean).join(' · '),
-            x.dueAt && !['resolved', 'closed'].includes(x.status) ? h('span', { style: x.dueAt < Date.now() ? 'color:var(--bad);font-weight:600' : '' }, ` · due ${x.dueAt < Date.now() ? 'overdue' : fmtWhen(x.dueAt)}`) : null)),
-        d.all && h('td', {}, x.customer),
-        h('td', {}, statusChip(x.status)),
-        h('td', {}, prioChip(x.priority)),
-        d.tech && h('td', {}, x.assignee || h('span', { class: 'sub' }, 'Unassigned')),
-        h('td', { class: 'sub', title: fmtDate(x.updatedAt) }, ago(x.updatedAt))))))
-      : h('div', { class: 'empty' }, d.tickets.length ? 'No tickets match.' : ticketState.status === 'active' ? 'No open tickets.' : 'No tickets yet.'));
+  function drawFilters() {
+    panel.style.display = tkUI.showFilters ? '' : 'none';
+    if (!tkUI.showFilters) return;
+    panel.replaceChildren(...[
+      multi('Status', 'statuses', Object.entries(T_STATUS)),
+      multi('Priority', 'priorities', ['urgent', 'high', 'normal', 'low'].map((k) => [k, T_PRIO[k]])),
+      tech && multi('Technician', 'techs', [['me', 'Me'], ['none', 'Unassigned'], ...d.technicians.filter((u) => u.id !== me).map((u) => [u.id, u.name || u.email])]),
+      d.all && multi('Customer', 'customers', d.customers.map((c) => [c.id, c.name])),
+      tech && multi('Type', 'types', Object.entries(T_TYPE)),
+      tech && (() => { const g = [...new Set(d.tickets.map((x) => x.group).filter(Boolean))]; return g.length ? multi('Group', 'groups', g.map((x) => [x, x])) : null; })(),
+      tech && h('div', { class: 'tk-fgroup' }, h('div', { class: 'tk-flabel' }, 'More'),
+        h('div', { class: 'tk-fopts' }, ...[['', 'Read or unread'], ['unread', 'Unread only'], ['read', 'Read only']].map(([v, l]) => { const r = h('input', { type: 'radio', name: 'tkread', checked: (f.read || '') === v }); r.addEventListener('change', () => setF('read', v)); return h('label', { class: 'check', style: 'margin:0' }, r, h('span', {}, l)); }),
+          (() => { const b = h('input', { type: 'checkbox', checked: !!f.overdue }); b.addEventListener('change', () => setF('overdue', b.checked)); return h('label', { class: 'check', style: 'margin:0' }, b, h('span', {}, 'Overdue only')); })())),
+      h('div', { class: 'row', style: 'justify-content:flex-end;width:100%' }, h('button', { class: 'sm', onclick: () => { tkUI.filters = {}; render(); } }, 'Clear all'), h('button', { class: 'sm', onclick: () => { tkUI.filters = null; render(); } }, `Reset to "${view[1]}"`))].filter(Boolean));
+  }
+  main.append(h('div', { class: 'tk-bar' }, search, fBtn), panel);
+  drawFilters();
+
+  const match = (x) => {
+    if (f.statuses?.length && !f.statuses.includes(x.status)) return false;
+    if (f.priorities?.length && !f.priorities.includes(x.priority)) return false;
+    if (f.customers?.length && !f.customers.includes(x.tenantId)) return false;
+    if (f.types?.length && !f.types.includes(x.type)) return false;
+    if (f.groups?.length && !f.groups.includes(x.group)) return false;
+    if (f.techs?.length && !f.techs.some((k) => (k === 'me' ? x.assigneeId === me : k === 'none' ? !x.assigneeId : x.assigneeId === k))) return false;
+    if (f.read === 'unread' && !x.unread) return false;
+    if (f.read === 'read' && x.unread) return false;
+    if (f.overdue && !(x.dueAt && x.dueAt < Date.now() && !['resolved', 'closed'].includes(x.status))) return false;
+    const q = tkUI.q.trim().toLowerCase();
+    return !q || [`#${x.number}`, x.subject, x.customer, x.machine, x.requester?.name, x.requester?.email, x.assignee].some((v) => v && String(v).toLowerCase().includes(q));
   };
-  const sel = (key, opts, reload) => h('select', { style: 'width:auto', onchange: (e) => { ticketState[key] = e.target.value; if (reload) render(); else draw(); } }, opts.map(([v, l]) => h('option', { value: v, selected: ticketState[key] === v }, l)));
-  main.append(h('div', { class: 'row', style: 'margin-bottom:10px' },
-    h('input', { type: 'search', placeholder: 'Search subject, #number, customer, machine…', value: ticketState.q, style: 'flex:1;min-width:200px', oninput: (e) => { ticketState.q = e.target.value; draw(); } }),
-    sel('status', [['active', 'Open, in progress and waiting'], ['all', 'All tickets'], ...Object.entries(T_STATUS)], true),
-    d.tech && sel('who', [['', 'Anyone'], ['me', 'Assigned to me'], ['none', 'Unassigned']]),
-    d.all && sel('customer', [['', 'All customers'], ...d.customers.map((c) => [c.id, c.name])])), table);
+
+  const bulk = h('div', { class: 'tk-bulk' });
+  const wrap = h('div', { class: 'tk-tablewrap' });
+  main.append(bulk, wrap);
+  const patch = (x, body, msg) => action(async () => { await api('PATCH', `/api/tickets/${x.id}`, body); toast(msg); render(); });
+  const pickModal = (title, options, apply) => {
+    const err = h('div'); const s2 = h('select', {}, options.map(([v, l]) => h('option', { value: v }, l)));
+    openModal(title, err, s2, h('button', { class: 'primary', style: 'margin-top:12px', onclick: action(async () => { await apply(s2.value); closeModal(); render(); }, err) }, 'Apply'));
+  };
+  const forSel = async (list, fn) => { let ok = 0; const bad = []; for (const x of list) { try { await fn(x); ok++; } catch (e) { bad.push(`#${x.number}: ${e.message}`); } } toast(`${ok} ticket${ok === 1 ? '' : 's'} updated${bad.length ? ` · ${bad.join('; ')}` : ''}`); tkUI.sel.clear(); };
+
+  function draw() {
+    const list = d.tickets.filter(match);
+    const sel = list.filter((x) => tkUI.sel.has(x.id));
+    const b = (label, ic, fn, dis) => h('button', { class: 'tk-bbtn', disabled: dis, onclick: fn }, ic, ' ', label);
+    bulk.replaceChildren(
+      ...(tech ? [
+        b('Delete', '🗑', action(async () => { if (!confirm(`Delete ${sel.length} ticket${sel.length === 1 ? '' : 's'} and everything on ${sel.length === 1 ? 'it' : 'them'}? This cannot be undone.`)) return; await forSel(sel, (x) => api('DELETE', `/api/tickets/${x.id}`)); render(); }), !sel.length),
+        b('Assign ticket', '👤', () => pickModal(`Assign ${sel.length} ticket(s)`, [['', 'Unassigned'], ...d.technicians.map((u) => [u.id, u.name || u.email])], (v) => forSel(sel, (x) => api('PATCH', `/api/tickets/${x.id}`, { assigneeId: v || null }))), !sel.length),
+        b('Set status', '⇅', () => pickModal(`Set status of ${sel.length} ticket(s)`, Object.entries(T_STATUS), (v) => forSel(sel, (x) => api('PATCH', `/api/tickets/${x.id}`, { status: v }))), !sel.length),
+        b('Set priority', '↕', () => pickModal(`Set priority of ${sel.length} ticket(s)`, ['urgent', 'high', 'normal', 'low'].map((k) => [k, T_PRIO[k]]), (v) => forSel(sel, (x) => api('PATCH', `/api/tickets/${x.id}`, { priority: v }))), !sel.length),
+        b('Merge tickets', '⧉', () => pickModal(`Merge ${sel.length} tickets into…`, sel.slice().sort((a, c) => a.createdAt - c.createdAt).map((x) => [x.id, `#${x.number} ${x.subject}`]),
+          async (into) => { const r = await api('POST', '/api/tickets/merge', { ids: sel.map((x) => x.id), into }); toast(`Merged into #${r.number}`); tkUI.sel.clear(); }), sel.length < 2 || new Set(sel.map((x) => x.tenantId)).size > 1),
+      ] : []),
+      h('span', { class: 'tk-count' }, `Displaying ${list.length} of ${d.tickets.length} tickets`));
+    const allBox = h('input', { type: 'checkbox', checked: list.length > 0 && list.every((x) => tkUI.sel.has(x.id)) });
+    allBox.addEventListener('change', () => { for (const x of list) allBox.checked ? tkUI.sel.add(x.id) : tkUI.sel.delete(x.id); draw(); });
+    const stop = (e) => e.stopPropagation();
+    wrap.replaceChildren(list.length ? h('table', { class: 'tk-table' },
+      h('thead', {}, h('tr', {}, tech ? h('th', { class: 'tk-cb' }, allBox) : null, h('th', { class: 'tk-cust' }, 'Cust…'), h('th', {}, 'Details'), h('th', {}, 'Creation date'),
+        tech ? h('th', {}, 'Assigned technician') : null, h('th', {}, 'Priority'), tech ? h('th', {}, 'Activity status') : null, h('th', {}, 'Status'))),
+      h('tbody', {}, list.map((x) => {
+        const box = h('input', { type: 'checkbox', checked: tkUI.sel.has(x.id), onclick: stop });
+        box.addEventListener('change', () => { box.checked ? tkUI.sel.add(x.id) : tkUI.sel.delete(x.id); draw(); });
+        const techSel = h('select', { class: 'tk-inline', onclick: stop }, h('option', { value: '' }, 'Assign technician'), d.technicians.map((u) => h('option', { value: u.id, selected: u.id === x.assigneeId }, u.name || u.email)));
+        techSel.addEventListener('change', patch(x, { assigneeId: techSel.value || null }, techSel.value ? `#${x.number} assigned` : `#${x.number} unassigned`));
+        const prioSel = h('select', { class: 'tk-inline', onclick: stop, disabled: !tech }, ['urgent', 'high', 'normal', 'low'].map((k) => h('option', { value: k, selected: k === x.priority }, T_PRIO[k])));
+        prioSel.addEventListener('change', patch(x, { priority: prioSel.value }, `#${x.number}: priority ${T_PRIO[prioSel.value]}`));
+        const readSel = h('select', { class: `tk-inline tk-read ${x.unread ? 'unread' : ''}`, onclick: stop }, h('option', { value: 'read', selected: !x.unread }, '● Read'), h('option', { value: 'unread', selected: !!x.unread }, '● Unread'));
+        readSel.addEventListener('change', action(async () => { await api('POST', `/api/tickets/${x.id}/read`, { read: readSel.value === 'read' }); x.unread = readSel.value === 'unread'; draw(); }));
+        const stSel = h('select', { class: `tk-status st-${x.status}`, onclick: stop, disabled: !tech && !['resolved', 'closed', 'open'].includes(x.status) },
+          Object.entries(T_STATUS).filter(([k]) => tech || ['open', 'resolved', 'closed', x.status].includes(k)).map(([k, l]) => h('option', { value: k, selected: k === x.status }, l)));
+        stSel.addEventListener('change', patch(x, { status: stSel.value }, `#${x.number}: ${T_STATUS[stSel.value]}`));
+        const who = x.requester?.name || x.requester?.email || '';
+        return h('tr', { class: `tk-row ${x.unread ? 'is-unread' : ''} ${tkUI.sel.has(x.id) ? 'sel' : ''}`, onclick: () => { x.unread = false; ticketModal(x.id); } },
+          tech ? h('td', { class: 'tk-cb' }, box) : null,
+          h('td', { class: 'tk-cust' }, orgBadge(x.tenantId, x.customer || t.name, d.logos?.[x.tenantId])),
+          h('td', { class: 'tk-details' },
+            h('div', { class: 'tk-title' }, h('span', { class: 'tk-num' }, `#${x.number}`), h('b', {}, x.subject)),
+            h('div', { class: 'tk-sub' }, [x.customer || t.name, who].filter(Boolean).join('  |  ')),
+            h('div', { class: 'tk-meta' }, `Created ${ago(x.createdAt)} | Modified ${ago(x.updatedAt)}`)),
+          h('td', { class: 'tk-date' }, new Date(x.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })),
+          tech ? h('td', {}, h('div', { class: 'tk-tech' }, x.assignee ? h('span', { class: 'tk-av sm', style: `background:${avatarColor(x.assignee)}` }, initials(x.assignee)) : null, techSel)) : null,
+          h('td', {}, prioSel),
+          tech ? h('td', {}, readSel) : null,
+          h('td', {}, stSel));
+      })))
+      : h('div', { class: 'empty' }, d.tickets.length ? 'No tickets match this view.' : 'No tickets yet.'));
+  }
+  search.addEventListener('input', () => { tkUI.q = search.value; draw(); });
   draw();
-  state.timer = setInterval(() => { if (!modal.open) render(); }, 30_000);
+  state.timer = setInterval(() => { if (!modal.open && !document.activeElement?.closest?.('.tk-table, .tk-fpanel, .tk-bar')) render(); }, 30_000);
 }
 
 // ---------- formatted text (the description editor) ----------
@@ -3193,7 +3330,7 @@ async function customersPage(main, t) {
   main.append(h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, d.customers.length ? h('table', {},
     h('thead', {}, h('tr', {}, ['Customer', 'Services', 'Machines', 'Alerts', 'Tickets', 'Added', ''].map((x) => h('th', {}, x)))),
     h('tbody', {}, d.customers.map((c) => h('tr', { class: 'click', onclick: () => go(`#/t/${c.id}/overview`) },
-      h('td', {}, h('div', { class: 'name' }, c.name), h('div', { class: 'sub mono' }, c.slug)),
+      h('td', {}, h('div', { class: 'row', style: 'gap:10px;flex-wrap:nowrap' }, orgBadge(c.id, c.name, c.logo), h('div', {}, h('div', { class: 'name' }, c.name), h('div', { class: 'sub mono' }, c.slug)))),
       h('td', {}, customerPills(c, true, () => render(), d.services)),
       h('td', {}, `${c.online} online of ${c.machines}`),
       h('td', {}, c.critical ? sevChip('critical') : null, c.critical ? ` ${c.critical}` : '', c.warning ? h('span', { style: 'margin-left:6px' }, sevChip('warning'), ` ${c.warning}`) : null, !c.critical && !c.warning ? h('span', { class: 'chip ok' }, 'healthy') : null),
