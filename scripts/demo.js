@@ -213,5 +213,9 @@ rt.listenOrExplain(server, port, undefined, async () => {
     JSON.stringify({ os: ['a', 'b', 'c'], apps: [], reboot: 'if_needed', titles: { os: ['KB5050001', 'KB2267602', 'KB5049999'], apps: [] } }), JSON.stringify({ installed: ['KB5050001', 'KB2267602', 'KB5049999'], failed: [], rebootRequired: true, rebooting: true }), now - 20 * H, now - 20 * H, now - 19 * H);
     db.run(`INSERT OR REPLACE INTO patch_policies (tenant_id, enabled, days, at, categories, apps, reboot, updated_by, updated_at) VALUES (?, 1, '[3,6]', '02:00', '["security","critical","definitions"]', 1, 'if_needed', 'admin@acme.com', ?)`, acme, now);
   }
+  db.run(`INSERT OR REPLACE INTO customer_profiles (tenant_id, address, city, state, zip, country, phone, fax, website, domain, business_number, notes, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, globex, '1200 Main Street, Suite 300', 'Richmond', 'VA', '23219', 'USA', '(804) 555-0142 x12', '(804) 555-0143', 'www.globex.example', 'globex.example', '',
+  'Store opens at **9 am**; call Maria before restarting the POS.\n- Alarm code with the manager\n- Guest Wi-Fi: Globex-Guest', Date.now());
+  db.run("INSERT INTO contacts (id, tenant_id, name, email, phone, created_at) VALUES ('ctc_demo1', ?, 'Maria Lopez', 'maria@globex.example', '804-555-0177', ?)", globex, Date.now());
   console.log(`\nDemo is running — open http://localhost:${port} in your browser\nSign in as admin@acme.com / demo-password   (Ctrl+C to stop)\n`);
 });

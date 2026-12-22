@@ -3316,21 +3316,88 @@ function rdTargetModal(t, x, nodes, admin) {
 }
 
 // ---------- customers (provider dashboard) ----------
+// A phone number as a link that calls it ("tel:"), keeping an extension ("x123" / "ext. 123").
+function phoneLink(num) {
+  const raw = String(num || '').trim();
+  if (!raw) return null;
+  const [main, ext] = raw.split(/\s*(?:x|ext\.?|extension)\s*/i);
+  let digits = main.replace(/[^\d+]/g, '');
+  if (/^\d{10}$/.test(digits)) digits = `+1${digits}`; // US numbers without a country code
+  if (digits.replace('+', '').length < 3) return h('span', {}, raw);
+  return h('a', { href: `tel:${digits}${ext ? `,${ext.replace(/\D/g, '')}` : ''}`, class: 'tel', title: `Call ${raw}`, onclick: (e) => e.stopPropagation() }, '📞 ', raw);
+}
+const safeUrl = (u) => { const v = String(u || '').trim(); if (!v) return null; const url = /^https?:\/\//i.test(v) ? v : `https://${v}`; try { return new URL(url).protocol.startsWith('http') ? url : null; } catch { return null; } };
+const cxOpen = new Set();
+async function customerDetails(c, provId) {
+  const [p, form] = await Promise.all([api('GET', `/api/t/${c.id}/profile`).catch(() => null), api('GET', `/api/t/${provId}/ticket-form/${c.id}`).catch(() => null)]);
+  const contacts = (form?.contacts || []).filter((x) => x.kind !== 'requester' || x.phone).slice(0, 12);
+  const addr = p && [p.address, [p.city, p.state].filter(Boolean).join(', ') + (p.zip ? ` ${p.zip}` : ''), p.country].map((x) => (x || '').trim()).filter(Boolean);
+  const kv = (label, ...v) => (v.some((x) => x) ? h('div', { class: 'cx-kv' }, h('div', { class: 'cx-l' }, label), h('div', {}, ...v)) : null);
+  const site = safeUrl(p?.website);
+  return h('div', { class: 'cx-grid' },
+    h('div', {},
+      kv('Address', addr?.length ? h('div', {}, addr.map((l) => h('div', {}, l))) : null,
+        addr?.length ? h('a', { href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(addr.join(', '))}`, target: '_blank', rel: 'noopener noreferrer', class: 'small', onclick: (e) => e.stopPropagation() }, '🗺 Map') : null),
+      kv('Phone', phoneLink(p?.phone)),
+      kv('Fax', p?.fax ? h('span', {}, p.fax) : null),
+      kv('Website', site ? h('a', { href: site, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation() }, p.website) : null),
+      kv('Email domain', p?.domain ? h('span', { class: 'mono' }, p.domain) : null),
+      kv('Business number', p?.businessNumber ? h('span', {}, p.businessNumber) : null),
+      !p || ![p.address, p.city, p.phone, p.fax, p.website, p.domain, p.businessNumber].some(Boolean) ? h('p', { class: 'muted small' }, 'No details yet.') : null),
+    h('div', {}, h('div', { class: 'cx-l' }, 'Contacts'),
+      contacts.length ? h('div', { class: 'cx-contacts' }, contacts.map((x) => h('div', { class: 'cx-contact' },
+        h('div', { class: 'name' }, x.name || x.email, x.kind === 'login' ? h('span', { class: 'chip', style: 'margin-left:6px' }, 'login') : null),
+        x.email ? h('a', { href: `mailto:${x.email}`, class: 'small', onclick: (e) => e.stopPropagation() }, x.email) : null,
+        x.phone ? h('div', { class: 'small' }, phoneLink(x.phone)) : null)))
+        : h('p', { class: 'muted small' }, 'No contacts yet.')),
+    h('div', {}, h('div', { class: 'cx-l' }, 'Notes'), p?.notes ? h('div', { class: 'cx-notes' }, mdView(p.notes)) : h('p', { class: 'muted small' }, 'No notes.'),
+      h('div', { class: 'row', style: 'margin-top:12px' },
+        h('button', { class: 'sm', onclick: (e) => { e.stopPropagation(); profileModal(c, p); } }, '✎ Edit details'),
+        h('button', { class: 'sm', onclick: (e) => { e.stopPropagation(); go(`#/t/${c.id}/overview`); } }, 'Open customer'))));
+}
+function profileModal(c, p = {}) {
+  const err = h('div'), f = {};
+  const field = (k, label, wide) => { f[k] = h(k === 'notes' ? 'textarea' : 'input', { type: k === 'phone' || k === 'fax' ? 'tel' : 'text', value: p[k] || '', rows: 4 }); if (k === 'notes') f[k].value = p[k] || ''; return h('div', { class: 'field', style: wide ? 'grid-column:1/-1' : '' }, h('label', {}, label), f[k]); };
+  openModal(`${c.name}: details`, err,
+    h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:0 14px' },
+      field('address', 'Address', true), field('city', 'City'), field('state', 'State'), field('zip', 'ZIP'), field('country', 'Country'),
+      field('phone', 'Phone'), field('fax', 'Fax'), field('website', 'Website'), field('domain', 'Email domain'), field('businessNumber', 'Business number'), field('notes', 'Notes', true)),
+    h('button', { class: 'primary', onclick: action(async () => {
+      await api('PUT', `/api/t/${c.id}/profile`, Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value])));
+      toast('Saved'); closeModal(); render();
+    }, err) }, 'Save'));
+}
+
 async function customersPage(main, t) {
   const d = await api('GET', '/api/provider/customers');
   main.append(header('Customers', `Organizations managed by ${t.name}. Click a customer to open its dashboard.`,
     h('a', { class: 'btn', href: `#/t/${t.id}/overview` }, `${t.name} (your organization)`),
     h('button', { class: 'primary', onclick: () => go('#/new-org') }, '+ New customer')));
   main.append(h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, d.customers.length ? h('table', {},
-    h('thead', {}, h('tr', {}, ['Customer', 'Services', 'Machines', 'Alerts', 'Tickets', 'Added', ''].map((x) => h('th', {}, x)))),
-    h('tbody', {}, d.customers.map((c) => h('tr', { class: 'click', onclick: () => go(`#/t/${c.id}/overview`) },
+    h('thead', {}, h('tr', {}, ['', 'Customer', 'Services', 'Machines', 'Alerts', 'Tickets', 'Added', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.customers.flatMap((c) => {
+      const open = cxOpen.has(c.id);
+      const detail = h('tr', { class: 'cx-row', style: open ? '' : 'display:none' }, h('td', { colspan: 8 }, h('div', { class: 'sub' }, 'Loading…')));
+      const load = () => customerDetails(c, t.id).then((el) => detail.firstChild.replaceChildren(el)).catch((e) => detail.firstChild.replaceChildren(h('div', { class: 'err' }, e.message)));
+      if (open) load();
+      const chev = h('button', { class: `cx-toggle ${open ? 'open' : ''}`, title: open ? 'Hide details' : 'Show details', 'aria-expanded': String(open), onclick: (e) => {
+        e.stopPropagation();
+        const now = !cxOpen.has(c.id);
+        now ? cxOpen.add(c.id) : cxOpen.delete(c.id);
+        chev.classList.toggle('open', now); chev.setAttribute('aria-expanded', String(now));
+        detail.style.display = now ? '' : 'none';
+        if (now) load();
+      } }, icon('chevdown'));
+      return [h('tr', { class: `click ${open ? 'cx-on' : ''}`, onclick: () => go(`#/t/${c.id}/overview`) },
+      h('td', { class: 'cx-cell' }, chev),
       h('td', {}, h('div', { class: 'row', style: 'gap:10px;flex-wrap:nowrap' }, orgBadge(c.id, c.name, c.logo), h('div', {}, h('div', { class: 'name' }, c.name), h('div', { class: 'sub mono' }, c.slug)))),
       h('td', {}, customerPills(c, true, () => render(), d.services)),
       h('td', {}, `${c.online} online of ${c.machines}`),
       h('td', {}, c.critical ? sevChip('critical') : null, c.critical ? ` ${c.critical}` : '', c.warning ? h('span', { style: 'margin-left:6px' }, sevChip('warning'), ` ${c.warning}`) : null, !c.critical && !c.warning ? h('span', { class: 'chip ok' }, 'healthy') : null),
       h('td', {}, c.openTickets ? h('a', { href: `#/t/${c.id}/tickets`, onclick: (e) => e.stopPropagation() }, `${c.openTickets} open`) : h('span', { class: 'sub' }, '—')),
       h('td', { class: 'sub' }, fmtDate(c.createdAt)),
-      h('td', { style: 'text-align:right' }, h('button', { class: 'sm', title: `Windows installer (.msi) for ${c.name}`, onclick: (e) => { e.stopPropagation(); action(() => downloadInstaller(c.id))(); } }, 'Download installer'))))))
+      h('td', { style: 'text-align:right' }, h('button', { class: 'sm', title: `Windows installer (.msi) for ${c.name}`, onclick: (e) => { e.stopPropagation(); action(() => downloadInstaller(c.id))(); } }, 'Download installer'))), detail];
+    })))
     : h('div', { class: 'empty' }, h('p', {}, 'No customers yet.'), h('button', { class: 'primary', onclick: () => go('#/new-org') }, 'Add your first customer'))));
   state.timer = setInterval(() => { if (!modal.open) render(); }, 30_000);
 }
