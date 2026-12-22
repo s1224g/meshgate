@@ -531,3 +531,9 @@ img.cf-avatar.logo { background: #fff; border: 1px solid var(--line); object-fit
 .cf-logo-btn:hover .cf-logo-edit { display: flex; }
 .logo-preview { display: flex; justify-content: center; padding: 10px 0 14px; }
 .tk-table td select.tk-status, .tk-table td select.tk-inline { width: fit-content !important; display: inline-block; }
+/* bigger logos */
+.tk-cust { width: 84px; }
+.tk-av:not(.sm) { width: 52px; height: 34px; font-size: 13px; border-radius: 6px; }
+img.tk-av.logo { width: 68px; height: 42px; padding: 2px; border-radius: 6px; }
+.cf-avatar:not(img) { width: 60px; height: 60px; font-size: 21px; }
+img.cf-avatar.logo { width: 104px; height: 64px; padding: 4px; border-radius: 10px; }
