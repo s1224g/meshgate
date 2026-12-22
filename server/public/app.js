@@ -3318,15 +3318,9 @@ function rdTargetModal(t, x, nodes, admin) {
 // ---------- customers (provider dashboard) ----------
 async function customersPage(main, t) {
   const d = await api('GET', '/api/provider/customers');
-  const crit = d.customers.reduce((a, c) => a + c.critical, 0);
   main.append(header('Customers', `Organizations managed by ${t.name}. Click a customer to open its dashboard.`,
     h('a', { class: 'btn', href: `#/t/${t.id}/overview` }, `${t.name} (your organization)`),
     h('button', { class: 'primary', onclick: () => go('#/new-org') }, '+ New customer')));
-  main.append(h('div', { class: 'stats' },
-    [['Customers', d.customers.length], ['Machines', d.customers.reduce((a, c) => a + c.machines, 0)],
-      ['Online', d.customers.reduce((a, c) => a + c.online, 0)], ['Critical alerts', crit, crit ? 'bad' : '']]
-      .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
-  main.append(serviceLegend(d.services, 'The number is how many devices have it. Click to switch it on, or off, for all of a customer\'s devices.'));
   main.append(h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, d.customers.length ? h('table', {},
     h('thead', {}, h('tr', {}, ['Customer', 'Services', 'Machines', 'Alerts', 'Tickets', 'Added', ''].map((x) => h('th', {}, x)))),
     h('tbody', {}, d.customers.map((c) => h('tr', { class: 'click', onclick: () => go(`#/t/${c.id}/overview`) },
@@ -3338,12 +3332,6 @@ async function customersPage(main, t) {
       h('td', { class: 'sub' }, fmtDate(c.createdAt)),
       h('td', { style: 'text-align:right' }, h('button', { class: 'sm', title: `Windows installer (.msi) for ${c.name}`, onclick: (e) => { e.stopPropagation(); action(() => downloadInstaller(c.id))(); } }, 'Download installer'))))))
     : h('div', { class: 'empty' }, h('p', {}, 'No customers yet.'), h('button', { class: 'primary', onclick: () => go('#/new-org') }, 'Add your first customer'))));
-  main.append(h('h2', { style: 'margin:0 0 10px' }, 'Open alerts across customers'), h('div', { class: 'tablewrap' }, d.alerts.length ? h('table', {},
-    h('thead', {}, h('tr', {}, ['Severity', 'Customer', 'Machine', 'Problem', 'Since'].map((x) => h('th', {}, x)))),
-    h('tbody', {}, d.alerts.map((a) => h('tr', { class: 'click', onclick: () => go(`#/t/${a.tenantId}/monitoring`) },
-      h('td', {}, sevChip(a.severity)), h('td', { class: 'name' }, a.customer), h('td', {}, a.machine), h('td', {}, a.message, a.ackedBy ? h('div', { class: 'sub' }, `Acknowledged by ${a.ackedBy}`) : null),
-      h('td', { class: 'sub' }, ago(a.openedAt))))))
-    : h('div', { class: 'empty' }, 'No open alerts at any customer.')));
   state.timer = setInterval(() => { if (!modal.open) render(); }, 30_000);
 }
 
