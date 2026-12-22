@@ -109,6 +109,13 @@ async function main() {
     };
     for (const n of ['get-disk-models', 'Get Windows 11 Upgrade Date', 'Get-Printers', 'HardwareReadiness']) await runLib(n, '', (x) => x.status === 'success' && x.output.trim());
     await runLib('Computer-Rename', '"BAD NAME!"', (x) => x.exitCode === 1 && /not a valid computer name/.test(x.output));
+    for (const n of ['Retrieve CPU Processes', 'Show Mapped Network Drive Share Path']) await runLib(n, '', (x) => x.status === 'success' && x.output.trim());
+    await runLib('DHCP Start', '', (x) => x.exitCode === 1 && /DHCP Server role/.test(x.output));
+    await runLib('Check-FirewallProfileStatus', '', (x) => [0, 1].includes(x.exitCode) && /Domain/.test(x.output));
+    await runLib('Get-Mapped-Drives-get-smbmapping', '', (x) => x.finishedAt && x.output.trim());
+    await runLib('Retrieve device Startup Apps list', '', (x) => x.status === 'success' && /startup item/.test(x.output));
+    await runLib('reset_password_for_local_user', '', (x) => x.exitCode === 1 && /local user name/.test(x.output));
+    await runLib('reset_password_for_local_user', 'sbs-ci-test', (x) => x.status === 'success' && /Password reset for sbs-ci-test/.test(x.output) && /New password: \S{14}/.test(x.output));
     console.log(JSON.stringify(out.map((x) => ({ script: x.script, status: x.status, exitCode: x.exitCode, output: x.output, message: x.message })), null, 1));
     return;
   }
