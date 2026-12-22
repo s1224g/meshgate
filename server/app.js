@@ -892,6 +892,30 @@ function createApp(opts = {}) {
     });
   });
 
+  // An admin resets someone's password: a new temporary one (shown once), signed out everywhere.
+  // Allowed only if the admin outranks or equals that person in every organization they belong to,
+  // so a customer's admin can't take over an account that also works elsewhere.
+  route('POST', '/api/t/:tid/members/:uid/reset-password', ({ req, p }) => {
+    const myRole = requireRole(req, p.tid, 'admin');
+    if (p.uid === req.user.id) throw bad('change your own password under Settings');
+    const target = db.get('SELECT id, email, is_superadmin FROM users WHERE id = ?', p.uid);
+    const m = target && db.get('SELECT role FROM memberships WHERE tenant_id = ? AND user_id = ?', p.tid, p.uid);
+    if (!m) throw new HttpError(404, 'member not found');
+    if (target.is_superadmin && !req.user.is_superadmin) throw new HttpError(403, 'only a platform admin can reset that account');
+    if (ROLE_RANK[m.role] > ROLE_RANK[myRole]) throw new HttpError(403, 'not allowed');
+    for (const x of db.all('SELECT tenant_id, role FROM memberships WHERE user_id = ?', p.uid)) {
+      const mine = roleIn(req.user, x.tenant_id);
+      if (!mine || ROLE_RANK[mine] < ROLE_RANK.admin || ROLE_RANK[x.role] > ROLE_RANK[mine]) throw new HttpError(403, `${target.email} also belongs to an organization you don't manage; ask its admin`);
+    }
+    const tempPassword = U.token('tmp', 9);
+    db.tx(() => {
+      db.run('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?', U.hashPassword(tempPassword), p.uid);
+      db.run('DELETE FROM sessions WHERE user_id = ?', p.uid);
+    });
+    audit(p.tid, req.user.email, 'member.password_reset', target.email, 'signed out everywhere');
+    return { ok: true, tempPassword };
+  });
+
   function ownersLeft(tid, exceptUid) {
     return db.get("SELECT COUNT(*) AS c FROM memberships WHERE tenant_id = ? AND role = 'owner' AND user_id != ?", tid, exceptUid).c;
   }

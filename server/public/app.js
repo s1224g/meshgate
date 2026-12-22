@@ -3741,7 +3741,13 @@ async function usersPage(main, t, admin) {
         : h('span', { class: 'chip' }, m.role), h('div', { class: 'sub' }, roleHelp[m.role])),
       h('td', {}, m.machines),
       h('td', { class: 'sub' }, fmtDate(m.joinedAt)),
-      h('td', {}, (admin || m.id === state.me.user.id) && h('button', { class: 'sm danger', onclick: action(async () => {
+      h('td', { style: 'white-space:nowrap' }, admin && m.id !== state.me.user.id ? h('button', { class: 'sm', style: 'margin-right:6px', onclick: action(async () => {
+        if (!confirm(`Reset the password for ${m.email}? They will be signed out and need the new temporary password to sign in.`)) return;
+        const r = await api('POST', `/api/t/${t.id}/members/${m.id}/reset-password`, {});
+        res.replaceChildren(h('div', { class: 'secret' }, `New temporary password for ${m.email} (shown once): `, h('code', {}, r.tempPassword), ' — they’ll be asked to choose their own when they sign in.'));
+        res.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, err) }, 'Reset password') : null,
+      (admin || m.id === state.me.user.id) && h('button', { class: 'sm danger', onclick: action(async () => {
         if (!confirm(m.id === state.me.user.id ? 'Leave this organization?' : `Remove ${m.email}? Their machines will be disabled.`)) return;
         await api('DELETE', `/api/t/${t.id}/members/${m.id}`); toast('Removed');
         if (m.id === state.me.user.id) { await loadMe(); localStorage.removeItem('tenant'); go('#/'); } else render();

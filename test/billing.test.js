@@ -127,3 +127,25 @@ test('CSV export for invoicing; deleting an add-on removes its switches', async 
   assert.equal(app.db.get("SELECT COUNT(*) AS c FROM node_services WHERE service LIKE 'ad_%'").c, 0);
   assert.match(JSON.stringify((await owner.get(`/api/t/${sbs}/audit`)).data), /billing\.prices/);
 });
+
+test('admins reset a person\'s password: new temporary one, signed out; never someone they don\'t fully manage', async () => {
+  const pw = (await owner.post(`/api/t/${sbs}/members`, { email: 'anthony@sbsva.com', role: 'admin' })).data.tempPassword;
+  const anthony = await login('anthony@sbsva.com', pw);
+  assert.equal((await anthony.get('/api/me')).status, 200);
+  const uid = app.db.get("SELECT id FROM users WHERE email = 'anthony@sbsva.com'").id;
+  const r = await owner.post(`/api/t/${sbs}/members/${uid}/reset-password`, {});
+  assert.equal(r.status, 200);
+  assert.ok(r.data.tempPassword && r.data.tempPassword !== pw);
+  assert.equal((await anthony.get('/api/me')).status, 401, 'signed out everywhere');
+  assert.equal((await browser().post('/api/auth/login', { email: 'anthony@sbsva.com', password: pw })).status, 401, 'old password no longer works');
+  const again = await login('anthony@sbsva.com', r.data.tempPassword);
+  assert.equal((await again.get('/api/me')).data.user.mustChangePassword, true);
+  // A customer's admin can't reset a provider admin (who is also in their customer), nor their own this way.
+  await owner.post(`/api/t/${acme}/members`, { email: 'anthony@sbsva.com', role: 'member' });
+  assert.equal((await acmeAdmin.post(`/api/t/${acme}/members/${uid}/reset-password`, {})).status, 403);
+  const me = app.db.get("SELECT id FROM users WHERE email = 'office@acme.com'").id;
+  assert.equal((await acmeAdmin.post(`/api/t/${acme}/members/${me}/reset-password`, {})).status, 400);
+  // The platform admin can't be reset by anyone else.
+  const scott = app.db.get("SELECT id FROM users WHERE email = 'scott@sbsva.com'").id;
+  assert.equal((await again.post(`/api/t/${sbs}/members/${scott}/reset-password`, {})).status, 403);
+});
