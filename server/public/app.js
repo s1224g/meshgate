@@ -3123,23 +3123,25 @@ async function networkPage(main, t, admin) {
       h('button', { class: 'primary', onclick: () => scannerModal(t, null, d) }, 'Add a scanner'))));
     return;
   }
-  main.append(h('div', { class: 'rdgrid', style: 'margin-bottom:22px' }, d.scanners.map((sc) => {
-    const last = sc.lastScan;
-    const subnets = sc.subnets.length ? sc.subnets : sc.autoSubnets;
-    return h('div', { class: 'rdcard' },
-      h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:nowrap' }, h('div', { class: 'name' }, h('span', { class: `dot ${sc.online ? 'on' : ''}` }), sc.site || sc.machine),
-        h('span', { class: 'chip' }, `${d.devices.filter((x) => x.scannerId === sc.nodeId).length} devices`)),
-      h('div', { class: 'sub' }, `Scanner: ${sc.machine}`),
-      h('div', { class: 'sub mono' }, subnets.join(', ') || 'no subnet yet', !sc.subnets.length && subnets.length ? h('span', { class: 'sub' }, ' (automatic)') : null),
-      h('div', { class: 'sub' }, !last ? 'Not scanned yet'
-        : scanRunning(sc) ? h('b', {}, 'Scanning… this takes a minute or two')
-          : last.status === 'failed' ? h('span', { style: 'color:var(--bad)' }, `Last scan failed: ${last.message}`)
-            : `Scanned ${ago(last.at)}: ${last.found} found${last.newCount ? `, ${last.newCount} new` : ''}`),
-      h('div', { class: 'row', style: 'margin-top:auto;padding-top:10px' },
-        h('button', { class: 'primary', disabled: !sc.available || scanRunning(sc), title: sc.available ? '' : sc.online ? 'Update this machine\'s agent to scan' : 'The scanner is offline',
-          onclick: action(async () => { await api('POST', `/api/t/${t.id}/network/scanners/${sc.nodeId}/scan`); toast('Scan started'); render(); }) }, scanRunning(sc) ? 'Scanning…' : 'Scan now'),
-        h('button', { onclick: () => scannerModal(t, sc, d) }, 'Settings')));
-  })));
+  main.append(h('h2', { style: 'margin:0 0 10px' }, 'Scanners'), h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, h('table', {},
+    h('thead', {}, h('tr', {}, ['Site', 'Scanner', 'Subnets', 'Devices', 'Last scan', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.scanners.map((sc) => {
+      const last = sc.lastScan;
+      const subnets = sc.subnets.length ? sc.subnets : sc.autoSubnets;
+      return h('tr', {},
+        h('td', {}, h('span', { class: 'net-site' }, h('span', { class: `dot ${sc.online ? 'on' : ''}`, title: sc.online ? 'Online' : 'Offline' }), h('b', {}, sc.site || sc.machine))),
+        h('td', {}, sc.machine, h('div', { class: 'sub' }, sc.online ? 'Online' : 'Offline')),
+        h('td', { class: 'mono small' }, subnets.join(', ') || h('span', { class: 'sub' }, 'no subnet yet'), !sc.subnets.length && subnets.length ? h('span', { class: 'sub' }, ' (automatic)') : null),
+        h('td', {}, String(d.devices.filter((x) => x.scannerId === sc.nodeId).length)),
+        h('td', {}, !last ? h('span', { class: 'sub' }, 'Not scanned yet')
+          : scanRunning(sc) ? h('b', {}, 'Scanning… (a minute or two)')
+            : last.status === 'failed' ? h('span', { style: 'color:var(--bad)' }, `Failed: ${last.message}`)
+              : [h('div', {}, ago(last.at)), h('div', { class: 'sub' }, `${last.found} found${last.newCount ? `, ${last.newCount} new` : ''}`)]),
+        h('td', { style: 'text-align:right;white-space:nowrap' },
+          h('button', { class: 'primary sm', disabled: !sc.available || scanRunning(sc), title: sc.available ? '' : sc.online ? 'Update this machine\'s agent to scan' : 'The scanner is offline',
+            onclick: action(async () => { await api('POST', `/api/t/${t.id}/network/scanners/${sc.nodeId}/scan`); toast('Scan started'); render(); }) }, scanRunning(sc) ? 'Scanning…' : 'Scan now'),
+          ' ', h('button', { class: 'sm', onclick: () => scannerModal(t, sc, d) }, 'Settings')));
+    })))));
 
   // Device inventory
   const sites = d.scanners.length > 1;
