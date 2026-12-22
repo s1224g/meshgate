@@ -2026,8 +2026,6 @@ async function customerOverviewPage(main, t, admin) {
     bk ? stat('Backups', `${bkOk.length} / ${bkm.length}`, bkBad.length ? 'bad' : '', `#/t/${t.id}/backup`, bkBad.length ? `${bkBad.length} failing` : !bkm.length ? 'no computers' : bkOk.length === bkm.length ? 'all protected' : `${bkm.length - bkOk.length} not protected`) : null));
   const list = (title, rows, empty, more) => h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:8px' }, h('h2', { style: 'margin:0' }, title), more || null),
     rows.length ? h('div', { class: 'dlist' }, rows) : h('p', { class: 'muted small', style: 'margin:0' }, empty));
-  const devRow = (n, why) => h('a', { class: 'drow', href: `#/t/${t.id}/machines`, onclick: () => { state.openNode = n.id; } },
-    h('span', { class: `dot ${n.online ? 'on' : ''}` }), h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, n.name), h('div', { class: 'sub' }, why)), h('span', { class: 'sub' }, n.online ? 'online' : n.lastSeen ? ago(n.lastSeen) : 'never'));
   const attention = [
     ...alerts.map((a) => ({ n: nodes.find((x) => x.id === a.nodeId) || { name: a.nodeName || a.machine, id: a.nodeId }, why: a.message, sev: a.severity })),
     ...offline.filter((n) => !alerts.some((a) => a.nodeId === n.id)).map((n) => ({ n, why: 'Offline' })),
@@ -2043,13 +2041,8 @@ async function customerOverviewPage(main, t, admin) {
       prioChip(x.priority), h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, `#${x.number} ${x.subject}`), h('div', { class: 'sub' }, [x.requester?.name || x.requester?.email, x.assignee || 'unassigned'].filter(Boolean).join(' · '))),
       h('span', { class: 'sub' }, ago(x.updatedAt)))),
     'No open tickets.', h('a', { href: `#/t/${t.id}/newticket`, class: 'small' }, '+ New ticket'))));
-  // Devices at a glance
-  const byOs = {};
-  for (const n of nodes) { const k = (n.os || 'other').split(' ')[0]; byOs[k] = (byOs[k] || 0) + 1; }
   const thisBill = bill?.customers?.find((c) => c.id === t.id);
-  main.append(h('div', { class: 'grid2', style: 'margin-top:18px' },
-    list('Devices', nodes.slice().sort((a, b) => (a.online - b.online) || a.name.localeCompare(b.name)).slice(0, 8).map((n) => devRow(n, [n.os, n.ip].filter(Boolean).join(' · '))),
-      'No devices yet: download the installer above.', h('span', { class: 'sub' }, Object.entries(byOs).map(([k, v]) => `${v} ${k}`).join(' · '))),
+  main.append(h('div', { style: 'margin-top:18px' },
     thisBill ? h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:8px' }, h('h2', { style: 'margin:0' }, `This month so far`), h('a', { class: 'small', href: `#/t/${state.me.provider.id}/billing` }, 'Billing')),
       thisBill.lines.length ? h('table', { class: 'mini' }, h('tbody', {}, thisBill.lines.map((l) => h('tr', {}, h('td', {}, l.label), h('td', { class: 'sub' }, `${l.quantity} ${l.unit}${l.quantity === 1 ? '' : 's'} × ${l.price}`), h('td', { style: 'text-align:right' }, l.amount.toFixed(2)))),
         h('tr', {}, h('td', { colspan: 2 }, h('b', {}, 'Total')), h('td', { style: 'text-align:right' }, h('b', {}, `${thisBill.total.toFixed(2)} ${bill.currency}`))))) : h('p', { class: 'muted small' }, 'Nothing billed yet this month.'))
