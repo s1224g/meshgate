@@ -115,6 +115,7 @@ async function render() {
     sessionStorage.setItem('after', hash);
     return go(state.config.needsSetup ? '#/signup' : '#/login');
   }
+  if (state.me.user.mustChangePassword) return choosePasswordPage(); // a temporary password: choose your own first
   const after = sessionStorage.getItem('after');
   if (after) { sessionStorage.removeItem('after'); if (after !== hash) return go(after); }
   let m;
@@ -162,6 +163,31 @@ function authPage(mode) {
     h('p', { class: 'muted small', style: 'margin-top:16px;text-align:center' },
       signup ? h('a', { href: '#/login' }, 'I already have an account')
         : state.config.allowSignup ? h('a', { href: '#/signup' }, 'Create an account') : 'Ask an administrator for an invite.'))));
+}
+
+// Signed in with a temporary password (new account or an admin reset): choose your own before anything else.
+function choosePasswordPage() {
+  const err = h('div');
+  const cur = h('input', { type: 'password', required: true, autocomplete: 'current-password' });
+  const pw = h('input', { type: 'password', required: true, minlength: 10, autocomplete: 'new-password' });
+  const pw2 = h('input', { type: 'password', required: true, minlength: 10, autocomplete: 'new-password' });
+  const form = h('form', { onsubmit: action(async () => {
+    if (pw.value !== pw2.value) throw new Error('the two new passwords do not match');
+    if (pw.value === cur.value) throw new Error('choose a password different from the temporary one');
+    await api('POST', '/api/me/password', { current: cur.value, password: pw.value });
+    state.me = null; toast('Password saved'); render();
+  }, err) }, err,
+  h('div', { class: 'field' }, h('label', {}, 'Temporary password'), cur, h('div', { class: 'hint' }, 'The one you just signed in with.')),
+  h('div', { class: 'field' }, h('label', {}, 'New password'), pw, h('div', { class: 'hint' }, 'At least 10 characters.')),
+  h('div', { class: 'field' }, h('label', {}, 'New password again'), pw2),
+  h('button', { class: 'primary', type: 'submit', style: 'width:100%;justify-content:center' }, 'Save and continue'));
+  $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' },
+    h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Command Center'),
+    h('h1', { style: 'margin-bottom:4px' }, 'Choose your password'),
+    h('p', { class: 'muted' }, `Signed in as ${state.me.user.email} with a temporary password. Choose your own to continue.`),
+    form,
+    h('p', { class: 'muted small', style: 'margin-top:16px;text-align:center' }, h('a', { href: '#', onclick: action(async (e) => { e.preventDefault(); await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }) }, 'Sign out')))));
+  cur.focus();
 }
 
 // ---------- shell ----------
