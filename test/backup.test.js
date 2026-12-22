@@ -180,6 +180,14 @@ test('a failed backup raises a critical alert; the next success clears it', asyn
   assert.ok(!(await admin.get(`/api/t/${acme}/alerts`)).data.some((a) => a.rule === 'backup'), 'alert cleared');
 });
 
+test('one computer\'s backup history (View Logs)', async () => {
+  const r = await admin.get(`/api/t/${acme}/backup/machines/${pcNode.id}/runs`);
+  assert.equal(r.status, 200);
+  assert.ok(r.data.length >= 2 && r.data.every((x) => x.nodeId === pcNode.id), 'only this computer');
+  assert.ok(r.data.some((x) => x.kind === 'backup' && x.planId === plan.id && x.filesTotal != null), 'plan id and totals');
+  assert.equal((await admin.get(`/api/t/${acme}/backup/machines/nope/runs`)).data.length, 0);
+});
+
 test('the Backup console: stop a running backup, computer state, provider view', async () => {
   fs.mkdirSync(path.join(tmp, 'SLOWME'), { recursive: true });
   await admin.patch(`/api/t/${acme}/backup/plans/${plan.id}`, { paths: [path.join(tmp, 'SLOWME')] });

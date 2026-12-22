@@ -609,3 +609,30 @@ a.tel:hover { text-decoration: underline; }
 .rc-row:hover .rc-edit, .rc-edit:focus { opacity: 1; }
 @media (hover: none) { .rc-ibtn, .rc-edit { opacity: 1; } }
 .rc-why { font-size: 12px; color: var(--muted); font-weight: 400; margin-top: 1px; }
+
+/* ---------- Backup: one computer (IDrive-style) ---------- */
+dialog.wide { width: min(1100px, 96vw); }
+.bk-namelink { background: none; border: 0; padding: 0; color: var(--accent); font-weight: 600; cursor: pointer; text-align: left; }
+.bk-namelink:hover { text-decoration: underline; }
+.dbv-top { display: flex; align-items: center; gap: 10px; margin: -8px 0 6px; }
+.dbv-ver { color: var(--muted); padding-left: 10px; border-left: 1px solid var(--line); }
+.dbv-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+.dbv-tab { background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 0; padding: 10px 16px; font-size: 15px; color: var(--ink); }
+.dbv-tab.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.dbv-to { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; font-weight: 600; }
+.dbv-radio { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; color: var(--accent); }
+.dbv-radio input { width: auto; margin: 0; }
+.dbv-box { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.dbv-boxhead { background: var(--soft); padding: 10px 14px; font-weight: 600; color: #334155; border-bottom: 1px solid var(--line); }
+.dbv-list { min-height: 220px; max-height: 45vh; overflow: auto; padding: 6px 0; }
+.dbv-row { display: flex; align-items: center; gap: 10px; padding: 7px 14px; }
+.dbv-path { flex: 1; font-family: inherit; }
+.dbv-num { width: 140px; color: var(--ink); }
+.dbv-plan { display: flex; align-items: center; gap: 6px; padding: 8px 14px 4px; border-top: 1px dashed var(--line); }
+.dbv-plan:first-child { border-top: 0; }
+.dbv-foot { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.dbv-change { background: #5b9bd5; color: #fff; border: 0; border-radius: 3px; padding: 8px 18px; }
+.dbv-change:hover { background: #4a89c2; }
+.dbv-next { padding: 8px 14px; border-top: 1px solid var(--line); color: var(--accent); font-size: 14px; }
+.dbv-editor { padding: 14px; }
+.dbv-note { background: #fff7e6; border: 1px solid #f5d48a; color: #7a5300; border-radius: 6px; padding: 6px 10px; font-size: 13px; margin: 6px 0; }

@@ -275,7 +275,7 @@ function install(deps) {
     return { storage: storageInfo(), resticOnServer: resticAvailable(), groups, latestAgent: latestAgent() };
   });
 
-  const publicRun = (r) => ({ id: r.id, machine: r.node_name, nodeId: r.node_id, plan: r.plan_name, kind: r.kind, status: r.status, requestedBy: r.requested_by, message: r.message, createdAt: r.created_at, startedAt: r.started_at, finishedAt: r.finished_at, ...JSON.parse(r.detail) });
+  const publicRun = (r) => ({ id: r.id, machine: r.node_name, nodeId: r.node_id, planId: r.plan_id, plan: r.plan_name, kind: r.kind, status: r.status, requestedBy: r.requested_by, message: r.message, createdAt: r.created_at, startedAt: r.started_at, finishedAt: r.finished_at, ...JSON.parse(r.detail) });
 
   route('POST', '/api/t/:tid/backup/plans', ({ req, p, body }) => {
     requireRole(req, p.tid, 'admin');
@@ -387,6 +387,12 @@ function install(deps) {
 
   // The folder picker: list a folder on the machine, through its agent.
   const browsing = new Map(); // reqId -> { nodeId, resolve }
+  // One computer's backup and restore history (the device view's View Logs).
+  route('GET', '/api/t/:tid/backup/machines/:nid/runs', ({ req, p }) => {
+    requireRole(req, p.tid, 'admin');
+    return db.all('SELECT * FROM backup_runs WHERE tenant_id = ? AND (node_id = ? OR repo_id = ?) ORDER BY created_at DESC LIMIT 100', p.tid, p.nid, p.nid).map(publicRun);
+  });
+
   route('GET', '/api/t/:tid/backup/machines/:nid/browse', async ({ req, p, url }) => {
     requireRole(req, p.tid, 'admin');
     const n = db.get('SELECT * FROM nodes WHERE id = ? AND tenant_id = ?', p.nid, p.tid);
