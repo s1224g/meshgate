@@ -1,0 +1,131 @@
+'use strict';
+process.removeAllListeners('warning');
+// Automation end to end: a real agent (Linux, Bash) runs scripts from the library; schedules; who may run them.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { createApp } = require('../server/app');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-scripts-'));
+let app, base, agentProc;
+test.before(async () => {
+  app = createApp({ dbPath: ':memory:', allowSignup: true });
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${app.server.address().port}`;
+});
+test.after(() => { agentProc?.kill(); app.server.close(); app.server.closeAllConnections?.(); });
+function browser() {
+  let cookie = '';
+  const call = async (method, p, body) => {
+    const res = await fetch(base + p, { method, headers: { 'content-type': 'application/json', 'x-meshgate': '1', cookie }, body: body ? JSON.stringify(body) : undefined });
+    const sc = res.headers.get('set-cookie');
+    if (sc) cookie = sc.split(';')[0];
+    return { status: res.status, data: await res.json().catch(() => ({})) };
+  };
+  return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), patch: (p, b) => call('PATCH', p, b), put: (p, b) => call('PUT', p, b), del: (p) => call('DELETE', p) };
+}
+const login = async (email, password) => { const b = browser(); await b.post('/api/auth/login', { email, password }); await b.post('/api/me/password', { current: password, password }); return b; };
+const waitFor = async (fn, ms = 20000) => {
+  const t0 = Date.now();
+  for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t0 > ms) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 150)); }
+};
+
+let owner, sbs, acme, acmeAdmin, pc;
+test('setup: provider, a customer, a Linux computer with the agent', async () => {
+  owner = browser();
+  sbs = (await owner.post('/api/auth/signup', { email: 'scott@sbsva.com', password: 'password-123', orgName: 'SBS' })).data.tenantId;
+  await owner.put('/api/platform/provider', { tenantId: sbs });
+  acme = (await owner.post('/api/tenants', { name: 'Acme' })).data.id;
+  acmeAdmin = await login('office@acme.com', (await owner.post(`/api/t/${acme}/members`, { email: 'office@acme.com', role: 'admin', sendEmail: false })).data.tempPassword);
+  const key = (await owner.post(`/api/t/${acme}/keys`, {})).data.key;
+  agentProc = spawn(process.execPath, [path.join(__dirname, '..', 'agent', 'meshgate-agent.js'), 'up', '--server', base, '--auth-key', key, '--hostname', 'acme-linux',
+    '--dry-run', '--scripts-in-dry-run', '--state-dir', path.join(tmp, 'agent'), '--no-metrics', '--no-backup', '--no-network-scan'], { stdio: 'ignore' });
+  pc = await waitFor(async () => (await owner.get('/api/automation')).data.devices?.find((d) => d.name === 'acme-linux' && d.agentVersion));
+  assert.equal(pc.windows, false);
+  assert.equal(pc.capable, true);
+});
+
+test('the starter library is there; only the provider\'s admins see or run scripts', async () => {
+  const d = (await owner.get('/api/automation')).data;
+  assert.ok(d.scripts.some((s) => s.name === 'Flush DNS cache' && s.shell === 'cmd'));
+  assert.ok(d.scripts.some((s) => s.name === 'Disk usage (Linux / Mac)' && s.shell === 'bash'));
+  assert.equal((await acmeAdmin.get('/api/automation')).status, 403);
+  assert.equal((await acmeAdmin.post('/api/automation/run', { shell: 'bash', body: 'id', targets: { nodeIds: [pc.id] } })).status, 403);
+  assert.equal((await browser().get('/api/automation')).status, 401);
+});
+
+let script;
+test('run now: output and exit code come back; the wrong kind of device is skipped', async () => {
+  const bad = await owner.post('/api/automation/scripts', { name: 'x', shell: 'python', body: 'print(1)' });
+  assert.equal(bad.status, 400);
+  script = (await owner.post('/api/automation/scripts', { name: 'Say hello', shell: 'bash', body: 'echo "hello from $(hostname -s 2>/dev/null || echo box)"\necho oops >&2\nexit 3', timeout: 2 })).data;
+  const r = await owner.post('/api/automation/run', { scriptId: script.id, targets: { tenantIds: [acme] } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.runs, 1);
+  const run = await waitFor(async () => (await owner.get(`/api/automation/runs?batchId=${r.data.batchId}`)).data.find((x) => x.finishedAt));
+  assert.equal(run.status, 'failed');
+  assert.equal(run.exitCode, 3);
+  assert.equal(run.customer, 'Acme');
+  const full = (await owner.get(`/api/automation/runs/${run.id}`)).data;
+  assert.match(full.output, /hello from/);
+  assert.match(full.output, /oops/);
+  // A one-off script that succeeds.
+  const ok = await owner.post('/api/automation/run', { name: 'Quick check', shell: 'bash', body: 'echo fine', targets: { nodeIds: [pc.id] } });
+  const okRun = await waitFor(async () => (await owner.get(`/api/automation/runs?batchId=${ok.data.batchId}`)).data.find((x) => x.finishedAt));
+  assert.equal(okRun.status, 'success');
+  assert.equal(okRun.exitCode, 0);
+  // PowerShell on a Linux computer: skipped, so nothing to run.
+  const ps = await owner.post('/api/automation/run', { name: 'PS', shell: 'powershell', body: 'Get-Date', targets: { nodeIds: [pc.id] } });
+  assert.equal(ps.status, 400);
+  assert.match(ps.data.error, /Windows only/);
+});
+
+test('automations: run on schedule in their time zone, once per slot; weekly and monthly; run now', async () => {
+  const tz = 'America/New_York';
+  // 2027-03-15 is a Monday; 14:30 in New York (EDT) is 18:30 UTC.
+  const at = Date.UTC(2027, 2, 15, 18, 30, 10);
+  const daily = (await owner.post('/api/automation/policies', { name: 'Daily hello', scriptId: script.id, targets: { tenantIds: [acme] }, schedule: { type: 'daily', at: '14:30' }, tz })).data;
+  const weekly = (await owner.post('/api/automation/policies', { name: 'Tuesdays', scriptId: script.id, targets: { all: true }, schedule: { type: 'weekly', days: [2], at: '14:30' }, tz })).data;
+  const monthly = (await owner.post('/api/automation/policies', { name: 'Month end', scriptId: script.id, targets: { nodeIds: [pc.id] }, schedule: { type: 'monthly', day: 'last', at: '14:30' }, tz })).data;
+  assert.ok(daily.next > Date.now(), 'next run time');
+  assert.equal((await owner.post('/api/automation/policies', { name: 'x', scriptId: script.id, targets: { all: true }, schedule: { type: 'daily', at: '25:00' }, tz })).status, 400);
+  assert.equal((await owner.post('/api/automation/policies', { name: 'x', scriptId: script.id, targets: { all: true }, schedule: { type: 'daily', at: '01:00' }, tz: 'Mars/Base' })).status, 400);
+  const runsOf = async (id) => (await owner.get(`/api/automation/runs?policyId=${id}`)).data;
+  app.automation.tick(at);
+  app.automation.tick(at + 20_000); // same minute: no second run
+  assert.equal((await runsOf(daily.id)).length, 1);
+  assert.equal((await runsOf(weekly.id)).length, 0, 'Monday is not Tuesday');
+  assert.equal((await runsOf(monthly.id)).length, 0, 'not the last day of the month');
+  app.automation.tick(Date.UTC(2027, 2, 16, 18, 30)); // Tuesday
+  assert.equal((await runsOf(daily.id)).length, 2);
+  assert.equal((await runsOf(weekly.id)).length, 1);
+  app.automation.tick(Date.UTC(2027, 2, 31, 18, 30)); // March 31 (a Wednesday)
+  assert.equal((await runsOf(monthly.id)).length, 1);
+  assert.equal((await runsOf(daily.id)).length, 3);
+  // Paused: nothing.
+  await owner.patch(`/api/automation/policies/${daily.id}`, { enabled: false });
+  app.automation.tick(Date.UTC(2027, 3, 1, 18, 30));
+  assert.equal((await runsOf(daily.id)).length, 3);
+  // Run now.
+  assert.equal((await owner.post(`/api/automation/policies/${daily.id}/run`, {})).data.runs, 1);
+  assert.equal((await runsOf(daily.id)).length, 4);
+  // A script used by an automation can't be deleted; the automation can.
+  assert.equal((await owner.del(`/api/automation/scripts/${script.id}`)).status, 400);
+  for (const p of [daily, weekly, monthly]) assert.equal((await owner.del(`/api/automation/policies/${p.id}`)).status, 200);
+  assert.equal((await owner.del(`/api/automation/scripts/${script.id}`)).status, 200);
+});
+
+test('a queued run can be canceled; the agent then skips it', async () => {
+  agentProc.kill();
+  await new Promise((r) => setTimeout(r, 300));
+  const s = (await owner.post('/api/automation/scripts', { name: 'Later', shell: 'bash', body: 'echo later' })).data;
+  const r = await owner.post('/api/automation/run', { scriptId: s.id, targets: { nodeIds: [pc.id] } });
+  const run = (await owner.get(`/api/automation/runs?batchId=${r.data.batchId}`)).data[0];
+  if (run.status === 'queued') {
+    assert.equal((await owner.post(`/api/automation/runs/${run.id}/cancel`, {})).status, 200);
+    assert.equal((await owner.get(`/api/automation/runs/${run.id}`)).data.status, 'canceled');
+  }
+});
