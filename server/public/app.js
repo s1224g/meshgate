@@ -3180,13 +3180,29 @@ async function screenSection(main, t, admin) {
     'See and control the screen of the person signed in to a Windows machine, through its Command Center agent. Works on Windows Home too. ',
     'The person sees a red "being shared" bar with a Stop button for the whole session.'));
   const list = sc.machines.filter((m) => m.available || /windows/i.test(m.os));
-  main.append(list.length ? h('div', { class: 'rdgrid', style: 'margin-bottom:26px' }, list.map((m) => h('div', { class: 'rdcard' },
-    h('div', { class: 'name' }, h('span', { class: `dot ${m.online ? 'on' : ''}` }), m.name),
-    h('div', { class: 'sub' }, [m.os, m.mine && 'yours'].filter(Boolean).join(' · ') || '—'),
-    h('div', { class: 'sub' }, m.available ? 'Ready' : m.remote === false ? 'Remote is off for this device (All devices)' : m.online ? 'Update its agent to enable screen sharing' : 'Offline'),
-    h('div', { class: 'row', style: 'margin-top:auto;padding-top:10px' },
-      h('button', { class: 'primary', style: 'flex:1;justify-content:center', disabled: !m.available, onclick: () => openScreen(t, m) }, 'View screen')))))
-    : h('div', { class: 'tablewrap', style: 'margin-bottom:26px' }, h('div', { class: 'empty' }, 'No Windows machines yet. Add one with the Windows agent (Add device → Windows).')));
+  if (!list.length) {
+    main.append(h('div', { class: 'tablewrap', style: 'margin-bottom:26px' }, h('div', { class: 'empty' }, 'No Windows machines yet. Add one with the Windows agent (Add device → Windows).')));
+    return;
+  }
+  const q = h('input', { type: 'search', placeholder: 'Search computers', style: 'max-width:260px;margin-bottom:10px' });
+  const wrap = h('div', { class: 'tablewrap', style: 'margin-bottom:26px' });
+  const order = (m) => (m.available ? 0 : m.online ? 1 : 2);
+  const draw = () => {
+    const s2 = q.value.trim().toLowerCase();
+    const rows = list.filter((m) => !s2 || [m.name, m.os].join(' ').toLowerCase().includes(s2)).sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
+    wrap.replaceChildren(rows.length ? h('table', {},
+      h('thead', {}, h('tr', {}, ['Computer', 'Operating system', 'Status', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, rows.map((m) => h('tr', {},
+        h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${m.online ? 'on' : ''}`, title: m.online ? 'online' : 'offline' }), m.name), m.mine ? h('div', { class: 'sub' }, 'yours') : null),
+        h('td', { class: 'sub' }, m.os || '—'),
+        h('td', {}, m.available ? h('span', { class: 'chip ok' }, 'Ready')
+          : h('span', { class: 'sub' }, m.remote === false ? 'Remote is off for this device' : m.online ? 'Update its agent to enable screen sharing' : 'Offline')),
+        h('td', { style: 'text-align:right' }, h('button', { class: 'sm primary', disabled: !m.available, onclick: () => openScreen(t, m) }, 'View screen'))))))
+      : h('div', { class: 'empty' }, 'No computers match.'));
+  };
+  q.addEventListener('input', draw);
+  main.append(list.length > 8 ? q : '', wrap);
+  draw();
 }
 
 async function remotePage(main, t, admin) {
@@ -3225,15 +3241,16 @@ async function remotePage(main, t, admin) {
   }
 
   // Computers
-  const groups = rd.targets.length ? h('div', { class: 'rdgrid' }, rd.targets.map((x) => h('div', { class: 'rdcard' },
-    h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:nowrap' },
-      h('div', { class: 'name' }, x.online !== null && h('span', { class: `dot ${x.online ? 'on' : ''}`, title: x.online ? 'online' : 'offline' }), x.name),
-      h('span', { class: 'chip' }, x.protocol.toUpperCase())),
-    h('div', { class: 'sub mono' }, `${x.address}:${x.port}`),
-    h('div', { class: 'sub' }, [x.nodeName ? (x.nodeName === x.name ? 'mesh machine' : `on ${x.nodeName}`) : 'LAN computer', x.mine && 'yours', x.os].filter(Boolean).join(' · ')),
-    h('div', { class: 'row', style: 'margin-top:auto;padding-top:10px' },
-      h('button', { class: 'primary', style: 'flex:1;justify-content:center', disabled: !gw || !gw.online, onclick: () => openRemote(t, x) }, 'Connect'),
-      (admin || x.mine) && h('button', { onclick: () => rdTargetModal(t, x, nodes, admin) }, 'Edit')))))
+  const groups = rd.targets.length ? h('div', { class: 'tablewrap' }, h('table', {},
+    h('thead', {}, h('tr', {}, ['Computer', 'Type', 'Address', 'Where', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, rd.targets.slice().sort((a, b) => (b.online === true) - (a.online === true) || a.name.localeCompare(b.name)).map((x) => h('tr', {},
+      h('td', {}, h('div', { class: 'name' }, x.online !== null && h('span', { class: `dot ${x.online ? 'on' : ''}`, title: x.online ? 'online' : 'offline' }), x.name), x.os ? h('div', { class: 'sub' }, x.os) : null),
+      h('td', {}, h('span', { class: 'chip' }, x.protocol.toUpperCase())),
+      h('td', { class: 'sub mono' }, `${x.address}:${x.port}`),
+      h('td', { class: 'sub' }, [x.nodeName ? (x.nodeName === x.name ? 'mesh machine' : `on ${x.nodeName}`) : 'LAN computer', x.mine && 'yours'].filter(Boolean).join(' · ')),
+      h('td', { style: 'text-align:right;white-space:nowrap' },
+        h('button', { class: 'sm primary', disabled: !gw || !gw.online, onclick: () => openRemote(t, x) }, 'Connect'),
+        (admin || x.mine) && h('button', { class: 'sm', style: 'margin-left:6px', onclick: () => rdTargetModal(t, x, nodes, admin) }, 'Edit')))))))
     : h('div', { class: 'tablewrap' }, h('div', { class: 'empty' },
       h('p', {}, admin ? 'No computers yet. Add a machine from this network, or a computer on an office LAN behind a site gateway.' : 'No computers are shared with you yet. You can add your own machines.'),
       h('button', { class: 'primary', onclick: () => rdTargetModal(t, null, nodes, admin) }, 'Add computer')));
