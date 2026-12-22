@@ -442,3 +442,20 @@ test('ticket list like Atera: Scheduled / On hold, read and unread, delete, merg
   assert.equal((await tech.del(`/api/tickets/${c.id}`)).status, 200);
   assert.equal((await tech.get(`/api/tickets/${c.id}`)).status, 404);
 });
+
+test('customer logos: admins upload pictures (never SVG); the ticket list and customer show them', async () => {
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000154a24f5f0000000049454e44ae426082', 'hex');
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>');
+  assert.equal((await tech.put(`/api/t/${acme}/logo`, { data: svg.toString('base64') })).status, 400);
+  assert.notEqual((await acmeUser.put(`/api/t/${acme}/logo`, { data: png.toString('base64') })).status, 200, 'members cannot');
+  const r = await tech.put(`/api/t/${acme}/logo`, { data: png.toString('base64') });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.ok(r.data.logo > 0);
+  assert.equal((await tech.get(`/api/t/${acme}`)).data.logo, r.data.logo);
+  assert.equal((await tech.get(`/api/t/${sbs}/tickets`)).data.logos[acme], r.data.logo);
+  assert.ok((await tech.get('/api/provider/customers')).data.customers.find((c) => c.id === acme).logo);
+  const raw = await fetch(`${base}/api/t/${acme}/logo`, { headers: { cookie: tech.cookie?.() || '' } }).catch(() => null);
+  assert.ok(raw, 'served');
+  assert.equal((await tech.del(`/api/t/${acme}/logo`)).status, 200);
+  assert.equal((await tech.get(`/api/t/${acme}`)).data.logo, null);
+});

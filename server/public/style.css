@@ -522,3 +522,12 @@ select.tk-status { min-width: 0; }
 .tk-table td:last-child { padding-right: 14px; }
 .tk-table select.tk-status { width: auto !important; max-width: 200px; }
 .tk-table select.tk-inline { width: auto !important; }
+/* customer logos */
+img.tk-av.logo { background: #fff; border: 1px solid var(--line); object-fit: contain; padding: 1px; width: 44px; height: 28px; }
+.cf-avatar { flex: none; }
+img.cf-avatar.logo { background: #fff; border: 1px solid var(--line); object-fit: contain; padding: 3px; width: 72px; height: 46px; }
+.cf-logo-btn { position: relative; border: 0; background: none; padding: 0; cursor: pointer; }
+.cf-logo-edit { position: absolute; right: -6px; bottom: -6px; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; display: none; align-items: center; justify-content: center; }
+.cf-logo-btn:hover .cf-logo-edit { display: flex; }
+.logo-preview { display: flex; justify-content: center; padding: 10px 0 14px; }
+.tk-table td select.tk-status, .tk-table td select.tk-inline { width: fit-content !important; display: inline-block; }

@@ -231,7 +231,9 @@ async function customerFrame(main, t, page, admin) {
   main.append(
     h('div', { class: 'cf-crumb' }, h('a', { href: `#/t/${prov}/customers` }, 'Customers'), ' › ', t.name),
     h('div', { class: 'cf-head' },
-      h('div', { class: 'cf-title' }, h('div', { class: 'cf-avatar' }, t.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '?'),
+      h('div', { class: 'cf-title' }, t.canManageLogo
+        ? h('button', { class: 'cf-logo-btn', title: t.logo ? 'Change logo' : 'Add a logo', onclick: () => logoModal(t) }, orgBadge(t.id, t.name, t.logo, 'cf-avatar'), h('span', { class: 'cf-logo-edit' }, t.logo ? '✎' : '+'))
+        : orgBadge(t.id, t.name, t.logo, 'cf-avatar'),
         h('div', {}, h('h1', {}, t.name), h('div', { class: 'sub' }, t.isProvider ? 'Your organization' : `Customer · ${t.stats.online} of ${t.stats.nodes} devices online`))),
       h('div', { class: 'row' },
         feats && customerPills({ id: t.id, name: t.name, services: feats.counts }, feats.canChange, () => render(), feats.services),
@@ -2393,14 +2395,32 @@ const T_VIEWS = [
 ];
 const tkUI = { view: 'active', filters: null, q: '', sel: new Set(), showFilters: false };
 const savedViews = () => { try { return JSON.parse(localStorage.getItem('ticketViews') || '[]'); } catch { return []; } };
+// A customer's logo, or its initials when it has none.
+function orgBadge(tid, name, version, cls = 'tk-av') {
+  const fallback = () => h('span', { class: cls, style: `background:${avatarColor(name)}`, title: name }, initials(name));
+  if (!version) return fallback();
+  const img = h('img', { class: `${cls} logo`, src: `/api/t/${tid}/logo?v=${version}`, alt: name, title: name });
+  img.addEventListener('error', () => img.replaceWith(fallback()));
+  return img;
+}
+function logoModal(t) {
+  const err = h('div');
+  const input = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif' });
+  const preview = h('div', { class: 'logo-preview' }, orgBadge(t.id, t.name, t.logo, 'cf-avatar'));
+  input.addEventListener('change', action(async () => {
+    const f = input.files[0];
+    if (!f) return;
+    if (f.size > 512 * 1024) throw new Error('the logo can be up to 512 KB');
+    const r = await api('PUT', `/api/t/${t.id}/logo`, { data: await readB64(f) });
+    toast('Logo saved'); closeModal(); t.logo = r.logo; render();
+  }, err));
+  openModal(`${t.name}: logo`, err, preview,
+    h('p', { class: 'muted small' }, 'A PNG, JPEG, WebP or GIF up to 512 KB. A square or wide logo on a white or clear background looks best. It shows in the ticket list, on the customer\'s page and in Customers.'),
+    input,
+    t.logo ? h('button', { class: 'sm', style: 'margin-top:10px', onclick: action(async () => { await api('DELETE', `/api/t/${t.id}/logo`); toast('Logo removed'); closeModal(); render(); }, err) }, 'Remove logo') : null);
+}
 const avatarColor = (s) => `hsl(${[...String(s)].reduce((a, c) => a + c.charCodeAt(0), 0) % 360} 55% 42%)`;
 const initials = (s) => String(s || '?').replace(/\(.*?\)/g, '').trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
-function dueText(x) {
-  if (!x.dueAt || ['resolved', 'closed'].includes(x.status)) return null;
-  const ms = x.dueAt - Date.now(), hrs = Math.round(Math.abs(ms) / 3600_000);
-  const span = Math.abs(ms) < 3600_000 ? `${Math.max(1, Math.round(Math.abs(ms) / 60_000))} min` : hrs < 48 ? `${hrs} h` : `${Math.round(hrs / 24)} d`;
-  return ms < 0 ? h('span', { class: 'tk-sla bad', title: fmtDate(x.dueAt) }, `Overdue ${span}`) : h('span', { class: `tk-sla ${ms < 4 * 3600_000 ? 'warn' : ''}`, title: fmtDate(x.dueAt) }, `Due in ${span}`);
-}
 
 async function ticketsPage(main, t) {
   const views = [...T_VIEWS, ...savedViews().map((v) => [v.id, v.name, v.filters, true])];
@@ -2500,7 +2520,7 @@ async function ticketsPage(main, t) {
     allBox.addEventListener('change', () => { for (const x of list) allBox.checked ? tkUI.sel.add(x.id) : tkUI.sel.delete(x.id); draw(); });
     const stop = (e) => e.stopPropagation();
     wrap.replaceChildren(list.length ? h('table', { class: 'tk-table' },
-      h('thead', {}, h('tr', {}, tech ? h('th', { class: 'tk-cb' }, allBox) : null, h('th', { class: 'tk-cust' }, 'Cust…'), h('th', {}, 'Details'), h('th', {}, 'Creation date'), h('th', {}, 'SLA'),
+      h('thead', {}, h('tr', {}, tech ? h('th', { class: 'tk-cb' }, allBox) : null, h('th', { class: 'tk-cust' }, 'Cust…'), h('th', {}, 'Details'), h('th', {}, 'Creation date'),
         tech ? h('th', {}, 'Assigned technician') : null, h('th', {}, 'Priority'), tech ? h('th', {}, 'Activity status') : null, h('th', {}, 'Status'))),
       h('tbody', {}, list.map((x) => {
         const box = h('input', { type: 'checkbox', checked: tkUI.sel.has(x.id), onclick: stop });
@@ -2517,13 +2537,12 @@ async function ticketsPage(main, t) {
         const who = x.requester?.name || x.requester?.email || '';
         return h('tr', { class: `tk-row ${x.unread ? 'is-unread' : ''} ${tkUI.sel.has(x.id) ? 'sel' : ''}`, onclick: () => { x.unread = false; ticketModal(x.id); } },
           tech ? h('td', { class: 'tk-cb' }, box) : null,
-          h('td', { class: 'tk-cust' }, h('span', { class: 'tk-av', style: `background:${avatarColor(x.customer || t.name)}`, title: x.customer || t.name }, initials(x.customer || t.name))),
+          h('td', { class: 'tk-cust' }, orgBadge(x.tenantId, x.customer || t.name, d.logos?.[x.tenantId])),
           h('td', { class: 'tk-details' },
             h('div', { class: 'tk-title' }, h('span', { class: 'tk-num' }, `#${x.number}`), h('b', {}, x.subject)),
             h('div', { class: 'tk-sub' }, [x.customer || t.name, who].filter(Boolean).join('  |  ')),
             h('div', { class: 'tk-meta' }, `Created ${ago(x.createdAt)} | Modified ${ago(x.updatedAt)}`)),
           h('td', { class: 'tk-date' }, new Date(x.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })),
-          h('td', {}, dueText(x)),
           tech ? h('td', {}, h('div', { class: 'tk-tech' }, x.assignee ? h('span', { class: 'tk-av sm', style: `background:${avatarColor(x.assignee)}` }, initials(x.assignee)) : null, techSel)) : null,
           h('td', {}, prioSel),
           tech ? h('td', {}, readSel) : null,
@@ -3311,7 +3330,7 @@ async function customersPage(main, t) {
   main.append(h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, d.customers.length ? h('table', {},
     h('thead', {}, h('tr', {}, ['Customer', 'Services', 'Machines', 'Alerts', 'Tickets', 'Added', ''].map((x) => h('th', {}, x)))),
     h('tbody', {}, d.customers.map((c) => h('tr', { class: 'click', onclick: () => go(`#/t/${c.id}/overview`) },
-      h('td', {}, h('div', { class: 'name' }, c.name), h('div', { class: 'sub mono' }, c.slug)),
+      h('td', {}, h('div', { class: 'row', style: 'gap:10px;flex-wrap:nowrap' }, orgBadge(c.id, c.name, c.logo), h('div', {}, h('div', { class: 'name' }, c.name), h('div', { class: 'sub mono' }, c.slug)))),
       h('td', {}, customerPills(c, true, () => render(), d.services)),
       h('td', {}, `${c.online} online of ${c.machines}`),
       h('td', {}, c.critical ? sevChip('critical') : null, c.critical ? ` ${c.critical}` : '', c.warning ? h('span', { style: 'margin-left:6px' }, sevChip('warning'), ` ${c.warning}`) : null, !c.critical && !c.warning ? h('span', { class: 'chip ok' }, 'healthy') : null),

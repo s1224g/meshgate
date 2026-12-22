@@ -224,6 +224,7 @@ function install(deps) {
       tickets: rows.map((t) => publicTicket(t, tech, req.user)),
       technicians: tech ? technicians() : [],
       customers: all ? techTenants(req.user) : [],
+      logos: Object.fromEntries(db.all(`SELECT tenant_id, updated_at FROM tenant_logos WHERE tenant_id IN (${scope.map(() => '?').join(',') || "''"})`, ...scope).map((r) => [r.tenant_id, r.updated_at])),
       machines,
       counts: tech ? {
         mine: db.get(`SELECT COUNT(*) AS c FROM tickets WHERE assignee_id = ? AND status IN ${ACTIVE} AND tenant_id IN (${scope.map(() => '?').join(',')})`, req.user.id, ...scope).c,

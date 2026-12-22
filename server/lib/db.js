@@ -462,6 +462,13 @@ CREATE TABLE IF NOT EXISTS ticket_props (
   grp TEXT NOT NULL DEFAULT '',
   due_at INTEGER
 );
+-- A customer's logo (shown in the ticket list, the customer's page and Customers).
+CREATE TABLE IF NOT EXISTS tenant_logos (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  data BLOB NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 -- Statuses beyond the five built in (Scheduled, On hold): stored next to the ticket's base status.
 CREATE TABLE IF NOT EXISTS ticket_substatus (
   ticket_id TEXT PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
