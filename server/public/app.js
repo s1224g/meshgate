@@ -177,6 +177,7 @@ function customerTabs(t, admin) {
     ['vpn', 'VPN', 'vpn', ['vpn', 'sites', 'access'], true, t.stats.pendingRoutes],
     ['remote', 'Remote', 'remote'],
     ['backup', 'Backup', 'backup', null, admin],
+    ['patches', 'Patches', 'patch', null, admin],
     ['network', 'Network', 'network', null, admin],
     ['protect', 'Antivirus', 'antivirus'],
     ['security', 'Device Security', 'lock', null, !!t.deviceSecurity],
@@ -195,7 +196,7 @@ async function shell(tid, page, fn) {
   const admin = t && (t.role === 'admin' || t.role === 'owner');
   const staff = isStaff(), prov = state.me.provider?.id;
   // Staff: provider-wide pages only in the provider organization; everything else is a customer frame.
-  if (staff && t && tid !== prov && MAIN_PAGES.has(page) && page !== 'tickets' && page !== 'newticket') return go(`#/t/${tid}/overview`);
+  if (staff && t && tid !== prov && MAIN_PAGES.has(page) && !['tickets', 'newticket', 'patches'].includes(page)) return go(`#/t/${tid}/overview`);
   if (!staff && t && page === 'dashboard') return go(`#/t/${tid}/overview`);
   const framed = staff && t && !(tid === prov && MAIN_PAGES.has(page));
   const many = !staff && state.me.tenants.length > 1;
@@ -1978,10 +1979,202 @@ async function allAlertsPage(main, t) {
 }
 
 // Patch Management and Reports: being built next.
-async function patchesPage(main) {
-  main.append(header('Patch Management', 'Windows updates and third-party apps across every customer.'),
-    h('div', { class: 'empty' }, h('p', {}, 'Patch Management is being built and arrives in the next update: missing updates per device, install on demand, automatic schedules per customer, and third-party apps through winget.')));
+// ---------- Patch Management ----------
+const PATCH_STATUS = {
+  ok: ['ok', 'Up to date'], critical: ['bad', 'Security updates missing'], missing: ['warn', 'Updates available'], not_scanned: ['', 'Not scanned yet'],
+  error: ['bad', 'Scan failed'], old_agent: ['', 'Agent too old'], unsupported: ['off', 'Not Windows / no agent'],
+};
+const REBOOT_LABEL = { never: 'Never restart', if_needed: 'Restart if needed', always: 'Always restart' };
+const DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const ptUI = { tab: 'devices', q: '', customer: '', status: '', sel: new Set() };
+async function patchesPage(main, t, admin) {
+  const all = isStaff() && t.isProvider;
+  const d = all ? await api('GET', '/api/provider/patches') : await api('GET', `/api/t/${t.id}/patches`);
+  const policies = all ? d.policies : [{ tenantId: t.id, customer: t.name, ...d.policy }];
+  const devices = d.devices.filter((x) => x.status !== 'unsupported');
+  const cnt = (f) => devices.filter(f).length;
+  if (!all && !isStaff()) main.append(header('Patches', `Windows and app updates on ${t.name}'s computers.`));
+  if (all) main.append(header('Patch Management', 'Windows updates and third-party apps (winget) on every customer\'s Windows computers.'));
+  main.append(h('div', { class: 'stats', style: 'grid-template-columns:repeat(auto-fit,minmax(170px,1fr))' },
+    [['Up to date', `${cnt((x) => x.status === 'ok')} / ${devices.length}`, ''], ['Missing security updates', cnt((x) => x.status === 'critical'), cnt((x) => x.status === 'critical') ? 'bad' : ''],
+      ['Restart pending', cnt((x) => x.rebootPending), cnt((x) => x.rebootPending) ? 'warn' : ''], ['Apps to update', devices.reduce((n, x) => n + x.apps, 0), ''],
+      ['Not scanned / old agent', cnt((x) => ['not_scanned', 'old_agent', 'error'].includes(x.status)), '']]
+      .map(([l, n, c]) => h('div', { class: `stat ${c}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
+  const body = h('div');
+  const tabs = h('div', { class: 'bk-tabs', style: 'margin-bottom:14px' }, [['devices', 'Devices'], ['policies', 'Automatic patching'], ['history', 'History']].map(([k, l]) =>
+    h('button', { class: `bk-tab ${ptUI.tab === k ? 'on' : ''}`, onclick: () => { ptUI.tab = k; render(); } }, l)));
+  main.append(tabs, body);
+  const groupByTenant = (list) => list.reduce((m, x) => { (m[x.tenantId] ||= []).push(x); return m; }, {});
+  async function forSelected(list, fn) {
+    const started = [], skipped = [];
+    for (const [tid, ds] of Object.entries(groupByTenant(list))) {
+      const r = await fn(tid, ds.map((x) => x.id));
+      started.push(...r.started); skipped.push(...r.skipped);
+    }
+    toast(`${started.length ? `Started on ${started.join(', ')}` : 'Nothing started'}${skipped.length ? ` · skipped: ${skipped.map((x) => `${x.name} (${x.reason})`).join(', ')}` : ''}`);
+    setTimeout(render, 1500);
+  }
+
+  if (ptUI.tab === 'devices') {
+    const customers = [...new Map(d.devices.map((x) => [x.tenantId, x.customer])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+    const q = h('input', { type: 'search', placeholder: 'Search devices', value: ptUI.q, style: 'max-width:240px' });
+    const cust = all ? h('select', { style: 'width:auto' }, h('option', { value: '' }, 'All customers'), customers.map(([id, n]) => h('option', { value: id, selected: id === ptUI.customer }, n))) : null;
+    const st = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'Windows devices'), Object.entries(PATCH_STATUS).map(([k, [, l]]) => h('option', { value: k, selected: k === ptUI.status }, l)));
+    const wrap = h('div', { class: 'tablewrap' });
+    const bar = h('div', { class: 'bk-toolbar', style: 'border:1px solid var(--line);border-radius:10px 10px 0 0;border-bottom:0' });
+    body.append(h('div', { class: 'row', style: 'gap:8px;margin-bottom:10px' }, q, cust, st), bar, wrap);
+    const draw = () => {
+      ptUI.q = q.value; ptUI.customer = cust?.value || ''; ptUI.status = st.value;
+      const s = q.value.trim().toLowerCase();
+      const list = d.devices.filter((x) => (!ptUI.customer || x.tenantId === ptUI.customer) && (ptUI.status ? x.status === ptUI.status : x.status !== 'unsupported')
+        && (!s || [x.name, x.os, x.customer].join(' ').toLowerCase().includes(s)));
+      const sel = list.filter((x) => ptUI.sel.has(x.id));
+      const tb = (ic, label, fn, dis, title) => h('button', { class: 'bk-tool', disabled: dis, title, onclick: action(fn) }, icon(ic), label);
+      bar.replaceChildren(
+        tb('refresh', 'Scan now', () => forSelected(sel, (tid, ids) => api('POST', `/api/t/${tid}/patches/scan`, { nodeIds: ids })), !sel.length),
+        tb('patch', 'Install updates…', () => installModal(sel), !sel.length),
+        h('span', { class: 'bk-selcount' }, sel.length ? `${sel.length} selected` : 'Tick devices to scan or install'));
+      const allBox = h('input', { type: 'checkbox', checked: list.length && list.every((x) => ptUI.sel.has(x.id)) });
+      allBox.addEventListener('change', () => { for (const x of list) allBox.checked ? ptUI.sel.add(x.id) : ptUI.sel.delete(x.id); draw(); });
+      const n = (v, cls) => (v ? h('span', { class: `chip ${cls}` }, String(v)) : h('span', { class: 'sub' }, '0'));
+      wrap.replaceChildren(list.length ? h('table', { style: 'border-radius:0 0 10px 10px' },
+        h('thead', {}, h('tr', {}, h('th', { class: 'bk-cb' }, allBox), ['Device', 'Status', 'Security', 'Critical', 'Other', 'Apps', 'Restart', 'Last scan', 'Last installed'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, list.map((x) => {
+          const [cls, label] = PATCH_STATUS[x.status];
+          const box = h('input', { type: 'checkbox', checked: ptUI.sel.has(x.id), disabled: x.status === 'unsupported', onclick: (e) => e.stopPropagation() });
+          box.addEventListener('change', () => { box.checked ? ptUI.sel.add(x.id) : ptUI.sel.delete(x.id); draw(); });
+          const other = x.counts.updates + x.counts.definitions + x.counts.drivers + x.counts.features + x.counts.other;
+          return h('tr', { class: x.status === 'unsupported' ? '' : 'click', onclick: () => x.status !== 'unsupported' && patchDeviceModal(x) },
+            h('td', { class: 'bk-cb' }, box),
+            h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${x.online ? 'on' : ''}` }), x.name), h('div', { class: 'sub' }, [all && x.customer, x.os].filter(Boolean).join(' · '))),
+            h('td', {}, h('span', { class: `bk-state ${cls}` }, label), x.job ? h('div', { class: 'sub' }, x.job.kind === 'scan' ? 'scanning…' : 'installing…') : x.osError && x.status !== 'unsupported' ? h('div', { class: 'sub bk-why', title: x.osError }, x.osError) : null),
+            h('td', {}, n(x.counts.security, 'bad')), h('td', {}, n(x.counts.critical, 'bad')), h('td', {}, n(other, 'warn')),
+            h('td', {}, x.appsSupported || x.apps ? n(x.apps, '') : h('span', { class: 'sub', title: x.appsError }, 'n/a')),
+            h('td', {}, x.rebootPending ? h('span', { class: 'chip warn' }, 'pending') : h('span', { class: 'sub' }, '—')),
+            h('td', { class: 'sub' }, x.scannedAt ? ago(x.scannedAt) : 'never'),
+            h('td', { class: 'sub' }, x.lastInstallAt ? fmtWhen(x.lastInstallAt) : '—'));
+        })))
+        : h('div', { class: 'empty' }, d.devices.length ? 'No devices match.' : 'No devices yet.'));
+    };
+    q.addEventListener('input', draw); cust?.addEventListener('change', draw); st.addEventListener('change', draw);
+    draw();
+  }
+
+  if (ptUI.tab === 'policies') {
+    body.append(h('p', { class: 'muted small' }, 'Automatic patching runs on each computer at the chosen time in that computer\'s own time zone, on the chosen days. It scans first, then installs what you picked, then restarts as you chose (with a 5-minute warning on screen).'),
+      h('div', { class: 'tablewrap' }, h('table', {},
+        h('thead', {}, h('tr', {}, ['Organization', 'Automatic', 'When', 'Installs', 'Restart', ''].map((x) => h('th', {}, x)))),
+        h('tbody', {}, policies.map((pol) => h('tr', {},
+          h('td', {}, h('div', { class: 'name' }, pol.customer), pol.provider ? h('div', { class: 'sub' }, 'your organization') : null),
+          h('td', {}, pol.enabled ? h('span', { class: 'chip ok' }, 'On') : h('span', { class: 'chip' }, 'Off')),
+          h('td', {}, pol.enabled ? `${pol.days.map((x) => DAY[x]).join(', ')} at ${pol.at}` : h('span', { class: 'sub' }, '—')),
+          h('td', {}, pol.enabled ? [...pol.categories.map((c) => d.categories[c]), pol.apps && 'Apps (winget)'].filter(Boolean).join(', ') : h('span', { class: 'sub' }, '—')),
+          h('td', {}, pol.enabled ? REBOOT_LABEL[pol.reboot] : h('span', { class: 'sub' }, '—')),
+          h('td', { style: 'text-align:right' }, h('button', { class: 'sm', onclick: () => policyModal(pol, d.categories) }, 'Edit'))))))));
+  }
+
+  if (ptUI.tab === 'history') {
+    body.append(h('div', { class: 'tablewrap' }, d.jobs.length ? h('table', {},
+      h('thead', {}, h('tr', {}, ['When', 'Device', 'What', 'Result', 'By'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, d.jobs.map((j) => h('tr', {},
+        h('td', { class: 'sub' }, fmtWhen(j.finishedAt || j.createdAt)),
+        h('td', {}, h('div', { class: 'name' }, j.machine), all ? h('div', { class: 'sub' }, d.devices.find((x) => x.id === j.nodeId)?.customer || '') : null),
+        h('td', {}, j.kind === 'scan' ? 'Scan' : `${j.kind === 'auto' ? 'Automatic install' : 'Install'}: ${[...(j.request.titles?.os || []), ...(j.request.titles?.apps || j.request.apps || [])].length} item(s)`,
+          j.kind !== 'scan' ? h('div', { class: 'sub' }, REBOOT_LABEL[j.request.reboot] || '') : null),
+        h('td', {}, h('span', { class: `bk-state ${j.status === 'success' ? 'ok' : j.status === 'failed' ? 'bad' : j.status === 'partial' ? 'warn' : 'run'}` },
+          { queued: 'Waiting', sent: 'Sent', running: 'Running', success: 'Done', partial: 'Partly done', failed: 'Failed' }[j.status] || j.status),
+        j.message ? h('div', { class: 'sub bk-why', title: [j.message, ...(j.result.failed || []).map((f) => `${f.title}: ${f.error}`)].join('\n') }, j.message) : null),
+        h('td', { class: 'sub' }, j.requestedBy))))) : h('div', { class: 'empty' }, 'Nothing yet.')));
+  }
+  if (devices.some((x) => x.job)) state.timer = setInterval(() => { if (!modal.open) render(); }, 10_000);
 }
+
+function installModal(list) {
+  const err = h('div');
+  const cats = Object.entries({ security: 'Security updates', critical: 'Critical updates', definitions: 'Definition updates (Defender)', updates: 'Other Windows updates', drivers: 'Drivers', features: 'Feature packs' });
+  const boxes = Object.fromEntries(cats.map(([k]) => [k, h('input', { type: 'checkbox', checked: ['security', 'critical', 'definitions'].includes(k) })]));
+  const apps = h('input', { type: 'checkbox' });
+  const reboot = h('select', {}, Object.entries(REBOOT_LABEL).map(([k, l]) => h('option', { value: k, selected: k === 'if_needed' }, l)));
+  const count = (k) => list.reduce((n, x) => n + (k === 'apps' ? x.apps : x.counts[k] || 0), 0);
+  openModal(`Install updates on ${list.length} device${list.length === 1 ? '' : 's'}`, err,
+    h('p', { class: 'muted small' }, 'Installs everything of the kinds you tick that each device is missing (from its last scan). To pick single updates, click a device instead.'),
+    ...cats.map(([k, l]) => h('label', { class: 'check' }, boxes[k], h('span', {}, `${l} `, h('span', { class: 'sub' }, `(${count(k)})`)))),
+    h('label', { class: 'check' }, apps, h('span', {}, 'Third-party apps (winget) ', h('span', { class: 'sub' }, `(${count('apps')})`))),
+    h('div', { class: 'field', style: 'margin-top:10px' }, h('label', {}, 'Restart'), reboot, h('div', { class: 'hint' }, 'A restart shows a 5-minute warning on screen first.')),
+    h('button', { class: 'primary', onclick: action(async () => {
+      const categories = cats.map(([k]) => k).filter((k) => boxes[k].checked);
+      if (!categories.length && !apps.checked) throw new Error('tick at least one kind of update');
+      const started = [], skipped = [];
+      for (const [tid, ds] of Object.entries(list.reduce((m, x) => { (m[x.tenantId] ||= []).push(x.id); return m; }, {}))) {
+        const r = await api('POST', `/api/t/${tid}/patches/install`, { nodeIds: ds, categories, apps: apps.checked, reboot: reboot.value });
+        started.push(...r.started); skipped.push(...r.skipped);
+      }
+      toast(`${started.length ? `Installing on ${started.join(', ')}` : 'Nothing to install'}${skipped.length ? ` · skipped: ${skipped.map((x) => `${x.name} (${x.reason})`).join(', ')}` : ''}`);
+      closeModal(); render();
+    }, err) }, 'Install'));
+}
+
+async function patchDeviceModal(x) {
+  const d = await api('GET', `/api/t/${x.tenantId}/patches/devices/${x.id}`);
+  const err = h('div');
+  const picked = new Set();
+  const order = ['security', 'critical', 'definitions', 'updates', 'drivers', 'features', 'other'];
+  const os = d.items.filter((i) => i.kind === 'os').sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category));
+  const apps = d.items.filter((i) => i.kind === 'app');
+  const row = (i) => {
+    const box = h('input', { type: 'checkbox', checked: ['security', 'critical'].includes(i.category) });
+    if (box.checked) picked.add(`${i.kind}:${i.key}`);
+    box.addEventListener('change', () => { box.checked ? picked.add(`${i.kind}:${i.key}`) : picked.delete(`${i.kind}:${i.key}`); });
+    return h('tr', {}, h('td', { class: 'bk-cb' }, box),
+      h('td', {}, h('div', {}, i.title), h('div', { class: 'sub' }, i.kind === 'app' ? `${i.key} · ${i.version} → ${i.available}` : [i.kb, i.size ? fmtBytes(i.size) : '', i.reboot ? 'needs restart' : '', i.releasedAt ? `released ${fmtDate(i.releasedAt).split(',')[0]}` : ''].filter(Boolean).join(' · '))),
+      h('td', {}, i.kind === 'app' ? h('span', { class: 'chip' }, 'App') : h('span', { class: `chip ${['security', 'critical'].includes(i.category) ? 'bad' : ''}` }, d.categories[i.category] || i.category)),
+      h('td', { class: 'sub' }, i.severity || ''));
+  };
+  const reboot = h('select', { style: 'width:auto' }, Object.entries(REBOOT_LABEL).map(([k, l]) => h('option', { value: k, selected: k === 'if_needed' }, l)));
+  const dev = d.device;
+  openModal(`${dev.name}: updates`, err,
+    h('p', { class: 'muted small' }, [dev.os, dev.scannedAt ? `scanned ${ago(dev.scannedAt)}` : 'not scanned yet', dev.rebootPending && 'restart pending', dev.lastInstallAt && `last install ${fmtWhen(dev.lastInstallAt)}`].filter(Boolean).join(' · ')),
+    dev.osError ? h('div', { class: 'err' }, dev.osError) : null,
+    d.items.length ? h('div', { class: 'tablewrap', style: 'max-height:50vh;overflow:auto' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['', 'Update', 'Kind', 'Severity'].map((y) => h('th', {}, y)))),
+      h('tbody', {}, [...os, ...apps].map(row)))) : h('div', { class: 'empty' }, dev.scannedAt ? 'Nothing missing. ✓' : 'Not scanned yet.'),
+    dev.appsError ? h('p', { class: 'sub' }, `Apps: ${dev.appsError}`) : null,
+    h('div', { class: 'row', style: 'margin-top:14px;justify-content:space-between' },
+      h('div', { class: 'row' }, h('button', { onclick: action(async () => { await api('POST', `/api/t/${x.tenantId}/patches/scan`, { nodeIds: [x.id] }); toast('Scan started'); closeModal(); render(); }) }, 'Scan now')),
+      d.items.length ? h('div', { class: 'row' }, reboot, h('button', { class: 'primary', onclick: action(async () => {
+        const sel = [...picked];
+        if (!sel.length) throw new Error('tick at least one update');
+        const pick = { os: sel.filter((k) => k.startsWith('os:')).map((k) => k.slice(3)), apps: sel.filter((k) => k.startsWith('app:')).map((k) => k.slice(4)) };
+        const r = await api('POST', `/api/t/${x.tenantId}/patches/install`, { nodeIds: [x.id], items: { [x.id]: pick }, reboot: reboot.value });
+        toast(r.started.length ? `Installing ${sel.length} update${sel.length === 1 ? '' : 's'} on ${dev.name}` : `Not started: ${r.skipped.map((y) => y.reason).join(', ')}`);
+        closeModal(); render();
+      }, err) }, 'Install selected')) : null),
+    d.jobs.length ? h('div', { style: 'margin-top:14px' }, h('h3', {}, 'History'), h('div', { class: 'dlist' }, d.jobs.slice(0, 8).map((j) => h('div', { class: 'drow' },
+      h('span', { class: `bk-state ${j.status === 'success' ? 'ok' : j.status === 'failed' ? 'bad' : j.status === 'partial' ? 'warn' : 'run'}` }, j.kind === 'scan' ? 'Scan' : j.kind === 'auto' ? 'Automatic' : 'Install'),
+      h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, j.message || j.status), h('div', { class: 'sub' }, `${j.requestedBy} · ${fmtWhen(j.createdAt)}`)))))) : null);
+}
+
+function policyModal(pol, catLabels) {
+  const err = h('div');
+  const on = h('input', { type: 'checkbox', checked: pol.enabled });
+  const days = DAY.map((l, i) => h('input', { type: 'checkbox', checked: pol.days.includes(i) }));
+  const at = h('input', { type: 'time', value: pol.at, style: 'width:auto' });
+  const cats = Object.entries(catLabels).filter(([k]) => k !== 'other').map(([k, l]) => [k, l, h('input', { type: 'checkbox', checked: pol.categories.includes(k) })]);
+  const apps = h('input', { type: 'checkbox', checked: pol.apps });
+  const reboot = h('select', {}, Object.entries(REBOOT_LABEL).map(([k, l]) => h('option', { value: k, selected: k === pol.reboot }, l)));
+  openModal(`Automatic patching: ${pol.customer}`, err,
+    h('label', { class: 'check' }, on, h('span', {}, h('b', {}, 'Install updates automatically'))),
+    h('div', { class: 'field' }, h('label', {}, 'Days'), h('div', { class: 'row' }, days.map((b, i) => h('label', { class: 'check', style: 'margin:0' }, b, h('span', {}, DAY[i]))))),
+    h('div', { class: 'field' }, h('label', {}, 'Time (each computer\'s local time)'), at),
+    h('div', { class: 'field' }, h('label', {}, 'Install'), ...cats.map(([, l, b]) => h('label', { class: 'check' }, b, h('span', {}, l))), h('label', { class: 'check' }, apps, h('span', {}, 'Third-party apps (winget)'))),
+    h('div', { class: 'field' }, h('label', {}, 'Restart'), reboot, h('div', { class: 'hint' }, 'A restart shows a 5-minute warning on screen first.')),
+    h('button', { class: 'primary', onclick: action(async () => {
+      await api('PUT', `/api/t/${pol.tenantId}/patches/policy`, { enabled: on.checked, days: days.map((b, i) => (b.checked ? i : -1)).filter((i) => i >= 0), at: at.value,
+        categories: cats.filter(([, , b]) => b.checked).map(([k]) => k), apps: apps.checked, reboot: reboot.value });
+      toast('Saved: each computer picks it up within a minute'); closeModal(); render();
+    }, err) }, 'Save'));
+}
+
 async function reportsPage(main) {
   main.append(header('Reports', 'Device inventory, patch and backup status, tickets and time, and a monthly summary per customer.'),
     h('div', { class: 'empty' }, h('p', {}, 'Reports are being built and arrive in an upcoming update.')));
