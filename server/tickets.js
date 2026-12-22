@@ -143,9 +143,9 @@ function install(deps) {
   // A customer's contacts: people with a login there, saved contacts, and earlier requesters.
   function contactsOf(tid) {
     const out = [], seen = new Set();
-    const add = (id, name, email, kind) => { const k = (email || name).toLowerCase(); if (!k || seen.has(k)) return; seen.add(k); out.push({ id, name: name || '', email: email || '', kind }); };
+    const add = (id, name, email, kind, phone = '') => { const k = (email || name).toLowerCase(); if (!k || seen.has(k)) return; seen.add(k); out.push({ id, name: name || '', email: email || '', kind, phone }); };
     for (const u of db.all('SELECT u.id, u.name, u.email FROM users u JOIN memberships m ON m.user_id = u.id WHERE m.tenant_id = ? ORDER BY u.name, u.email', tid)) add(`u:${u.id}`, u.name, u.email, 'login');
-    for (const c of db.all('SELECT * FROM contacts WHERE tenant_id = ? ORDER BY name, email', tid)) add(`c:${c.id}`, c.name, c.email, 'contact');
+    for (const c of db.all('SELECT * FROM contacts WHERE tenant_id = ? ORDER BY name, email', tid)) add(`c:${c.id}`, c.name, c.email, 'contact', c.phone);
     for (const r of db.all("SELECT requester_name AS name, requester_email AS email, MAX(created_at) AS at FROM tickets WHERE tenant_id = ? AND (requester_email != '' OR requester_name != '') GROUP BY lower(requester_email), requester_name ORDER BY at DESC LIMIT 200", tid)) add(`e:${r.email || r.name}`, r.name, r.email, 'requester');
     return out;
   }
