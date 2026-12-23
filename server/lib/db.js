@@ -645,6 +645,17 @@ CREATE TABLE IF NOT EXISTS asset_values (
   value TEXT NOT NULL,
   PRIMARY KEY (asset_id, field_id)
 );
+-- Saved custom reports (the report writer); spec is JSON.
+CREATE TABLE IF NOT EXISTS custom_reports (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  spec TEXT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  updated_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ticket_files (
   id TEXT PRIMARY KEY,
   ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,

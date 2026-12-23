@@ -2403,8 +2403,9 @@ async function reportsPage(main, t) {
   const today = new Date(), iso = (x) => x.toISOString().slice(0, 10);
   if (!rpUI.from) { rpUI.from = iso(new Date(today.getFullYear(), today.getMonth(), 1)); rpUI.to = iso(today); rpUI.month = iso(today).slice(0, 7); }
   main.append(h('div', { class: 'no-print' }, header('Reports', 'Device inventory, patch and backup status, tickets and time, and a monthly summary to send to a customer.')));
-  const TABS = [['inventory', 'Device inventory'], ['health', 'Patch & backup status'], ['tickets', 'Tickets & time'], ['summary', 'Customer summary']];
+  const TABS = [['inventory', 'Device inventory'], ['health', 'Patch & backup status'], ['tickets', 'Tickets & time'], ['summary', 'Customer summary'], ...(isStaff() ? [['custom', 'Custom reports']] : [])];
   main.append(h('div', { class: 'bk-tabs no-print', style: 'margin-bottom:14px' }, TABS.map(([k, l]) => h('button', { class: `bk-tab ${rpUI.tab === k ? 'on' : ''}`, onclick: () => { rpUI.tab = k; render(); } }, l))));
+  if (rpUI.tab === 'custom') return customReportsTab(main, all);
   const cust = h('select', { style: 'width:auto' }, rpUI.tab !== 'summary' ? h('option', { value: '' }, 'All customers') : null, all.map((c) => h('option', { value: c.id, selected: c.id === rpUI.tenant }, c.name)));
   if (rpUI.tab === 'summary' && !rpUI.tenant) rpUI.tenant = orgs[0]?.id || t.id;
   cust.value = rpUI.tenant;
@@ -4994,6 +4995,270 @@ function assetImportModal(defTenant, d) {
       if (r.problems.length) setTimeout(() => alertList(`${r.problems.length} row${r.problems.length === 1 ? '' : 's'} not imported`, r.problems), 50);
       render();
     }, err) }, 'Import'), h('button', { onclick: closeModal }, 'Cancel')));
+}
+
+// ---------- custom report writer (Reports → Custom reports) ----------
+// Pick what to report on, the columns (or how to group and total), filters, date range and sort; run, chart, save, export.
+const rbUI = { meta: null, saved: [], current: null, spec: null, name: '', result: null, dirty: false };
+const RB_OPS = {
+  is: 'is', is_not: 'is not', contains: 'contains', not_contains: 'doesn’t contain', starts: 'starts with', in: 'is one of', empty: 'is empty', not_empty: 'is not empty',
+  eq: '=', ne: '≠', gt: '>', gte: '≥', lt: '<', lte: '≤', between: 'between',
+  last_days: 'in the last … days', next_days: 'in the next … days', older_days: 'more than … days ago', after: 'after', before: 'before', true: 'is yes', false: 'is no',
+};
+const RB_NOVALUE = new Set(['empty', 'not_empty', 'true', 'false']);
+const RB_RANGES = [['all', 'Any time'], ['today', 'Today'], ['yesterday', 'Yesterday'], ['last7', 'Last 7 days'], ['last30', 'Last 30 days'], ['last90', 'Last 90 days'], ['this_month', 'This month'], ['last_month', 'Last month'],
+  ['this_quarter', 'This quarter'], ['last_quarter', 'Last quarter'], ['this_year', 'This year'], ['last_year', 'Last year'], ['custom', 'Custom dates']];
+const RB_AGG = { count: 'Count of rows', count_distinct: 'Count of different', sum: 'Total of', avg: 'Average of', min: 'Lowest', max: 'Highest' };
+const RB_BUCKET = { day: 'by day', week: 'by week', month: 'by month', quarter: 'by quarter', year: 'by year', weekday: 'by weekday', hour: 'by hour of day' };
+const RB_TEMPLATES = [
+  ['Open tickets by customer', { dataset: 'tickets', mode: 'group', filters: [{ column: 'status', op: 'in', value: 'open,in_progress,waiting' }], groupBy: [{ column: 'customer' }], aggregates: [{ fn: 'count' }], sort: [{ column: 'count', dir: 'desc' }], chart: 'bar' }],
+  ['Tickets opened per week', { dataset: 'tickets', mode: 'group', range: { preset: 'last90' }, groupBy: [{ column: 'created', bucket: 'week' }], aggregates: [{ fn: 'count' }], chart: 'line' }],
+  ['Billable hours by technician — last month', { dataset: 'time', mode: 'group', range: { preset: 'last_month' }, filters: [{ column: 'billable', op: 'true' }], groupBy: [{ column: 'technician' }], aggregates: [{ fn: 'sum', column: 'hours' }, { fn: 'sum', column: 'amount' }], sort: [{ column: 'sum_hours', dir: 'desc' }], chart: 'bar' }],
+  ['Billable time by customer — this month', { dataset: 'time', mode: 'group', range: { preset: 'this_month' }, filters: [{ column: 'billable', op: 'true' }], groupBy: [{ column: 'customer' }], aggregates: [{ fn: 'sum', column: 'hours' }, { fn: 'sum', column: 'amount' }], sort: [{ column: 'sum_amount', dir: 'desc' }], chart: 'bar' }],
+  ['Devices low on disk space', { dataset: 'devices', mode: 'list', columns: ['customer', 'name', 'os', 'disk_pct', 'disk_free', 'last_seen'], filters: [{ column: 'disk_pct', op: 'gte', value: '85' }], sort: [{ column: 'disk_pct', dir: 'desc' }] }],
+  ['Devices missing security updates', { dataset: 'devices', mode: 'list', columns: ['customer', 'name', 'os', 'missing_security', 'missing', 'reboot', 'patch_scan'], filters: [{ column: 'missing_security', op: 'gt', value: '0' }], sort: [{ column: 'missing_security', dir: 'desc' }] }],
+  ['Devices offline for 7+ days', { dataset: 'devices', mode: 'list', columns: ['customer', 'name', 'os', 'owner', 'last_seen'], filters: [{ column: 'last_seen', op: 'older_days', value: '7' }], sort: [{ column: 'last_seen', dir: 'asc' }] }],
+  ['Failed backups — last 7 days', { dataset: 'backups', mode: 'list', range: { preset: 'last7' }, columns: ['customer', 'device', 'plan', 'created', 'message'], filters: [{ column: 'status', op: 'is', value: 'failed' }], sort: [{ column: 'created', dir: 'desc' }] }],
+  ['Alerts per customer — last 30 days', { dataset: 'alerts', mode: 'group', range: { preset: 'last30' }, groupBy: [{ column: 'customer' }], aggregates: [{ fn: 'count' }, { fn: 'avg', column: 'minutes_open' }], sort: [{ column: 'count', dir: 'desc' }], chart: 'bar' }],
+  ['Remote sessions by technician — this month', { dataset: 'sessions', mode: 'group', range: { preset: 'this_month' }, groupBy: [{ column: 'technician' }], aggregates: [{ fn: 'count' }, { fn: 'sum', column: 'duration' }], sort: [{ column: 'count', dir: 'desc' }], chart: 'bar' }],
+  ['Warranties ending in the next 90 days', { dataset: 'assets', mode: 'list', columns: ['customer', 'name', 'type', 'serial', 'warranty'], filters: [{ column: 'warranty', op: 'next_days', value: '90' }], sort: [{ column: 'warranty', dir: 'asc' }] }],
+  ['Stock value by asset type', { dataset: 'assets', mode: 'group', filters: [{ column: 'status', op: 'is', value: 'in_stock' }], groupBy: [{ column: 'type' }], aggregates: [{ fn: 'sum', column: 'quantity' }, { fn: 'sum', column: 'total_cost' }, { fn: 'sum', column: 'total_price' }], sort: [{ column: 'sum_total_cost', dir: 'desc' }], chart: 'bar' }],
+];
+const rbNew = (dataset = 'tickets') => ({ dataset, mode: 'list', tenantId: '', range: { preset: 'all' }, columns: [], filters: [], groupBy: [], aggregates: [{ fn: 'count' }], sort: [], chart: '' });
+const rbTz = () => -new Date().getTimezoneOffset();
+const rbCopy = (x) => JSON.parse(JSON.stringify(x));
+const titleCase = (v) => String(v).replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+
+function rbFormat(v, type) {
+  if (v == null || v === '') return '';
+  switch (type) {
+    case 'datetime': return fmtDate(v);
+    case 'day': return fmtDay(v);
+    case 'bool': return v ? 'Yes' : 'No';
+    case 'money': return fmtMoney(v);
+    case 'percent': return `${Math.round(v * 10) / 10}%`;
+    case 'bytes': return fmtBytes(v);
+    case 'duration': { const s = Math.round(v); const hh = Math.floor(s / 3600), mm = Math.floor(s / 60) % 60; return hh ? `${hh}h ${String(mm).padStart(2, '0')}m` : mm ? `${mm}m` : `${s}s`; }
+    case 'number': return typeof v === 'number' ? v.toLocaleString() : String(v);
+    case 'bucket_month': { const [y, m] = String(v).split('-'); return new Date(+y, +m - 1, 1).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }); }
+    case 'bucket_day': case 'bucket_week': return (type === 'bucket_week' ? 'Week of ' : '') + fmtDay(v);
+    case 'bucket_weekday': return ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][+v] || v;
+    case 'bucket_hour': return `${String(v).padStart(2, '0')}:00`;
+    default: return String(v);
+  }
+}
+
+async function customReportsTab(main, orgs) {
+  if (!rbUI.meta) rbUI.meta = await api('GET', '/api/report-builder/datasets');
+  rbUI.saved = (await api('GET', '/api/report-builder/reports')).reports;
+  if (!rbUI.spec) rbUI.spec = rbNew();
+  const meta = rbUI.meta;
+  const wrap = h('div', { class: 'rb' });
+  main.append(wrap);
+  const draw = () => wrap.replaceChildren(rbSidebar(), h('div', { class: 'rb-main' }, rbBuilder(meta, orgs, draw), rbResults()));
+  draw();
+  if (!rbUI.result && rbUI.current) rbRun(draw);
+}
+
+function rbSidebar() {
+  const item = (label, active, onclick, sub) => h('button', { class: `rb-item ${active ? 'on' : ''}`, onclick }, h('span', {}, label), sub ? h('span', { class: 'sub' }, sub) : null);
+  return h('aside', { class: 'rb-side no-print' },
+    h('button', { class: 'primary', style: 'width:100%;margin-bottom:12px', onclick: () => { Object.assign(rbUI, { current: null, spec: rbNew(), name: '', result: null }); render(); } }, '+ New report'),
+    h('h3', {}, 'Saved reports'),
+    rbUI.saved.length ? rbUI.saved.map((r) => item(r.name, rbUI.current === r.id, () => { Object.assign(rbUI, { current: r.id, spec: rbCopy(r.spec), name: r.name, result: null }); render(); }, `by ${r.updatedBy.split('@')[0]}`))
+      : h('div', { class: 'sub', style: 'margin-bottom:8px' }, 'None yet — build one, or start from a template.'),
+    h('h3', { style: 'margin-top:16px' }, 'Templates'),
+    RB_TEMPLATES.map(([name, spec]) => item(name, false, () => { Object.assign(rbUI, { current: null, spec: { ...rbNew(spec.dataset), ...rbCopy(spec) }, name, result: null }); render(); setTimeout(() => document.querySelector('.rb-run')?.click(), 0); })));
+}
+
+function rbBuilder(meta, orgs, draw) {
+  const spec = rbUI.spec;
+  const ds = meta.datasets.find((d) => d.id === spec.dataset) || meta.datasets[0];
+  const colsOf = (pred = () => true) => ds.columns.filter(pred);
+  const colOpt = (sel, pred, extra) => [extra, ...colsOf(pred).map((c) => h('option', { value: c.key, selected: sel === c.key }, c.label))];
+  const isNum = (c) => ['number', 'money', 'percent', 'duration', 'bytes'].includes(c.type);
+  const isDate = (c) => ['datetime', 'day'].includes(c.type);
+  const col = (k) => ds.columns.find((c) => c.key === k);
+  const set = (fn) => { fn(); rbUI.result = null; draw(); };
+  const section = (title, ...kids) => h('div', { class: 'rb-sec' }, h('div', { class: 'rb-sec-t' }, title), ...kids);
+
+  // 1. What, whose, when
+  const dsSel = h('select', { onchange: (e) => set(() => { const keep = { tenantId: spec.tenantId }; rbUI.spec = { ...rbNew(e.target.value), ...keep }; }) },
+    meta.datasets.map((d) => h('option', { value: d.id, selected: d.id === ds.id }, d.label)));
+  const custSel = h('select', { onchange: (e) => set(() => { spec.tenantId = e.target.value; }) }, h('option', { value: '' }, 'All customers'), orgs.map((o) => h('option', { value: o.id, selected: spec.tenantId === o.id }, o.name)));
+  const range = spec.range || (spec.range = { preset: 'all' });
+  const dateCols = colsOf(isDate);
+  const rangeRow = h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px' },
+    h('select', { style: 'width:auto', onchange: (e) => set(() => { range.preset = e.target.value; }) }, RB_RANGES.map(([v, l]) => h('option', { value: v, selected: (range.preset || 'all') === v }, l))),
+    range.preset && range.preset !== 'all' && dateCols.length > 1 ? [h('span', { class: 'sub' }, 'by'), h('select', { style: 'width:auto', onchange: (e) => set(() => { range.column = e.target.value; }) },
+      dateCols.map((c) => h('option', { value: c.key, selected: (range.column || ds.date) === c.key }, c.label)))] : null,
+    range.preset === 'custom' ? [h('input', { type: 'date', value: range.from || '', style: 'width:auto', onchange: (e) => set(() => { range.from = e.target.value; }) }), h('span', { class: 'sub' }, 'to'),
+      h('input', { type: 'date', value: range.to || '', style: 'width:auto', onchange: (e) => set(() => { range.to = e.target.value; }) })] : null);
+
+  // 2. Columns, or grouping + totals
+  const mode = spec.mode || 'list';
+  const modeSel = h('div', { class: 'rb-mode' },
+    h('button', { class: mode === 'list' ? 'on' : '', onclick: () => set(() => { spec.mode = 'list'; }) }, 'List rows'),
+    h('button', { class: mode === 'group' ? 'on' : '', onclick: () => set(() => { spec.mode = 'group'; if (!spec.groupBy.length) spec.groupBy = [{ column: colsOf((c) => c.type === 'text')[0]?.key }]; }) }, 'Group and total'));
+  let shape;
+  if (mode === 'list') {
+    const chosen = spec.columns.length ? spec.columns : [];
+    const move = (i, d) => set(() => { const a = spec.columns; [a[i], a[i + d]] = [a[i + d], a[i]]; });
+    shape = h('div', {},
+      h('div', { class: 'rb-chips' }, chosen.map((k, i) => h('span', { class: 'rb-chip' },
+        i ? h('button', { class: 'rb-x', title: 'Move left', onclick: () => move(i, -1) }, '‹') : null, col(k)?.label || k,
+        i < chosen.length - 1 ? h('button', { class: 'rb-x', title: 'Move right', onclick: () => move(i, 1) }, '›') : null,
+        h('button', { class: 'rb-x', title: 'Remove', onclick: () => set(() => spec.columns.splice(i, 1)) }, '×'))),
+        h('select', { class: 'rb-add', onchange: (e) => set(() => { if (e.target.value === '__all') spec.columns = ds.columns.map((c) => c.key); else if (e.target.value) spec.columns.push(e.target.value); }) },
+          h('option', { value: '' }, chosen.length ? '+ Add column' : '+ Choose columns (or run for the main ones)'), h('option', { value: '__all' }, 'All columns'), colOpt('', (c) => !chosen.includes(c.key)))));
+  } else {
+    shape = h('div', { class: 'rb-grid' },
+      h('div', {}, h('label', {}, 'Group by'), spec.groupBy.map((g, i) => h('div', { class: 'row rb-line' },
+        h('select', { onchange: (e) => set(() => { g.column = e.target.value; delete g.bucket; if (isDate(col(g.column))) g.bucket = 'month'; }) }, colOpt(g.column, (c) => !['bool'].includes(c.type) || true)),
+        isDate(col(g.column) || {}) ? h('select', { style: 'width:auto', onchange: (e) => set(() => { g.bucket = e.target.value; }) }, Object.entries(RB_BUCKET).map(([k, l]) => h('option', { value: k, selected: g.bucket === k }, l))) : null,
+        h('button', { class: 'rb-x', title: 'Remove', onclick: () => set(() => spec.groupBy.splice(i, 1)) }, '×'))),
+        spec.groupBy.length < 3 ? h('button', { class: 'linkbtn', onclick: () => set(() => spec.groupBy.push({ column: colsOf((c) => c.type === 'text')[0]?.key })) }, '+ then by') : null),
+      h('div', {}, h('label', {}, 'Show'), spec.aggregates.map((a, i) => h('div', { class: 'row rb-line' },
+        h('select', { style: 'width:auto', onchange: (e) => set(() => { a.fn = e.target.value; if (a.fn === 'count') delete a.column; else if (!a.column || (['sum', 'avg'].includes(a.fn) && !isNum(col(a.column) || {}))) a.column = colsOf(a.fn === 'count_distinct' ? () => true : isNum)[0]?.key; }) },
+          Object.entries(RB_AGG).map(([k, l]) => h('option', { value: k, selected: a.fn === k }, l))),
+        a.fn !== 'count' ? h('select', { onchange: (e) => set(() => { a.column = e.target.value; }) }, colOpt(a.column, a.fn === 'count_distinct' ? () => true : ['sum', 'avg'].includes(a.fn) ? isNum : (c) => isNum(c) || isDate(c))) : null,
+        spec.aggregates.length > 1 ? h('button', { class: 'rb-x', title: 'Remove', onclick: () => set(() => spec.aggregates.splice(i, 1)) }, '×') : null)),
+        h('button', { class: 'linkbtn', onclick: () => set(() => spec.aggregates.push({ fn: 'sum', column: colsOf(isNum)[0]?.key || undefined, ...(colsOf(isNum).length ? {} : { fn: 'count' }) })) }, '+ another total')));
+  }
+
+  // 3. Filters
+  const filters = h('div', {}, spec.filters.map((f, i) => {
+    const c = col(f.column) || ds.columns[0];
+    const ops = meta.ops[c.type] || meta.ops.text;
+    const valIn = (v, onv, extra = {}) => {
+      if (c.values && ['is', 'is_not'].includes(f.op)) return h('select', { style: 'width:auto', onchange: (e) => onv(e.target.value) }, h('option', { value: '' }, '—'), c.values.map((x) => h('option', { value: x, selected: v === x }, titleCase(x))));
+      const type = ['after', 'before', 'between'].includes(f.op) && isDate(c) ? 'date' : isNum(c) || ['last_days', 'next_days', 'older_days'].includes(f.op) ? 'number' : 'text';
+      const ph = ['last_days', 'next_days', 'older_days'].includes(f.op) ? 'days' : c.type === 'duration' ? 'minutes' : c.type === 'bytes' ? 'GB' : c.type === 'percent' ? '%' : f.op === 'in' ? (c.values ? c.values.join(', ') : 'a, b, c') : '';
+      return h('input', { type, value: v ?? '', placeholder: ph, style: type === 'text' ? '' : 'width:140px', onchange: (e) => onv(e.target.value), ...extra });
+    };
+    let value = null;
+    if (f.op === 'between') {
+      const v = Array.isArray(f.value) ? f.value : ['', ''];
+      value = [valIn(v[0], (x) => set(() => { f.value = [x, v[1]]; })), h('span', { class: 'sub' }, 'and'), valIn(v[1], (x) => set(() => { f.value = [v[0], x]; }))];
+    } else if (!RB_NOVALUE.has(f.op)) value = valIn(f.value, (x) => set(() => { f.value = x; }));
+    return h('div', { class: 'row rb-line' },
+      h('select', { style: 'max-width:220px', onchange: (e) => set(() => { f.column = e.target.value; const nc = col(f.column); const nops = meta.ops[nc.type] || meta.ops.text; if (!nops.includes(f.op)) f.op = nops[0]; f.value = ''; }) }, colOpt(f.column)),
+      h('select', { style: 'width:auto', onchange: (e) => set(() => { f.op = e.target.value; f.value = f.op === 'between' ? ['', ''] : ''; }) }, ops.map((o) => h('option', { value: o, selected: f.op === o }, RB_OPS[o] || o))),
+      value, h('button', { class: 'rb-x', title: 'Remove', onclick: () => set(() => spec.filters.splice(i, 1)) }, '×'));
+  }), h('button', { class: 'linkbtn', onclick: () => set(() => { const c = ds.columns[0]; spec.filters.push({ column: c.key, op: (meta.ops[c.type] || meta.ops.text)[0], value: '' }); }) }, '+ Add filter'));
+
+  // 4. Sort and chart
+  const outCols = mode === 'group'
+    ? [...spec.groupBy.map((g) => ({ key: g.bucket ? `${g.column}__${g.bucket}` : g.column, label: `${col(g.column)?.label || g.column}${g.bucket ? ` (${g.bucket})` : ''}` })),
+      ...spec.aggregates.map((a) => (a.fn === 'count' ? { key: 'count', label: 'Count' } : { key: a.fn === 'count_distinct' ? `count_distinct_${a.column}` : `${a.fn}_${a.column}`, label: a.fn === 'sum' && /^total /i.test(col(a.column)?.label || '') ? col(a.column).label : `${RB_AGG[a.fn]} ${(col(a.column)?.label || '').toLowerCase()}` }))]
+    : (spec.columns.length ? spec.columns : ds.columns.slice(0, 6).map((c) => c.key)).map((k) => ({ key: k, label: col(k)?.label || k }));
+  const sort = spec.sort[0] || {};
+  const sortRow = h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+    h('select', { style: 'width:auto', onchange: (e) => set(() => { spec.sort = e.target.value ? [{ column: e.target.value, dir: sort.dir || 'asc' }] : []; }) },
+      h('option', { value: '' }, 'Default order'), outCols.map((c) => h('option', { value: c.key, selected: sort.column === c.key }, c.label))),
+    sort.column ? h('select', { style: 'width:auto', onchange: (e) => set(() => { spec.sort[0].dir = e.target.value; }) }, h('option', { value: 'asc', selected: sort.dir !== 'desc' }, 'A → Z / low → high'), h('option', { value: 'desc', selected: sort.dir === 'desc' }, 'Z → A / high → low')) : null,
+    mode === 'group' ? [h('span', { class: 'sub', style: 'margin-left:12px' }, 'Chart'), h('select', { style: 'width:auto', onchange: (e) => set(() => { spec.chart = e.target.value; }) },
+      [['', 'None'], ['bar', 'Bars'], ['line', 'Line']].map(([v, l]) => h('option', { value: v, selected: (spec.chart || '') === v }, l)))] : null);
+
+  const run = h('button', { class: 'primary rb-run', onclick: () => rbRun(draw) }, '▶ Run report');
+  const name = h('input', { type: 'text', value: rbUI.name, placeholder: 'Report name', style: 'max-width:300px', oninput: (e) => { rbUI.name = e.target.value; } });
+  const saveAs = async (asNew) => {
+    if (!rbUI.name.trim()) { name.focus(); throw new Error('give the report a name to save it'); }
+    const body = { name: rbUI.name, spec: rbUI.spec };
+    const r = rbUI.current && !asNew ? await api('PUT', `/api/report-builder/reports/${rbUI.current}`, body) : await api('POST', '/api/report-builder/reports', body);
+    rbUI.current = r.id; toast('Report saved'); render();
+  };
+  return h('div', { class: 'card rb-builder no-print' },
+    h('div', { class: 'row rb-top' }, name,
+      h('button', { onclick: action(() => saveAs(false)) }, rbUI.current ? 'Save' : 'Save report'),
+      rbUI.current ? h('button', { onclick: action(() => saveAs(true)) }, 'Save as new') : null,
+      rbUI.current ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete the saved report “${rbUI.name}”?`)) return; await api('DELETE', `/api/report-builder/reports/${rbUI.current}`); Object.assign(rbUI, { current: null, result: null }); toast('Deleted'); render(); }) }, 'Delete') : null,
+      h('span', { style: 'flex:1' }), run),
+    h('div', { class: 'rb-grid' },
+      section('Report on', dsSel, h('div', { class: 'sub', style: 'margin-top:4px' }, ds.desc)),
+      section('Customer', custSel),
+      section('Date range', rangeRow)),
+    section('Show', modeSel, shape),
+    section('Only rows where', filters),
+    section('Sort', sortRow));
+}
+
+async function rbRun(draw) {
+  try {
+    rbUI.result = { loading: true };
+    draw();
+    const spec = { ...rbUI.spec };
+    if (spec.mode !== 'group') { spec.groupBy = []; } else delete spec.columns;
+    rbUI.result = await api('POST', '/api/report-builder/run', { spec, tz: rbTz() });
+  } catch (e) { rbUI.result = { error: e.message }; }
+  draw();
+}
+
+function rbResults() {
+  const r = rbUI.result;
+  if (!r) return h('div', { class: 'card empty no-print' }, 'Choose what to report on and press Run.');
+  if (r.loading) return h('div', { class: 'card empty' }, 'Running…');
+  if (r.error) return h('div', { class: 'err' }, r.error);
+  const spec = rbUI.spec;
+  const title = rbUI.name || 'Report';
+  const exportCsv = action(async () => {
+    const spec2 = { ...spec }; if (spec2.mode !== 'group') spec2.groupBy = []; else delete spec2.columns;
+    const res = await fetch('/api/report-builder/csv', { method: 'POST', headers: { 'content-type': 'application/json', 'x-meshgate': '1' }, body: JSON.stringify({ spec: spec2, tz: rbTz(), name: title }) });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'export failed');
+    const url = URL.createObjectURL(await res.blob());
+    const a = h('a', { href: url, download: `${title.replace(/[^\w -]+/g, '').trim() || 'report'}.csv` }); document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  });
+  const numIdx = r.columns.map((c, i) => [c, i]).filter(([c, i]) => i > 0 && ['number', 'money', 'percent', 'duration', 'bytes'].includes(c.type));
+  const chart = spec.mode === 'group' && spec.chart && r.rows.length && numIdx.length ? rbChart(r, numIdx[0][1], spec.chart) : null;
+  // Totals row for list reports with numbers, and grouped reports.
+  const sums = r.columns.map((c, i) => (['number', 'money', 'duration', 'bytes'].includes(c.type) && !/#|code|severity|latency|cores|percent|%|hours to/i.test(c.label) && i > 0 ? r.rows.reduce((s, row) => s + (Number(row[i]) || 0), 0) : null));
+  const showSums = r.rows.length > 1 && sums.some((x) => x != null) && !r.columns[0].type.startsWith('bucket') || (spec.mode === 'group' && r.rows.length > 1 && sums.some((x) => x != null));
+  return h('div', { class: 'card rb-out' },
+    h('div', { class: 'row', style: 'margin-bottom:10px' }, h('h2', { style: 'margin:0' }, title),
+      h('span', { class: 'sub' }, `${r.rows.length.toLocaleString()} row${r.rows.length === 1 ? '' : 's'}${r.truncated ? ` (first ${r.rows.length.toLocaleString()} — narrow the filters to see the rest)` : ''} · ${r.ms} ms`),
+      h('span', { style: 'flex:1' }),
+      h('button', { class: 'sm no-print', onclick: exportCsv }, '⬇ Export CSV'), h('button', { class: 'sm no-print', onclick: () => window.print() }, '🖨 Print')),
+    h('div', { class: 'sub print-only' }, `${new Date().toLocaleString()} · ${rbUI.meta.datasets.find((d) => d.id === spec.dataset)?.label}`),
+    chart,
+    r.rows.length ? h('div', { class: 'tablewrap rb-table' }, h('table', {},
+      h('thead', {}, h('tr', {}, r.columns.map((c) => h('th', { class: ['number', 'money', 'percent', 'duration', 'bytes'].includes(c.type) ? 'num' : '', title: 'Sort by this column', style: 'cursor:pointer',
+        onclick: () => { const cur = spec.sort[0]; spec.sort = [{ column: c.key, dir: cur?.column === c.key && cur.dir !== 'desc' ? 'desc' : 'asc' }]; document.querySelector('.rb-run')?.click(); } },
+      c.label, spec.sort[0]?.column === c.key ? (spec.sort[0].dir === 'desc' ? ' ↓' : ' ↑') : '')))),
+      h('tbody', {}, r.rows.map((row) => h('tr', {}, row.map((v, i) => {
+        const c = r.columns[i];
+        const shown = c.type === 'text' && v && /^[a-z]+(_[a-z]+)*$/.test(v) && /status|priority|kind|source|severity|type/i.test(c.key) ? titleCase(v) : rbFormat(v, c.type);
+        return h('td', { class: ['number', 'money', 'percent', 'duration', 'bytes'].includes(c.type) ? 'num' : '' }, shown === '' ? h('span', { class: 'sub' }, '—') : shown);
+      })))),
+      showSums ? h('tfoot', {}, h('tr', {}, r.columns.map((c, i) => h('td', { class: sums[i] != null ? 'num' : '' }, i === 0 ? 'Total' : sums[i] != null ? rbFormat(Math.round(sums[i] * 100) / 100, c.type) : '')))) : null))
+      : h('div', { class: 'empty' }, 'No rows match.'));
+}
+
+// One series: bars (categories) or a line (over time). Hover a bar or point for its value.
+function rbChart(r, vi, kind) {
+  const rows = r.rows.slice(0, kind === 'line' ? 400 : 40);
+  const vals = rows.map((x) => Number(x[vi]) || 0), max = Math.max(...vals, 0) || 1;
+  const lab = (x) => rbFormat(x[0], r.columns[0].type) || '(blank)';
+  const vc = r.columns[vi];
+  if (kind === 'bar') {
+    const H = 22, W = 760, L = 180;
+    return h('div', { class: 'rb-chart' }, h('div', { class: 'sub', style: 'margin-bottom:6px' }, vc.label), svg('svg', { viewBox: `0 0 ${W + 120} ${rows.length * (H + 6)}`, width: '100%', role: 'img', 'aria-label': `${vc.label} by ${r.columns[0].label}` },
+      ...rows.flatMap((x, i) => {
+        const w = Math.max(2, (vals[i] / max) * W * 0.78), y = i * (H + 6);
+        return [svg('text', { x: L - 8, y: y + 15, 'text-anchor': 'end', class: 'rb-ax' }, lab(x).slice(0, 28)),
+          svg('rect', { x: L, y, width: w, height: H, rx: 4, class: 'rb-bar' }, svg('title', {}, `${lab(x)}: ${rbFormat(vals[i], vc.type)}`)),
+          svg('text', { x: L + w + 6, y: y + 15, class: 'rb-val' }, rbFormat(vals[i], vc.type))];
+      })));
+  }
+  const W = 880, Ht = 220, P = 36, n = rows.length;
+  const X = (i) => P + (n === 1 ? (W - 2 * P) / 2 : (i * (W - 2 * P)) / (n - 1)), Y = (v) => Ht - 24 - (v / max) * (Ht - 44);
+  const ticks = [0, 0.5, 1].map((f) => max * f);
+  return h('div', { class: 'rb-chart' }, h('div', { class: 'sub', style: 'margin-bottom:6px' }, vc.label), svg('svg', { viewBox: `0 0 ${W} ${Ht}`, width: '100%', role: 'img', 'aria-label': `${vc.label} over ${r.columns[0].label}` },
+    ...ticks.map((t) => svg('line', { x1: P, x2: W - P, y1: Y(t), y2: Y(t), class: 'rb-gl' })),
+    ...ticks.map((t) => svg('text', { x: P - 6, y: Y(t) + 4, 'text-anchor': 'end', class: 'rb-ax' }, rbFormat(Math.round(t * 10) / 10, vc.type))),
+    svg('path', { d: rows.map((x, i) => `${i ? 'L' : 'M'}${X(i)},${Y(vals[i])}`).join(''), class: 'rb-line' }),
+    ...rows.map((x, i) => svg('circle', { cx: X(i), cy: Y(vals[i]), r: 4, class: 'rb-dot' }, svg('title', {}, `${lab(x)}: ${rbFormat(vals[i], vc.type)}`))),
+    ...rows.map((x, i) => (n <= 12 || i % Math.ceil(n / 12) === 0 ? svg('text', { x: X(i), y: Ht - 6, 'text-anchor': 'middle', class: 'rb-ax' }, lab(x)) : null)).filter(Boolean)));
 }
 
 render();
