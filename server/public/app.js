@@ -2149,9 +2149,22 @@ async function allDevicesPage(main, t) {
   const st = h('select', { style: 'width:auto' }, [['', 'Any status'], ['online', 'Online'], ['offline', 'Offline'], ['alerts', 'With alerts'], ['nogent', 'No agent']].map(([v, l]) => h('option', { value: v, selected: v === devUI.status }, l)));
   const wrap = h('div', { class: 'tablewrap' });
   const online = d.devices.filter((x) => x.online).length;
-  main.append(header('Devices', `${d.devices.length} devices across ${customers.length} organization${customers.length === 1 ? '' : 's'} · ${online} online.`, q, cust, st), wrap);
+  // Totals: devices, then how many have each service (for the chosen customer, or everyone).
+  const totals = h('div', { class: 'stats dev-stats' });
+  main.append(header('Devices', `${d.devices.length} devices across ${customers.length} organization${customers.length === 1 ? '' : 's'} · ${online} online.`, q, cust, st), totals, wrap);
+  const drawTotals = () => {
+    const pool = d.devices.filter((x) => !cust.value || x.tenantId === cust.value);
+    const tile = (n, label, ico, sub, title) => h('div', { class: 'stat dev-stat', title: title || '' }, h('div', { class: 'dev-stat-top' }, ico ? h('span', { class: 'svci on dev-stat-ico' }, ico) : null, h('div', { class: 'n' }, String(n))), h('div', { class: 'l' }, label), sub ? h('div', { class: 'sub' }, sub) : null);
+    totals.replaceChildren(
+      tile(pool.length, 'Devices', null, `${pool.filter((x) => x.online).length} online`),
+      ...d.services.map((sv) => {
+        const n = pool.filter((x) => x.features[sv.key]).length;
+        return tile(n, sv.label, serviceIcon(sv), pool.length ? `${Math.round((100 * n) / pool.length)}% of devices` : '', `${n} of ${pool.length} devices have ${sv.label}`);
+      }));
+  };
   const draw = () => {
     devUI.q = q.value; devUI.customer = cust.value; devUI.status = st.value;
+    drawTotals();
     const s = q.value.trim().toLowerCase();
     const list = d.devices.filter((x) => (!cust.value || x.tenantId === cust.value)
       && (!st.value || (st.value === 'online' ? x.online : st.value === 'offline' ? !x.online && x.managed : st.value === 'alerts' ? x.alerts > 0 : !x.managed))

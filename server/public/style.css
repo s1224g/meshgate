@@ -940,3 +940,6 @@ select.asset-status.warn { background-color: var(--warn-soft); border-color: #fd
 .ct-flag { margin-left: 6px; font-size: 11px; padding: 1px 7px; }
 .ct-portal { margin: 0 0 6px 26px; }
 .ct-table td:nth-child(3), .ct-table td:nth-child(4) { white-space: nowrap; }
+.dev-stats { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.dev-stat-top { display: flex; align-items: center; gap: 8px; }
+.dev-stat-ico { pointer-events: none; }
