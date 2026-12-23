@@ -934,3 +934,9 @@ select.asset-status.warn { background-color: var(--warn-soft); border-color: #fd
 .te-paused { background: var(--accent-soft); border: 1px solid #bcd8ef; color: #23508a; border-radius: 8px; padding: 9px 12px; margin-bottom: 14px; font-size: 13.5px; }
 .tkp-te-head { margin-top: 12px; }
 .tkp-te-list { max-height: 320px; overflow-y: auto; margin-bottom: 6px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+
+/* contacts */
+.ct-table td { vertical-align: middle; }
+.ct-flag { margin-left: 6px; font-size: 11px; padding: 1px 7px; }
+.ct-portal { margin: 0 0 6px 26px; }
+.ct-table td:nth-child(3), .ct-table td:nth-child(4) { white-space: nowrap; }

@@ -774,6 +774,21 @@ CREATE TABLE IF NOT EXISTS contacts (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS contacts_tenant ON contacts(tenant_id);
+-- A contact's details beyond name / email / phone.
+CREATE TABLE IF NOT EXISTS contact_info (
+  contact_id TEXT PRIMARY KEY REFERENCES contacts(id) ON DELETE CASCADE,
+  first_name TEXT NOT NULL DEFAULT '',
+  last_name TEXT NOT NULL DEFAULT '',
+  ext TEXT NOT NULL DEFAULT '',
+  mobile TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  department TEXT NOT NULL DEFAULT '',
+  location TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  is_primary INTEGER NOT NULL DEFAULT 0,
+  is_billing INTEGER NOT NULL DEFAULT 0,
+  is_vip INTEGER NOT NULL DEFAULT 0
+);
 
 -- Patch Management: what each Windows device is missing (Windows Update and winget apps), jobs, policies.
 CREATE TABLE IF NOT EXISTS patch_state (
