@@ -1186,6 +1186,8 @@ function createApp(opts = {}) {
   const screen = require('./screen').install({ features, route, db, requireRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, bus, clientIp, U });
   const support = require('./support').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, clientIp, U });
   require('./sessionlog').install({ route, db, requireUser, requireRole, providerId, providerRole, HttpError, U });
+  const sessionHash = (req) => { const t = cookies(req).mg_session; return t ? U.sha256(t) : null; };
+  require('./vault').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, clientIp, sessionHash, U });
   require('./kb').install({ route, db, requireUser, roleIn, providerId, providerRole, HttpError, bad, audit, U });
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => socket.destroy());

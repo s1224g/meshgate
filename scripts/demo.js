@@ -183,6 +183,15 @@ rt.listenOrExplain(server, port, undefined, async () => {
   await call('POST', `/api/kb/${kb4.id}/files`, { name: 'register-layout.png', type: 'image/png', data: png(320, 150).toString('base64') });
   await call('POST', `/api/kb/${kb4.id}/files`, { name: 'Printer inventory.xlsx', type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: Buffer.from('PK demo').toString('base64') });
   await call('POST', '/api/kb', { tenantId: globex, title: 'Globex firewall admin access', category: 'Networking', tags: 'firewall', body: 'Admin page: https://10.20.0.1:4443 — credentials are in the password vault under **Globex / Firewall**.' });
+  // Password vault (demo credentials, not real).
+  await call('POST', '/api/vault/unlock', { password: 'demo-password' });
+  const vi = (x) => call('POST', '/api/vault', x);
+  await vi({ name: 'Microsoft 365 partner admin', url: 'https://admin.microsoft.com', username: 'admin@acme.example', password: 'Demo-Only-7fK2#qLm9!', folder: 'Microsoft', totp: 'JBSWY3DPEHPK3PXP' });
+  await vi({ name: 'Domain registrar', url: 'https://www.namecheap.com', username: 'acme-it', password: 'Summer2019', folder: 'Web' });
+  await vi({ tenantId: globex, name: 'Globex firewall', kind: 'server', url: 'https://10.20.0.1:4443', username: 'admin', password: 'Demo-Fw-Pass-3x!Q8', folder: 'Network', notes: 'FortiGate 60F, serial FGT60FTK2209XXXX' });
+  await vi({ tenantId: globex, name: 'Office Wi-Fi', kind: 'wifi', username: 'GLOBEX-STAFF', password: 'Summer2019', folder: 'Network' });
+  await vi({ tenantId: globex, name: 'QuickBooks admin', url: 'https://qbo.intuit.com', username: 'books@globex.example', password: 'Demo-QB-9m#Vt2pZr!', folder: 'Apps', totp: 'JBSWY3DPEHPK3PXP' });
+  await vi({ tenantId: globex, name: 'Alarm panel code', kind: 'note', folder: 'Building', notes: 'Disarm: 4-4-5-5 (demo)' });
   // Prices, with DriveStrike as one of your own add-ons.
   const pr = await call('PUT', '/api/billing/prices', { prices: { vpn: 2, remote: 3, backup: 4, storage: 0.05, network: 3 }, addons: [{ name: 'DriveStrike', price: 2.5, unit: 'device' }] });
   await call('PUT', `/api/billing/customers/${globex}`, { overrides: { remote: { price: 2.5 } } });

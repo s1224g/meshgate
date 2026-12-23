@@ -565,6 +565,54 @@ CREATE TABLE IF NOT EXISTS kb_files (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS kb_files_article ON kb_files(article_id);
+-- Password vault (technicians only). secret_* columns are AES-256-GCM sealed; pw_fp is a keyed hash to spot reuse.
+CREATE TABLE IF NOT EXISTS vault_items (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT REFERENCES tenants(id) ON DELETE CASCADE,   -- NULL = global
+  kind TEXT NOT NULL DEFAULT 'login',
+  name TEXT NOT NULL,
+  folder TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL DEFAULT '',
+  username TEXT NOT NULL DEFAULT '',
+  tags TEXT NOT NULL DEFAULT '',
+  secret_password TEXT,
+  secret_notes TEXT,
+  secret_totp TEXT,
+  pw_score INTEGER,
+  pw_fp TEXT,
+  pw_changed_at INTEGER NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  updated_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS vault_items_tenant ON vault_items(tenant_id);
+CREATE TABLE IF NOT EXISTS vault_history (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES vault_items(id) ON DELETE CASCADE,
+  secret_password TEXT,
+  changed_by TEXT NOT NULL DEFAULT '',
+  changed_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS vault_history_item ON vault_history(item_id, changed_at);
+-- Kept when an item is deleted (no foreign key), so the log still shows who looked at it.
+CREATE TABLE IF NOT EXISTS vault_log (
+  id TEXT PRIMARY KEY,
+  item_id TEXT,
+  item_name TEXT NOT NULL DEFAULT '',
+  tenant_id TEXT,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  field TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS vault_log_time ON vault_log(created_at);
+CREATE TABLE IF NOT EXISTS vault_unlocks (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  until INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ticket_files (
   id TEXT PRIMARY KEY,
   ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
