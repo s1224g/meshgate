@@ -11,14 +11,15 @@
  * address) to /api/email/inbound/<secret>. A reply joins its ticket when the
  * signed address matches, or when the subject names the ticket and the sender
  * is its requester, a login of that customer, or a technician. Anything else
- * opens a new ticket: for the sender's organization (by login, then by the
- * customer's email domains), otherwise under the provider for a technician to
- * move.
+ * opens a new ticket for the sender's organization — by login, then by contact.
+ * With "contacts only" on (the default), mail from anyone who isn't a contact,
+ * a customer's login or a technician gets a polite refusal instead; with it off,
+ * the customer's email domains and then the provider catch the rest.
  */
 const crypto = require('node:crypto');
 const { loadKey, box } = require('./lib/secrets');
 
-const S = { token: 'email_token_enc', from: 'email_from', inbound: 'email_inbound_address', secret: 'email_inbound_secret', lastError: 'email_last_error' };
+const S = { token: 'email_token_enc', from: 'email_from', inbound: 'email_inbound_address', secret: 'email_inbound_secret', lastError: 'email_last_error', contactsOnly: 'email_contacts_only' };
 const MAX_BODY = 20_000;
 
 function install(deps) {
@@ -97,6 +98,8 @@ function install(deps) {
 
   // ---------- receiving (Postmark inbound webhook) ----------
   const seen = new Map(); // MessageID -> time (duplicates from webhook retries)
+  const refused = new Map(); // sender -> time we last told them they can't open tickets
+  const contactsOnly = () => get(S.contactsOnly) !== '0';
   route('POST', '/api/email/inbound/:secret', ({ p, body }) => {
     const want = Buffer.from(get(S.secret)), got = Buffer.from(String(p.secret));
     if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) throw new HttpError(404, 'no such endpoint');
@@ -132,12 +135,31 @@ function install(deps) {
     }
     // 2) A new request: whose is it?
     const prov = providerId();
-    let tid = null;
+    const domainTid = db.get('SELECT tenant_id FROM customer_email_domains WHERE domain = ?', from.split('@')[1])?.tenant_id || null;
+    let tid = null, known = false;
     if (user) {
-      const orgs = db.all('SELECT tenant_id FROM memberships WHERE user_id = ?', user.id).map((r) => r.tenant_id).filter((x) => x !== prov);
-      if (orgs.length === 1) tid = orgs[0];
+      const orgs = db.all('SELECT tenant_id FROM memberships WHERE user_id = ?', user.id).map((r) => r.tenant_id);
+      const cust = orgs.filter((x) => x !== prov);
+      if (cust.length === 1) tid = cust[0];
+      else if (cust.length > 1) tid = cust.includes(domainTid) ? domainTid : cust[0];
+      known = orgs.length > 0 || !!user.is_superadmin;
     }
-    if (!tid) tid = db.get('SELECT tenant_id FROM customer_email_domains WHERE domain = ?', from.split('@')[1])?.tenant_id || null;
+    if (!tid) {
+      const orgs = db.all('SELECT DISTINCT tenant_id FROM contacts WHERE lower(email) = ?', from).map((r) => r.tenant_id);
+      if (orgs.length) { tid = orgs.includes(domainTid) ? domainTid : orgs[0]; known = true; }
+    }
+    if (!known && contactsOnly()) {
+      // Not a contact: say so (at most once a day per sender, so two auto-responders can't ping-pong).
+      for (const [k, at] of refused) if (U.now() - at > 86400_000) refused.delete(k);
+      if (!refused.has(from)) {
+        refused.set(from, U.now());
+        send({ to: from, subject: `Re: ${subject}`,
+          text: `Hello${name ? ` ${name}` : ''},\n\nWe couldn't open a ticket from your email: you don't have permission to enter tickets. Please contact your administrator to be added as a contact.\n\nYour message was not saved.` });
+      }
+      audit(prov || null, from, 'ticket.email_refused', subject, 'not a contact');
+      return { ok: true, refused: 'not a contact' };
+    }
+    if (!tid) tid = domainTid;
     if (!tid) tid = prov || db.get('SELECT id FROM tenants ORDER BY created_at LIMIT 1')?.id;
     if (!tid) return { ok: true, ignored: 'no organization' };
     const n = tickets.create({ tid, subject, body: text, requester: { name: name || from, email: from, userId: user?.id || null }, source: 'email', author: { id: user?.id, name: name || from, email: from } });
@@ -151,7 +173,7 @@ function install(deps) {
     if (!canManage(user)) throw new HttpError(403, 'provider admins only');
     return {
       configured: configured(), tokenSet: !!token(), from: get(S.from), inboundAddress: get(S.inbound),
-      inboundUrl: `${base() || ''}/api/email/inbound/${get(S.secret)}`, lastError: get(S.lastError) || null,
+      inboundUrl: `${base() || ''}/api/email/inbound/${get(S.secret)}`, lastError: get(S.lastError) || null, contactsOnly: contactsOnly(),
     };
   });
   route('PUT', '/api/platform/email', ({ req, body }) => {
@@ -167,6 +189,7 @@ function install(deps) {
       if (a && !isEmail(a)) throw bad('the inbound address must be an email address');
       put(S.inbound, a);
     }
+    if (body.contactsOnly !== undefined) put(S.contactsOnly, body.contactsOnly ? '1' : '0');
     if (typeof body.token === 'string' && body.token.trim()) put(S.token, secrets.seal(body.token.trim()));
     if (body.clearToken) put(S.token, null);
     audit(providerId() || db.get('SELECT tenant_id FROM memberships WHERE user_id = ?', user.id)?.tenant_id, user.email, 'email.settings', get(S.from), { inbound: get(S.inbound) });

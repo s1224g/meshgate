@@ -132,13 +132,18 @@ function install(deps) {
   function contactFor(tid, c) {
     const name = text([pick(c, 'Firstname', 'FirstName'), pick(c, 'Lastname', 'LastName')].filter(Boolean).join(' '), 200);
     const email = text(c.Email, 200).toLowerCase();
-    const phone = text(pick(c, 'Phone', 'MobilePhone'), 50);
+    const phone = text(pick(c, 'Phone'), 50); // mobile goes in its own field below
     let id = mapped('contact', c.EndUserID);
     if (id && !db.get('SELECT 1 FROM contacts WHERE id = ? AND tenant_id = ?', id, tid)) id = null;
     if (!id && email) id = db.get('SELECT id FROM contacts WHERE tenant_id = ? AND email = ? COLLATE NOCASE', tid, email)?.id || null;
     let created = false;
     if (id) db.run('UPDATE contacts SET name = ?, email = ?, phone = ? WHERE id = ?', name || email, email, phone, id);
     else { id = U.id('ct'); db.run('INSERT INTO contacts (id, tenant_id, name, email, phone, created_at) VALUES (?,?,?,?,?,?)', id, tid, name || email, email, phone, when(c.CreatedOn) || U.now()); created = true; }
+    // The details: first / last name, job title, mobile, and Atera's "contact person" as the primary contact.
+    const first = text(pick(c, 'Firstname', 'FirstName'), 80), last = text(pick(c, 'Lastname', 'LastName'), 80);
+    db.run(`INSERT INTO contact_info (contact_id, first_name, last_name, title, mobile, is_primary) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(contact_id) DO UPDATE SET first_name = excluded.first_name, last_name = excluded.last_name, title = excluded.title, mobile = excluded.mobile,
+      is_primary = MAX(is_primary, excluded.is_primary)`, id, first, last, text(pick(c, 'JobTitle'), 100), text(pick(c, 'MobilePhone'), 50), c.IsContactPerson ? 1 : 0);
     setMap('contact', c.EndUserID, id);
     return created;
   }

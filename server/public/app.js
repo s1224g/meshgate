@@ -126,7 +126,7 @@ async function render() {
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)(?:\/([\w-]+))?/.exec(hash))) {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -235,7 +235,7 @@ function customerTabs(t, admin) {
     ['network', 'Network', 'network', null, admin],
     ['protect', 'Antivirus', 'antivirus'],
     ['security', 'Device Security', 'lock', null, !!t.deviceSecurity],
-    ['users', 'Users', 'customers'],
+    ['contacts', 'Contacts', 'customers', ['contacts', 'users']],
     ['settings', 'Settings', 'admin', ['settings', 'keys', 'audit']],
   ].filter((x) => x[4] !== false);
 }
@@ -1991,6 +1991,7 @@ async function ticketEmailCard(main) {
   const from = h('input', { type: 'text', value: d.from, placeholder: 'SBS Support <support@sbsva.com>' });
   const tok = h('input', { type: 'password', autocomplete: 'off', placeholder: d.tokenSet ? 'saved; leave blank to keep' : 'Server API token from Postmark' });
   const inbound = h('input', { type: 'text', value: d.inboundAddress, placeholder: 'abc123…@inbound.postmarkapp.com' });
+  const contactsOnly = h('input', { type: 'checkbox', checked: d.contactsOnly });
   main.append(h('div', { class: 'card', style: 'margin-top:22px' }, h('h2', {}, 'Ticket email (Postmark)'),
     h('p', { class: 'muted small' }, 'Customers get a receipt for each request, every reply from a technician, and a note when it is resolved; their replies land on the ticket. Emails to your support address open new tickets.'),
     d.configured ? h('div', { class: 'okbox' }, 'Email is on.') : h('div', { class: 'secret' }, 'Email is off until a Postmark token and a From address are saved.'),
@@ -2000,8 +2001,9 @@ async function ticketEmailCard(main) {
       h('div', { class: 'field' }, h('label', {}, 'Postmark server token'), tok)),
     h('div', { class: 'field' }, h('label', {}, 'Postmark inbound address'), inbound, h('div', { class: 'hint' }, 'From Postmark → your server → Default Inbound Stream. Replies are addressed here so they find their ticket. Forward your support mailbox to it too.')),
     h('div', { class: 'field' }, h('label', {}, 'Inbound webhook URL (paste into Postmark → Inbound Stream → Settings)'), codeBlock(d.inboundUrl.startsWith('/') ? location.origin + d.inboundUrl : d.inboundUrl)),
-    h('div', { class: 'row' },
-      h('button', { class: 'primary', onclick: action(async () => { await api('PUT', '/api/platform/email', { from: from.value, inboundAddress: inbound.value, token: tok.value || undefined }); toast('Saved'); render(); }, err) }, 'Save'),
+    h('label', { class: 'check' }, contactsOnly, h('span', {}, h('b', {}, 'Only contacts can open tickets by email'), ' — anyone else gets a reply saying they don’t have permission to enter tickets and should contact their administrator. Replies to existing tickets still work.')),
+    h('div', { class: 'row', style: 'margin-top:10px' },
+      h('button', { class: 'primary', onclick: action(async () => { await api('PUT', '/api/platform/email', { from: from.value, inboundAddress: inbound.value, token: tok.value || undefined, contactsOnly: contactsOnly.checked }); toast('Saved'); render(); }, err) }, 'Save'),
       h('button', { onclick: action(async () => { const r = await api('POST', '/api/platform/email/test', {}); toast(`Test email sent to ${r.to}`); }, err) }, 'Send me a test email'))));
 }
 
@@ -2011,7 +2013,7 @@ async function emailDomainsCard(main, t) {
   const err = h('div');
   const input = h('input', { type: 'text', value: d.domains.join(', '), placeholder: 'acmedental.com' });
   main.append(h('div', { class: 'card', style: 'margin-top:22px' }, h('h2', {}, 'Ticket email domains'),
-    h('p', { class: 'muted small' }, `Email from these domains to your support address opens tickets for ${t.name}, even from people without a login.`), err,
+    h('p', { class: 'muted small' }, `Email from these domains to your support address goes to ${t.name}. While “Only contacts can open tickets by email” is on (Settings → Ticket email), the sender must also be one of ${t.name}’s contacts.`), err,
     h('div', { class: 'field' }, input),
     h('button', { class: 'primary', onclick: action(async () => { const r = await api('PUT', `/api/t/${t.id}/email-domains`, { domains: input.value }); input.value = r.domains.join(', '); toast('Saved'); }, err) }, 'Save')));
 }
@@ -2075,7 +2077,7 @@ async function dashboardPage(main, t, admin) {
     stat('Devices online', `${online} / ${devices}`, '', `#/t/${t.id}/${staff ? 'devices' : 'machines'}`),
     stat('Critical alerts', critical, critical ? 'bad' : '', `#/t/${t.id}/${staff ? 'alerts' : 'monitoring'}`),
     stat(tk.tech ? 'Unassigned tickets' : 'Open tickets', tk.tech ? unassigned.length : tk.tickets.length, tk.tech && unassigned.length ? 'warn' : '', `#/t/${t.id}/tickets`),
-    staff ? stat('Customers', prov?.customers.length || 0, '', `#/t/${t.id}/customers`) : stat('Users', t.stats.members, '', `#/t/${t.id}/users`)));
+    staff ? stat('Customers', prov?.customers.length || 0, '', `#/t/${t.id}/customers`) : stat('Portal users', t.stats.members, '', `#/t/${t.id}/contacts`)));
   const list = (title, rows, empty, more) => h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:8px' }, h('h2', { style: 'margin:0' }, title), more),
     rows.length ? h('div', { class: 'dlist' }, rows) : h('p', { class: 'muted small', style: 'margin:0' }, empty));
   main.append(h('div', { class: 'grid2' },
@@ -4235,6 +4237,7 @@ async function customersPage(main, t) {
 
 // ---------- users ----------
 async function usersPage(main, t, admin) {
+  if (!t.isProvider) return contactsPage(main, t, admin); // a customer's people are its Contacts
   const members = await api('GET', `/api/t/${t.id}/members`);
   const err = h('div'), res = h('div');
   const email = h('input', { type: 'email', placeholder: 'person@company.com', required: true });
@@ -5516,7 +5519,7 @@ function expiryChip(dateStr) {
   return h('span', { class: `chip ${dateStr < today ? 'bad' : dateStr <= soon ? 'warn' : ''}`, title: dateStr < today ? 'Expired' : dateStr <= soon ? 'Within 30 days' : '' }, fmtDay(dateStr));
 }
 function linkHref(target, tid, id) {
-  return { device: `#/t/${tid}/machines`, asset: `#/t/${tid}/assets/${id}`, password: `#/t/${tid}/passwords`, contact: `#/t/${tid}/users`, article: `#/t/${tid}/knowledge/${id}`, doc: docHref(tid, id) }[target];
+  return { device: `#/t/${tid}/machines`, asset: `#/t/${tid}/assets/${id}`, password: `#/t/${tid}/passwords`, contact: `#/t/${tid}/contacts`, article: `#/t/${tid}/knowledge/${id}`, doc: docHref(tid, id) }[target];
 }
 
 async function docsPage(main, t) {
@@ -6019,6 +6022,143 @@ async function topologyView(main, t, d) {
   side.replaceChildren(sideHint());
   draw(true);
   if (topoUI.sel) { const n = site.nodes.find((x) => x.id === topoUI.sel); if (n) showSide(n, buildTree().edgeTo); }
+}
+
+// ---------- contacts (a customer's people) ----------
+// Everyone at the customer: name, email, phones, title, department, location, flags — and whether they have a portal login.
+const ctUI = { q: '' };
+async function contactsPage(main, t, admin) {
+  const d = await api('GET', `/api/t/${t.id}/contacts`);
+  const canEdit = d.canEdit;
+  const res = h('div');
+  const mailPw = () => localStorage.getItem('mailTempPw') !== '0';
+  const tempPwNote = (who, r, reset) => h('div', { class: 'secret' },
+    r.emailed ? `${reset ? 'Password reset' : 'Portal access given'}. We emailed ${who} the temporary password and a sign-in link. In case they need it again (shown once): `
+      : `${reset ? 'Password reset' : 'Portal access given'}. Send ${who} this temporary password (shown once): `,
+    h('code', {}, r.tempPassword), ' — they’ll choose their own when they sign in.');
+  main.append(header('Contacts', `${t.name}’s people. Only contacts (and technicians) can open tickets by email.`,
+    canEdit ? h('button', { class: 'primary', onclick: () => contactModal(t, null, res, tempPwNote) }, '+ Add contact') : null));
+  const prim = d.contacts.find((c) => c.primary);
+  main.append(h('div', { class: 'stats' },
+    h('div', { class: 'stat' }, h('div', { class: 'n' }, String(d.contacts.length)), h('div', { class: 'l' }, 'Contacts')),
+    h('div', { class: 'stat' }, h('div', { class: 'n' }, String(d.contacts.filter((c) => c.login).length)), h('div', { class: 'l' }, 'With a portal login')),
+    h('div', { class: 'stat' }, h('div', { class: 'n', style: 'font-size:16px;padding-top:6px' }, prim ? prim.name : '—'), h('div', { class: 'l' }, 'Primary contact')),
+    h('div', { class: 'stat' }, h('div', { class: 'n' }, String(d.contacts.filter((c) => c.vip).length)), h('div', { class: 'l' }, 'VIPs'))));
+  const q = h('input', { type: 'search', placeholder: 'Search name, email, phone, title…', value: ctUI.q, style: 'max-width:320px' });
+  res.classList.add('ct-res');
+  main.append(h('div', { class: 'row kb-filters' }, q), res);
+  const box = h('div');
+  main.append(box);
+  const draw = () => {
+    const words = ctUI.q.toLowerCase().split(/\s+/).filter(Boolean);
+    const list = d.contacts.filter((c) => words.every((w) => `${c.name} ${c.email} ${c.phone} ${c.mobile} ${c.title} ${c.department} ${c.location}`.toLowerCase().includes(w)));
+    if (!list.length) { box.replaceChildren(h('div', { class: 'card empty' }, d.contacts.length ? 'Nothing matches.' : 'No contacts yet.')); return; }
+    box.replaceChildren(h('div', { class: 'tablewrap' }, h('table', { class: 'ct-table' },
+      h('thead', {}, h('tr', {}, ['Name', 'Email', 'Office phone', 'Mobile', 'Department / location', 'Portal access', 'Tickets', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, list.map((c) => h('tr', {},
+        h('td', {}, h('div', { class: 'row', style: 'gap:10px;flex-wrap:nowrap' }, avatar(c.name || c.email, 'sm'),
+          h('div', {}, h('div', { class: 'name' }, c.name || c.email, c.primary ? h('span', { class: 'chip accent ct-flag' }, 'Primary') : null, c.billing ? h('span', { class: 'chip ct-flag' }, 'Billing') : null, c.vip ? h('span', { class: 'chip warn ct-flag' }, 'VIP') : null),
+            c.title ? h('div', { class: 'sub' }, c.title) : null))),
+        h('td', {}, c.email ? h('a', { href: `mailto:${c.email}` }, c.email) : h('span', { class: 'sub' }, '—')),
+        h('td', {}, c.phone ? [phoneLink(c.phone), c.ext ? h('span', { class: 'sub' }, ` ext. ${c.ext}`) : null] : h('span', { class: 'sub' }, '—')),
+        h('td', {}, c.mobile ? phoneLink(c.mobile) : h('span', { class: 'sub' }, '—')),
+        h('td', {}, c.department || c.location ? [c.department, c.location].filter(Boolean).join(' · ') : h('span', { class: 'sub' }, '—')),
+        h('td', {}, c.login ? [h('span', { class: 'chip ok' }, c.login.role), h('div', { class: 'sub' }, `since ${fmtDay(new Date(c.login.joinedAt).toISOString().slice(0, 10))}${c.login.machines ? ` · ${c.login.machines} device${c.login.machines === 1 ? '' : 's'}` : ''}`)]
+          : h('span', { class: 'sub' }, 'No login')),
+        h('td', {}, c.tickets ? h('a', { href: `#/t/${t.id}/tickets` }, String(c.tickets)) : h('span', { class: 'sub' }, '0')),
+        h('td', { style: 'text-align:right;white-space:nowrap' },
+          canEdit ? h('button', { class: 'sm', onclick: () => contactModal(t, c, res, tempPwNote) }, 'Edit') : null, ' ',
+          canEdit ? h('button', { class: 'sm', onclick: () => contactMenu(t, c, res, tempPwNote, mailPw) }, '⋯') : null)))))));
+  };
+  q.addEventListener('input', () => { ctUI.q = q.value; draw(); });
+  draw();
+}
+
+function contactMenu(t, c, res, tempPwNote, mailPw) {
+  const me = state.me.user;
+  const btn = (label, fn, cls = '') => h('button', { class: `sw-menu-btn ${cls}`, onclick: action(async () => { closeModal(); await fn(); }) }, label);
+  openModal(c.name || c.email, h('div', { class: 'sw-menu' },
+    !c.login && c.email ? btn('Give portal access…', () => portalAccessModal(t, c, res, tempPwNote)) : null,
+    c.login && c.login.userId !== me.id ? btn('Reset password', async () => {
+      if (!confirm(`Reset the password for ${c.email}? They will be signed out and need the new temporary password to sign in.`)) return;
+      const r = await api('POST', `/api/t/${t.id}/members/${c.login.userId}/reset-password`, { sendEmail: mailPw() });
+      res.replaceChildren(tempPwNote(c.email, r, true)); res.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }) : null,
+    c.login && c.login.userId !== me.id ? btn('Remove portal access', async () => {
+      if (!confirm(`Remove ${c.email}'s portal access? Their devices will be disabled. They stay a contact.`)) return;
+      await api('DELETE', `/api/t/${t.id}/members/${c.login.userId}`); toast('Access removed'); render();
+    }) : null,
+    !c.login ? btn('Delete contact', async () => { if (!confirm(`Delete ${c.name || c.email}? They will no longer be able to open tickets by email.`)) return; await api('DELETE', `/api/t/${t.id}/contacts/${c.id}`); toast('Deleted'); render(); }, 'danger') : null));
+}
+
+function portalAccessModal(t, c, res, tempPwNote) {
+  const err = h('div');
+  const role = h('select', { style: 'width:auto' }, ['member', 'admin', ...(t.role === 'owner' || isStaff() ? ['owner'] : [])].map((r) => h('option', { value: r }, r)));
+  const mail = h('input', { type: 'checkbox', checked: localStorage.getItem('mailTempPw') !== '0' });
+  openModal(`Portal access for ${c.name || c.email}`, err,
+    h('p', { class: 'sub' }, `They sign in at ${location.origin} with ${c.email}: members see their own devices and tickets; admins manage the organization.`),
+    h('div', { class: 'field' }, h('label', {}, 'Role'), role),
+    h('label', { class: 'check' }, mail, h('span', {}, 'Email them the temporary password')),
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary', onclick: action(async () => {
+      try { localStorage.setItem('mailTempPw', mail.checked ? '1' : '0'); } catch { /* private mode */ }
+      const r = await api('POST', `/api/t/${t.id}/members`, { email: c.email, role: role.value, sendEmail: mail.checked });
+      closeModal(); await render();
+      const note = document.querySelector('.ct-res');
+      (note || res).replaceChildren(r.tempPassword ? tempPwNote(c.email, r, false) : h('div', { class: 'okbox' }, `${c.email} already had an account, so they sign in with their own password.`));
+    }, err) }, 'Give access'), h('button', { onclick: closeModal }, 'Cancel')));
+}
+
+function contactModal(t, c, res, tempPwNote) {
+  const err = h('div');
+  const v = (k) => (c ? c[k] || '' : '');
+  const inp = (k, attrs = {}) => h('input', { type: 'text', value: v(k), ...attrs });
+  const f = {
+    firstName: inp('firstName', { maxlength: 80 }), lastName: inp('lastName', { maxlength: 80 }),
+    email: inp('email', { type: 'email', disabled: !!c?.login, title: c?.login ? 'This person signs in with this email' : '' }),
+    phone: inp('phone', { placeholder: '(804) 555-0100' }), ext: inp('ext', { style: 'width:90px', maxlength: 12 }), mobile: inp('mobile', { placeholder: '(804) 555-0199' }),
+    title: inp('title', { placeholder: 'e.g. Office manager' }), department: inp('department'), location: inp('location', { placeholder: 'e.g. Main office' }),
+    notes: h('textarea', { rows: 3, placeholder: 'Anything technicians should know (preferred contact method, hours…)' }, v('notes')),
+    primary: h('input', { type: 'checkbox', checked: !!c?.primary }), billing: h('input', { type: 'checkbox', checked: !!c?.billing }), vip: h('input', { type: 'checkbox', checked: !!c?.vip }),
+  };
+  const portal = h('input', { type: 'checkbox' });
+  const role = h('select', { style: 'width:auto' }, ['member', 'admin'].map((r) => h('option', { value: r }, r)));
+  const mail = h('input', { type: 'checkbox', checked: localStorage.getItem('mailTempPw') !== '0' });
+  const portalBox = h('div', { class: 'ct-portal', style: 'display:none' }, h('div', { class: 'row', style: 'gap:10px' }, h('span', { class: 'sub' }, 'Role'), role, h('label', { class: 'check', style: 'margin:0' }, mail, h('span', {}, 'Email the temporary password'))));
+  portal.addEventListener('change', () => { portalBox.style.display = portal.checked ? '' : 'none'; });
+  const field = (label, el) => h('div', { class: 'field' }, h('label', {}, label), el);
+  const save = action(async () => {
+    const body = Object.fromEntries(['firstName', 'lastName', 'email', 'phone', 'ext', 'mobile', 'title', 'department', 'location', 'notes'].map((k) => [k, f[k].value]));
+    for (const k of ['primary', 'billing', 'vip']) body[k] = f[k].checked;
+    if (c?.login) delete body.email;
+    if (c) await api('PATCH', `/api/t/${t.id}/contacts/${c.id}`, body);
+    else {
+      const r = await api('POST', `/api/t/${t.id}/contacts`, body);
+      if (r.existing) throw new Error('a contact with that email already exists');
+    }
+    let note = null;
+    if (!c && portal.checked) {
+      if (!body.email) throw new Error('portal access needs an email address');
+      try { localStorage.setItem('mailTempPw', mail.checked ? '1' : '0'); } catch { /* private mode */ }
+      const r = await api('POST', `/api/t/${t.id}/members`, { email: body.email, role: role.value, sendEmail: mail.checked });
+      note = r.tempPassword ? tempPwNote(body.email, r, false) : h('div', { class: 'okbox' }, `${body.email} already had an account, so they sign in with their own password.`);
+    }
+    closeModal(); toast(c ? 'Contact saved' : 'Contact added'); await render();
+    if (note) document.querySelector('.ct-res')?.replaceChildren(note);
+  }, err);
+  openModal(c ? `Edit ${c.name || c.email}` : 'Add contact', err,
+    h('div', { class: 'grid2' }, field('First name', f.firstName), field('Last name', f.lastName)),
+    field('Email', f.email),
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Office phone'), h('div', { class: 'row', style: 'flex-wrap:nowrap;gap:6px' }, f.phone, f.ext)), field('Mobile', f.mobile)),
+    h('div', { class: 'grid2' }, field('Job title', f.title), field('Department', f.department)),
+    field('Location / site', f.location),
+    field('Notes', f.notes),
+    h('div', { class: 'row', style: 'gap:18px;margin-bottom:10px' },
+      h('label', { class: 'check', style: 'margin:0' }, f.primary, h('span', {}, 'Primary contact')),
+      h('label', { class: 'check', style: 'margin:0' }, f.billing, h('span', {}, 'Billing contact')),
+      h('label', { class: 'check', style: 'margin:0' }, f.vip, h('span', {}, 'VIP'))),
+    !c ? [h('label', { class: 'check' }, portal, h('span', {}, 'Give portal access (they can sign in, see their devices and tickets)')), portalBox] : null,
+    h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { class: 'primary', onclick: save }, c ? 'Save' : 'Add contact'), h('button', { onclick: closeModal }, 'Cancel')));
+  setTimeout(() => f.firstName.focus(), 0);
 }
 
 render();

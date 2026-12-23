@@ -456,20 +456,6 @@ function install(deps) {
       devices, groups: tech ? groups() : [], technicians: tech ? technicians() : [], types: TYPES, impacts: IMPACTS,
     };
   });
-  route('POST', '/api/t/:tid/contacts', ({ req, p, body }) => {
-    requireRole(req, p.tid, 'member');
-    const cid = body.tenantId || p.tid;
-    if (!isTech(req.user, cid) || (cid !== p.tid && p.tid !== providerId())) throw new HttpError(403, 'only technicians add contacts');
-    const name = str(body.name, 120), email = str(body.email, 200).toLowerCase(), phone = str(body.phone, 40);
-    if (!name && !email) throw bad('a name or an email is required');
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw bad('that email does not look right');
-    const dup = email && contactsOf(cid).find((c) => c.email.toLowerCase() === email);
-    if (dup) return dup;
-    const id = U.id('ctc');
-    db.run('INSERT INTO contacts (id, tenant_id, name, email, phone, created_at) VALUES (?,?,?,?,?,?)', id, cid, name, email, phone, U.now());
-    audit(cid, req.user.email, 'contact.create', name || email, '');
-    return { id: `c:${id}`, name, email, kind: 'contact' };
-  });
   route('POST', '/api/tickets/groups', ({ req, body }) => {
     const user = requireUser(req);
     if (!techTenants(user).length) throw new HttpError(403, 'technicians only');

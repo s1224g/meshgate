@@ -108,10 +108,10 @@ test('in: a reply joins its ticket and reopens it; strangers cannot join a ticke
   assert.equal(c.author, 'dr.smith', 'a known sender shows under their account name');
   // Same message again (webhook retry): ignored.
   assert.equal((await inbound(hookUrl, { MessageID: 'm1', FromFull: { Email: 'dr.smith@acme.com' }, Subject: 'x', TextBody: 'x' })).data.duplicate, true);
-  // A forged signature does nothing; a stranger quoting the number opens a new ticket instead of joining.
+  // A forged signature does nothing; a stranger quoting the number can't join (and, not being a contact, can't open one either).
   const forged = await inbound(hookUrl, { MessageID: 'm2', FromFull: { Email: 'evil@spam.example' }, Subject: `Re: [#${t1.number}] Scanner`, MailboxHash: `t${t1.number}.0000000000`, TextBody: 'click my link' });
-  assert.equal(forged.data.created, true);
-  assert.notEqual(forged.data.ticket, t1.number);
+  assert.equal(forged.data.reply, undefined);
+  assert.equal(forged.data.refused, 'not a contact');
   // A technician replying by email posts a technician reply.
   const tech = await inbound(hookUrl, { MessageID: 'm3', FromFull: { Email: 'scott@sbsva.com', Name: 'Scott' }, Subject: `Re: [#${t1.number}] Scanner`, TextBody: 'Glad to hear it.' });
   assert.equal(tech.data.reply, true);
@@ -122,10 +122,26 @@ test('in: a reply joins its ticket and reopens it; strangers cannot join a ticke
   assert.equal(done.To, 'dr.smith@acme.com');
 });
 
-test('in: new requests go to the sender\'s customer (login, then email domain), otherwise to the provider', async () => {
+test('in: new requests only from contacts, logins and technicians; everyone else is told they can\'t', async () => {
   const fromLogin = await inbound(hookUrl, { MessageID: 'n1', FromFull: { Email: 'Dr.Smith@acme.com' }, Subject: 'Email is slow', TextBody: 'Since Monday' });
+  // Not a contact (even from the customer's domain): refused, with one polite reply.
+  sent.length = 0;
+  const notContact = await inbound(hookUrl, { MessageID: 'n2a', FromFull: { Email: 'nurse@acmedental.com', Name: 'Nurse Joy' }, Subject: 'Need a new mouse', TextBody: 'please' });
+  assert.equal(notContact.data.refused, 'not a contact');
+  const no = await waitFor(() => sent.find((m) => m.To === 'nurse@acmedental.com'));
+  assert.match(no.TextBody, /don't have permission to enter tickets\. Please contact your administrator/);
+  await inbound(hookUrl, { MessageID: 'n2b', FromFull: { Email: 'nurse@acmedental.com' }, Subject: 'again', TextBody: 'please' });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(sent.filter((m) => m.To === 'nurse@acmedental.com').length, 1, 'refused at most once a day');
+  assert.ok(app.db.get("SELECT 1 FROM audit WHERE action = 'ticket.email_refused' AND actor = 'nurse@acmedental.com'"));
+  // Added as a contact: now it opens a ticket for that customer.
+  await owner.post(`/api/t/${acme}/contacts`, { firstName: 'Nurse', lastName: 'Joy', email: 'nurse@acmedental.com' });
   const byDomain = await inbound(hookUrl, { MessageID: 'n2', FromFull: { Email: 'nurse@acmedental.com', Name: 'Nurse Joy' }, Subject: 'Need a new mouse', TextBody: 'please' });
+  // With "contacts only" switched off, strangers' mail lands under the provider again.
+  await owner.put('/api/platform/email', { contactsOnly: false });
+  assert.equal((await owner.get('/api/platform/email')).data.contactsOnly, false);
   const unknown = await inbound(hookUrl, { MessageID: 'n3', FromFull: { Email: 'someone@elsewhere.example' }, Subject: 'Quote request', TextBody: 'Do you support Macs?' });
+  await owner.put('/api/platform/email', { contactsOnly: true });
   const all = (await owner.get(`/api/t/${sbs}/tickets?status=all`)).data.tickets;
   const find = (n) => all.find((x) => x.number === n);
   assert.equal(find(fromLogin.data.ticket).customer, 'Acme Dental');
