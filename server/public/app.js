@@ -125,7 +125,7 @@ async function render() {
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)(?:\/([\w-]+))?/.exec(hash))) {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -214,7 +214,7 @@ async function refreshTimers() {
 // ---------- shell ----------
 // Provider staff work from one menu (Dashboard … Reports); a customer opens in its own frame with tabs.
 const isStaff = () => !!state.me.provider && (!!state.me.provider.staff || !!state.me.user.superadmin);
-const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -224,6 +224,7 @@ function customerTabs(t, admin) {
     ['monitoring', 'Alerts', 'alerts', null, true, t.stats.openAlerts],
     ['vpn', 'VPN', 'vpn', ['vpn', 'sites', 'access'], true, t.stats.pendingRoutes],
     ['remote', 'Remote', 'remote'],
+    ['knowledge', 'Knowledge', 'kb'],
     ['backup', 'Backup', 'backup', null, admin],
     ['patches', 'Patches', 'patch', null, admin],
     ['network', 'Network', 'network', null, admin],
@@ -323,6 +324,7 @@ function staffNav(t, tid, page, framed) {
       item('alerts', 'Alerts', 'alerts', s.alerts),
       item('patches', 'Patch Management', 'patch'),
       item('automation', 'Automation', 'automation'),
+      item('kb', 'Knowledge Base', 'kb'),
       item('reports', 'Reports', 'reports')),
     h('div', { class: 'navbottom' }, item('billing', 'Billing', 'billing'), h('div', { class: 'flywrap' }, adminHead, adminSub)));
 }
@@ -365,6 +367,7 @@ const ICON = {
   billing: () => [svg('rect', { x: 3, y: 6, width: 18, height: 13, rx: 2 }), svg('path', { d: 'M3 10h18M16 14.5h2' }), svg('path', { d: 'M6 6V5a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 18 5v1' })],
   patch: () => [svg('rect', { x: 4, y: 4, width: 16, height: 16, rx: 2.5 }), svg('path', { d: 'M12 8v6M9 11.5l3 3 3-3M8 17.5h8' })],
   reports: () => [svg('path', { d: 'M5 20V10M10 20V4M15 20v-7M20 20v-4' })],
+  kb: () => [svg('path', { d: 'M4.5 5.5c2.6-1 5.1-.8 7.5.8 2.4-1.6 4.9-1.8 7.5-.8v13c-2.6-1-5.1-.8-7.5.8-2.4-1.6-4.9-1.8-7.5-.8z' }), svg('path', { d: 'M12 6.3v13' })],
   automation: () => [svg('path', { d: 'M13 3L5 13.5h6L10 21l8-10.5h-6z' })],
   helpdesk: () => [svg('path', { d: 'M4 14v-2a8 8 0 0 1 16 0v2' }), svg('rect', { x: 3, y: 13.5, width: 4, height: 6, rx: 1.5 }), svg('rect', { x: 17, y: 13.5, width: 4, height: 6, rx: 1.5 }), svg('path', { d: 'M19 19.5c0 1.2-1.5 2-4 2h-2' })],
   chevron: () => [svg('path', { d: 'm9.5 6.5 5.5 5.5-5.5 5.5' })],
@@ -2784,6 +2787,8 @@ function editorToMd(root) {
     if (tag === 's' || tag === 'strike' || tag === 'del' || /line-through/.test(st.textDecoration || '')) return wrap('~~');
     if (tag === 'a' && /^(https?:|mailto:)/i.test(n.getAttribute('href') || '')) return `[${inner.trim()}](${n.getAttribute('href')})`;
     if (tag === 'ul' || tag === 'ol') return '\n' + [...n.children].map((li, i) => `${tag === 'ol' ? `${i + 1}.` : '-'} ${[...li.childNodes].map(inline).join('').trim()}`).join('\n') + '\n';
+    if (tag === 'h1' || tag === 'h2' || tag === 'h3') return `\n## ${inner.trim()}\n`;
+    if (tag === 'h4' || tag === 'h5' || tag === 'h6') return `\n### ${inner.trim()}\n`;
     if (tag === 'div' || tag === 'p') return `\n${inner}`;
     return inner;
   };
@@ -2819,11 +2824,13 @@ function mdView(text) {
       continue;
     }
     list = null;
+    const hd = /^(#{2,3})\s+(.+)$/.exec(line);
+    if (hd) { box.append(h(hd[1].length === 2 ? 'h3' : 'h4', {}, ...inlineMd(hd[2]))); continue; }
     box.append(line.trim() ? h('div', {}, ...inlineMd(line)) : h('div', { class: 'md-gap' }));
   }
   return box;
 }
-function richEditor(placeholder) {
+function richEditor(placeholder, opts = {}) {
   const ed = h('div', { class: 'rte-body', contenteditable: 'true', 'data-placeholder': placeholder, role: 'textbox', 'aria-multiline': 'true' });
   const cmd = (c, v) => (e) => { e.preventDefault(); ed.focus(); document.execCommand(c, false, v); sync(); };
   const btn = (label, title, fn, cls = '') => h('button', { type: 'button', class: `rte-btn ${cls}`, title, onmousedown: fn }, label);
@@ -2837,23 +2844,25 @@ function richEditor(placeholder) {
     btn('1.', 'Numbered list', cmd('insertOrderedList')), btn('•', 'Bulleted list', cmd('insertUnorderedList')),
     h('span', { class: 'rte-sep' }),
     btn('🔗', 'Link', (e) => { e.preventDefault(); const u = prompt('Link address (https://…)', 'https://'); if (u && /^(https?:|mailto:)/i.test(u)) cmd('createLink', u)(e); }),
+    opts.headings ? [h('span', { class: 'rte-sep' }), btn('H', 'Heading', cmd('formatBlock', 'h3')), btn('h', 'Subheading', cmd('formatBlock', 'h4')), btn('¶', 'Normal text', cmd('formatBlock', 'div'))] : null,
     btn('Tx', 'Clear formatting', cmd('removeFormat')));
+  if (opts.value) ed.append(...[...mdView(opts.value).childNodes].map((n) => (n.classList?.contains('md-gap') ? h('div', {}, h('br')) : n)));
   sync();
   const el = h('div', { class: 'rte' }, ed, bar);
   return { el, ed, value: () => editorToMd(ed), clear: () => { ed.replaceChildren(); sync(); } };
 }
 // Files picked to attach (sent after the ticket is created).
-function filePicker() {
+function filePicker(maxMB = 10, label = '📎 Attach files') {
   const files = [];
   const list = h('div', { class: 'att-list' });
   const input = h('input', { type: 'file', multiple: true, style: 'display:none' });
   const draw = () => list.replaceChildren(...files.map((f, i) => h('span', { class: 'att' }, `📎 ${f.name} (${fmtBytes(f.size)})`,
     h('button', { type: 'button', class: 'att-x', title: 'Remove', onclick: () => { files.splice(i, 1); draw(); } }, '×'))));
   input.addEventListener('change', () => {
-    for (const f of input.files) { if (f.size > 10 * 1024 * 1024) toast(`${f.name} is over 10 MB`); else files.push(f); }
+    for (const f of input.files) { if (f.size > maxMB * 1024 * 1024) toast(`${f.name} is over ${maxMB} MB`); else files.push(f); }
     input.value = ''; draw();
   });
-  const link = h('button', { type: 'button', class: 'linkbtn', onclick: () => input.click() }, '📎 Attach files');
+  const link = h('button', { type: 'button', class: 'linkbtn', onclick: () => input.click() }, label);
   return { el: h('div', {}, link, input, list), files };
 }
 const readB64 = (f) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(new Error(`could not read ${f.name}`)); r.readAsDataURL(f); });
@@ -4320,6 +4329,128 @@ async function newOrgPage(main) {
     h('div', { class: 'field' }, h('label', {}, 'Name'), name),
     h('div', { class: 'field' }, h('label', {}, 'Address range'), cidr, h('div', { class: 'hint' }, 'Choose a range that doesn’t clash with the LANs this organization will connect. Can’t be changed later.')),
     h('button', { class: 'primary', type: 'submit' }, asCustomer ? 'Create customer' : 'Create organization'))));
+}
+
+// ---------- knowledge base ----------
+// Global articles (every customer) and per-customer ones; internal (technicians) or shared with the customer.
+const kbUI = { q: '', scope: 'all', cat: '', onlyThis: false };
+const kbCustomers = () => state.me.tenants.filter((x) => x.id !== state.me.provider?.id).sort((a, b) => a.name.localeCompare(b.name));
+function kbMainPage(main, t) { return kbPage(main, t, { base: `#/t/${t.id}/kb`, main: true }); }
+function kbCustomerPage(main, t) { return kbPage(main, t, { base: `#/t/${t.id}/knowledge`, main: false, tenant: t, staff: isStaff() }); }
+async function kbPage(main, t, ctx) {
+  const arg = state.routeArg;
+  if (arg === 'new') return kbEditor(main, ctx, null);
+  if (arg) return kbArticle(main, ctx, arg);
+  const params = new URLSearchParams();
+  if (ctx.main) params.set('scope', kbUI.scope);
+  else if (ctx.staff) { params.set('scope', ctx.tenant.id); if (!kbUI.onlyThis) params.set('include', 'global'); }
+  if (kbUI.q) params.set('q', kbUI.q);
+  if (kbUI.cat) params.set('category', kbUI.cat);
+  const d = await api('GET', `/api/kb?${params}`);
+  const sub = ctx.main ? 'How-tos, fixes and documentation: global articles for every customer, or one customer’s own.'
+    : ctx.staff ? `${ctx.tenant.name}’s articles, plus the global ones.` : 'Guides and answers from your IT team.';
+  main.append(header(ctx.main ? 'Knowledge Base' : 'Knowledge', sub, d.canWrite ? h('button', { class: 'primary', onclick: () => go(`${ctx.base}/new`) }, '+ New article') : null));
+  const q = h('input', { type: 'search', placeholder: 'Search titles, text, tags and file names', value: kbUI.q, style: 'max-width:340px' });
+  let timer;
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { kbUI.q = q.value.trim(); render(); }, 300); });
+  const cats = [...new Set([...d.categories, kbUI.cat].filter(Boolean))];
+  const cat = h('select', { style: 'width:auto', onchange: (e) => { kbUI.cat = e.target.value; render(); } }, h('option', { value: '' }, 'All categories'), cats.map((c) => h('option', { value: c, selected: kbUI.cat === c }, c)));
+  const scope = ctx.main && h('select', { style: 'width:auto', onchange: (e) => { kbUI.scope = e.target.value; render(); } },
+    h('option', { value: 'all', selected: kbUI.scope === 'all' }, 'Global and all customers'), h('option', { value: 'global', selected: kbUI.scope === 'global' }, 'Global only'),
+    kbCustomers().map((c) => h('option', { value: c.id, selected: kbUI.scope === c.id }, c.name)));
+  const only = !ctx.main && ctx.staff && h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: kbUI.onlyThis, onchange: (e) => { kbUI.onlyThis = e.target.checked; render(); } }), ` Only ${ctx.tenant.name}`);
+  main.append(h('div', { class: 'row kb-filters' }, q, scope, cat, only));
+  if (kbUI.q) setTimeout(() => { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 0);
+  if (!d.articles.length) {
+    main.append(h('div', { class: 'card empty' }, kbUI.q || kbUI.cat ? 'No articles match.' : d.canWrite ? 'No articles yet. Write the first one with “+ New article”.' : 'No articles have been shared with you yet.'));
+    return;
+  }
+  main.append(h('div', { class: 'card kb-list' }, d.articles.map((a) => h('a', { class: 'kb-row', href: `${ctx.base}/${a.id}` },
+    h('div', { class: 'kb-icon' }, icon('kb')),
+    h('div', { class: 'kb-main' },
+      h('div', { class: 'kb-title' }, a.title),
+      a.snippet ? h('div', { class: 'kb-snip' }, a.snippet) : null,
+      h('div', { class: 'kb-meta' }, kbChips(a, ctx), a.tags.map((x) => h('span', { class: 'chip tag' }, x)), a.files ? h('span', { class: 'sub' }, `📎 ${a.files}`) : null)),
+    h('div', { class: 'kb-when sub' }, `Updated ${ago(a.updatedAt)}`, h('div', {}, a.updatedBy))))));
+}
+function kbChips(a, ctx) {
+  return [
+    a.tenantId ? (ctx.main ? h('span', { class: 'chip accent' }, a.customer) : null) : h('span', { class: 'chip' }, 'Global'),
+    isStaff() ? (a.visibility === 'customer' ? h('span', { class: 'chip ok' }, 'Shared with customer') : h('span', { class: 'chip warn' }, 'Internal')) : null,
+    a.category ? h('span', { class: 'chip' }, a.category) : null,
+  ];
+}
+async function kbArticle(main, ctx, id) {
+  const a = await api('GET', `/api/kb/${id}`);
+  const fileUrl = (f, inline) => `/api/kb/files/${f.id}${inline ? '?inline=1' : ''}`;
+  const images = a.files.filter((f) => f.image), others = a.files.filter((f) => !f.image);
+  const delFile = (f) => action(async () => { if (!confirm(`Remove ${f.name}?`)) return; await api('DELETE', `/api/kb/files/${f.id}`); render(); });
+  const upload = h('input', { type: 'file', multiple: true, style: 'display:none' });
+  upload.addEventListener('change', action(async () => {
+    const files = [...upload.files]; upload.value = '';
+    const failed = await kbUpload(a.id, files);
+    if (failed.length) toast(failed.join('; '));
+    render();
+  }));
+  main.append(
+    h('div', { class: 'cf-crumb' }, h('a', { href: ctx.base }, ctx.main ? 'Knowledge Base' : 'Knowledge'), ' › ', a.title),
+    header(a.title, null, a.canWrite ? [
+      h('button', { onclick: () => kbEditor(main, ctx, a) }, 'Edit'),
+      h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete “${a.title}” and its attachments?`)) return; await api('DELETE', `/api/kb/${a.id}`); toast('Article deleted'); go(ctx.base); }) }, 'Delete')] : null),
+    h('div', { class: 'kb-meta', style: 'margin:-8px 0 14px' }, kbChips(a, { main: true }), a.tags.map((x) => h('span', { class: 'chip tag' }, x)),
+      h('span', { class: 'sub' }, `Written by ${a.createdBy} ${fmtDate(a.createdAt)}`, a.updatedAt !== a.createdAt ? ` · updated by ${a.updatedBy} ${ago(a.updatedAt)}` : '')),
+    h('div', { class: 'card kb-body' }, a.body ? mdView(a.body) : h('div', { class: 'sub' }, 'No text — see the attachments.')),
+    (a.files.length || a.canWrite) ? h('div', { class: 'card' },
+      h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:10px' }, h('h3', { style: 'margin:0' }, `Attachments${a.files.length ? ` (${a.files.length})` : ''}`),
+        a.canWrite ? [upload, h('button', { class: 'sm', onclick: () => upload.click() }, '📎 Add files')] : null),
+      images.length ? h('div', { class: 'kb-images' }, images.map((f) => h('figure', { class: 'kb-img' },
+        h('a', { href: fileUrl(f, true), target: '_blank', rel: 'noopener', title: 'Open full size' }, h('img', { src: fileUrl(f, true), alt: f.name, loading: 'lazy' })),
+        h('figcaption', {}, h('a', { href: fileUrl(f), download: f.name }, f.name), h('span', { class: 'sub' }, ` ${fmtBytes(f.size)}`),
+          a.canWrite ? h('button', { class: 'att-x', title: 'Remove', onclick: delFile(f) }, '×') : null)))) : null,
+      others.length ? h('div', { class: 'att-list' }, others.map((f) => h('span', { class: 'att' },
+        h('a', { href: fileUrl(f), download: f.name, style: 'color:inherit;text-decoration:none' }, `${kbFileIcon(f.name)} ${f.name}`), h('span', { class: 'sub' }, fmtBytes(f.size)),
+        a.canWrite ? h('button', { class: 'att-x', title: 'Remove', onclick: delFile(f) }, '×') : h('span', { style: 'width:6px' })))) : null,
+      !a.files.length ? h('div', { class: 'sub' }, 'Pictures, PDFs, spreadsheets and other files up to 25 MB each.') : null) : null);
+}
+const kbFileIcon = (name) => (/\.pdf$/i.test(name) ? '📕' : /\.(xlsx?|csv|ods)$/i.test(name) ? '📊' : /\.(docx?|odt|rtf|txt|md)$/i.test(name) ? '📄' : /\.(zip|7z|rar|gz)$/i.test(name) ? '🗜️' : /\.(ps1|bat|cmd|sh|reg)$/i.test(name) ? '⌨️' : '📎');
+async function kbUpload(id, files) {
+  const failed = [];
+  for (const f of files) {
+    if (f.size > 25 * 1024 * 1024) { failed.push(`${f.name} is over 25 MB`); continue; }
+    try { await api('POST', `/api/kb/${id}/files`, { name: f.name, type: f.type, data: await readB64(f) }); } catch (e) { failed.push(`${f.name}: ${e.message}`); }
+  }
+  return failed;
+}
+async function kbEditor(main, ctx, a) {
+  const cats = (await api('GET', '/api/kb').catch(() => ({ categories: [] }))).categories;
+  const err = h('div');
+  const title = h('input', { type: 'text', value: a?.title || '', placeholder: 'e.g. Connect to the office VPN', maxlength: 200 });
+  const defScope = a ? a.tenantId || '' : ctx.main ? (kbUI.scope !== 'all' && kbUI.scope !== 'global' ? kbUI.scope : '') : ctx.tenant.id;
+  const scope = h('select', {}, h('option', { value: '' }, 'Global — every customer'), kbCustomers().map((c) => h('option', { value: c.id, selected: defScope === c.id }, c.name)));
+  const vis = h('select', {}, h('option', { value: 'internal', selected: a?.visibility !== 'customer' }, 'Internal — technicians only'), h('option', { value: 'customer', selected: a?.visibility === 'customer' }, 'Shared — the customer’s users can read it'));
+  const category = h('input', { type: 'text', value: a?.category || '', list: 'kb-cats', placeholder: 'e.g. Networking', maxlength: 60 });
+  const tags = h('input', { type: 'text', value: a?.tags.join(', ') || '', placeholder: 'comma separated, e.g. vpn, fortinet' });
+  const ed = richEditor('Write the article: steps, settings, links…', { headings: true, value: a?.body || '' });
+  const picker = filePicker(25, '📎 Attach pictures, PDFs, spreadsheets…');
+  const save = action(async () => {
+    const body = { title: title.value, tenantId: scope.value || null, visibility: vis.value, category: category.value, tags: tags.value, body: ed.value() };
+    const out = a ? await api('PATCH', `/api/kb/${a.id}`, body) : await api('POST', '/api/kb', body);
+    const failed = await kbUpload(out.id, picker.files);
+    if (failed.length) toast(`Saved, but some files were not attached: ${failed.join('; ')}`); else toast('Article saved');
+    if (a && state.routeArg === a.id) render(); else go(`${ctx.base}/${out.id}`);
+  }, err);
+  main.replaceChildren(
+    h('div', { class: 'cf-crumb' }, h('a', { href: ctx.base }, ctx.main ? 'Knowledge Base' : 'Knowledge'), ' › ', a ? a.title : 'New article'),
+    header(a ? 'Edit article' : 'New article', null, h('button', { onclick: () => (a ? render() : go(ctx.base)) }, 'Cancel'), h('button', { class: 'primary', onclick: save }, 'Save')),
+    h('div', { class: 'card' }, err,
+      h('div', { class: 'field' }, h('label', {}, 'Title'), title),
+      h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Knowledge base'), scope), h('div', { class: 'field' }, h('label', {}, 'Who can read it'), vis)),
+      h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Category'), category, h('datalist', { id: 'kb-cats' }, cats.map((c) => h('option', { value: c })))), h('div', { class: 'field' }, h('label', {}, 'Tags'), tags)),
+      h('div', { class: 'field' }, h('label', {}, 'Article'), ed.el),
+      a?.files.length ? h('div', { class: 'sub', style: 'margin-bottom:6px' }, `${a.files.length} file(s) already attached — manage them on the article page.`) : null,
+      picker.el,
+      h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { class: 'primary', onclick: save }, 'Save article'))));
+  setTimeout(() => (a ? ed.ed : title).focus(), 0);
 }
 
 render();
