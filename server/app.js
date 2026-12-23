@@ -1181,6 +1181,7 @@ function createApp(opts = {}) {
 
   // ---- screen sharing (agent captures the signed-in user's screen)
   const screen = require('./screen').install({ features, route, db, requireRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, bus, clientIp, U });
+  require('./sessionlog').install({ route, db, requireUser, requireRole, providerId, providerRole, HttpError, U });
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => socket.destroy());
     if (!screen.onUpgrade(req, socket)) rd.onUpgrade(req, socket, head);

@@ -3762,8 +3762,48 @@ const osKind = (os) => (/windows/i.test(os || '') ? 'windows' : /darwin|mac/i.te
 const osIcon = (os) => h('span', { class: `rc-os ${osKind(os)}`, title: os || '' }, svg('svg', { viewBox: '0 0 24 24', class: 'ico' }, ...OS_ICON[osKind(os)]()));
 const rpUIr = { sel: new Set(), open: {}, showSettings: false, sort: 'name' };
 
+// Remote session log: screen sharing and RDP/VNC/SSH, who/what/when/how long.
+const SESS_TYPE = { screen: 'Screen sharing', rdp: 'RDP', vnc: 'VNC', ssh: 'SSH', desktop: 'Remote desktop' };
+const SESS_STATUS = { live: ['ok', 'In progress'], ended: ['', 'Completed'], connecting: ['accent', 'Connecting…'], not_connected: ['warn', 'Not connected'] };
+async function sessionLog(main, t) {
+  const all = isStaff() && t.isProvider;
+  const qs = () => new URLSearchParams({ tenantId: t.id, ...(all ? { all: '1' } : {}), days: String(remoteUI.days), ...(remoteUI.type ? { type: remoteUI.type } : {}), ...(remoteUI.q ? { q: remoteUI.q } : {}) });
+  const d = await api('GET', `/api/remote/sessions?${qs()}`);
+  const type = h('select', { style: 'width:auto', onchange: (e) => { remoteUI.type = e.target.value; render(); } }, h('option', { value: '' }, 'All types'),
+    Object.entries({ screen: 'Screen sharing', rdp: 'RDP', vnc: 'VNC', ssh: 'SSH' }).map(([k, l]) => h('option', { value: k, selected: remoteUI.type === k }, l)));
+  const days = h('select', { style: 'width:auto', onchange: (e) => { remoteUI.days = +e.target.value; render(); } }, [[1, 'Last 24 hours'], [7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days'], [365, 'Last year']].map(([v, l]) => h('option', { value: v, selected: remoteUI.days === v }, l)));
+  const q = h('input', { type: 'search', placeholder: all ? 'Search computer, customer, technician, IP' : 'Search computer, technician, IP', value: remoteUI.q, style: 'max-width:320px' });
+  let timer = null;
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { remoteUI.q = q.value; render(); }, 400); });
+  const csv = h('a', { class: 'btn', href: `/api/remote/sessions?${qs()}&format=csv`, download: '' }, '⬇ Export CSV');
+  const total = d.sessions.filter((x) => x.connectedAt).reduce((n, x) => n + x.seconds, 0);
+  main.append(h('div', { class: 'row', style: 'margin-bottom:10px' }, q, type, days, h('span', { style: 'flex:1' }),
+    h('span', { class: 'sub' }, `${d.sessions.length} session${d.sessions.length === 1 ? '' : 's'} · ${fmtDur(total)} connected`), csv));
+  main.append(h('div', { class: 'tablewrap' }, d.sessions.length ? h('table', {},
+    h('thead', {}, h('tr', {}, ['Started', 'Computer', 'Type', 'Technician', 'From', 'Duration', 'Result'].map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.sessions.map((x) => {
+      const [cls, lab] = SESS_STATUS[x.status] || ['', x.status];
+      return h('tr', {},
+        h('td', { style: 'white-space:nowrap' }, fmtWhen(x.requestedAt), h('div', { class: 'sub' }, new Date(x.requestedAt).toLocaleDateString())),
+        h('td', {}, x.machine, all ? h('div', { class: 'sub' }, x.customer) : null),
+        h('td', {}, h('span', { class: `chip ${x.type === 'screen' ? 'shell-powershell' : ''}` }, SESS_TYPE[x.type] || x.type)),
+        h('td', {}, x.user),
+        h('td', { class: 'mono sub' }, x.clientIp || '—'),
+        h('td', { class: 'mono' }, x.connectedAt ? fmtDur(x.seconds) : '—'),
+        h('td', {}, h('span', { class: `chip ${cls}` }, lab), x.endReason && x.status !== 'live' ? h('div', { class: 'sub', style: 'max-width:240px' }, x.endReason[0].toUpperCase() + x.endReason.slice(1)) : null));
+    })))
+    : h('div', { class: 'empty' }, 'No remote sessions in this period.')));
+  if (d.sessions.some((x) => ['live', 'connecting'].includes(x.status))) state.timer = setInterval(() => { if (!modal.open) render(); }, 10_000);
+}
+
+const remoteUI = { view: 'computers', type: '', days: 30, q: '' };
 async function remotePage(main, t, admin) {
   if (featureOff(main, t, 'remote')) return;
+  if (admin) {
+    main.append(h('div', { class: 'bk-tabs', style: 'margin-bottom:14px' }, [['computers', 'Computers'], ['log', 'Session log']].map(([k, l]) =>
+      h('button', { class: `bk-tab ${remoteUI.view === k ? 'on' : ''}`, onclick: () => { remoteUI.view = k; render(); } }, l))));
+    if (remoteUI.view === 'log') return sessionLog(main, t);
+  }
   const all = isStaff() && t.isProvider;
   const orgs = all ? [{ id: t.id, name: t.name }, ...(await api('GET', '/api/provider/customers')).customers.map((c) => ({ id: c.id, name: c.name }))] : [{ id: t.id, name: t.name }];
   const data = await Promise.all(orgs.map(async (o) => {
@@ -3881,16 +3921,6 @@ async function remotePage(main, t, admin) {
             h('p', { class: 'small' }, '2. Run the agent with the gateway option and install it as a service:'),
             codeBlock(`sudo meshgate-agent up --server ${location.origin} --rd-gateway\nsudo meshgate-agent install-service --server ${location.origin} --rd-gateway`),
             h('p', { class: 'small' }, '3. Choose that machine above and click Save.')))));
-    // Recent sessions (this organization)
-    const sessions = await api('GET', `/api/t/${t.id}/rd/sessions`).catch(() => []);
-    if (sessions.length) {
-      const dur = (a, b) => { const x = Math.round(((b || Date.now()) - a) / 1000); return x < 60 ? `${x}s` : x < 3600 ? `${Math.floor(x / 60)}m` : `${Math.floor(x / 3600)}h ${Math.floor((x % 3600) / 60)}m`; };
-      main.append(h('details', { style: 'margin-top:18px' }, h('summary', {}, h('b', {}, 'Recent RDP/VNC/SSH sessions')), h('div', { class: 'tablewrap', style: 'margin-top:10px' }, h('table', {},
-        h('thead', {}, h('tr', {}, ['Computer', 'User', 'From', 'Started', 'Duration', 'Status'].map((x) => h('th', {}, x)))),
-        h('tbody', {}, sessions.map((x) => h('tr', {}, h('td', {}, x.target), h('td', {}, x.user), h('td', { class: 'mono sub' }, x.clientIp || ''),
-          h('td', { class: 'sub' }, fmtDate(x.connectedAt)), h('td', {}, dur(x.connectedAt, x.endedAt)),
-          h('td', {}, x.endedAt ? h('span', { class: 'chip' }, x.endReason || 'ended') : h('span', { class: 'chip ok' }, 'live')))))))));
-    }
   }
 }
 

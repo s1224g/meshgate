@@ -25,7 +25,7 @@ function browser() {
     if (sc) cookie = sc.split(';')[0];
     return { status: res.status, data: await res.json().catch(() => null) };
   };
-  return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), put: (p, b) => call('PUT', p, b), patch: (p, b) => call('PATCH', p, b) };
+  return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), put: (p, b) => call('PUT', p, b), patch: (p, b) => call('PATCH', p, b), cookie: () => cookie };
 }
 const waitFor = async (fn, ms = 8000) => {
   const t0 = Date.now();
@@ -131,4 +131,23 @@ test('members can view their own machine, and only machines whose agent offers i
   r = await member.post(`/api/t/${acme}/nodes/${reg.nodeId}/screen`);
   assert.equal(r.status, 200, 'their own machine');
   ctl.abort();
+});
+
+test('session log: every session with who, from where, how long and how it ended; CSV; admins only', async () => {
+  const r = await admin.get(`/api/remote/sessions?tenantId=${acme}&days=1`);
+  assert.equal(r.status, 200);
+  const list = r.data.sessions.filter((x) => x.type === 'screen');
+  assert.ok(list.length >= 2);
+  const declined = list.find((x) => x.status === 'not_connected');
+  assert.ok(declined && declined.endReason, 'a declined request shows as not connected, with the reason');
+  const done = list.find((x) => x.status === 'ended');
+  assert.ok(done && done.seconds >= 0 && done.user === 'admin@acme.com' && done.machine);
+  assert.equal((await admin.get(`/api/remote/sessions?tenantId=${acme}&type=rdp`)).data.sessions.length, 0);
+  assert.equal((await member.get(`/api/remote/sessions?tenantId=${acme}`)).status, 403, 'members do not see the log');
+  assert.equal((await other.get(`/api/remote/sessions?tenantId=${acme}`)).status, 404, 'other organizations do not');
+  const csv = await fetch(`${base}/api/remote/sessions?tenantId=${acme}&format=csv`, { headers: { cookie: admin.cookie() } });
+  assert.match(csv.headers.get('content-type'), /text\/csv/);
+  const text = await csv.text();
+  assert.match(text, /Started \(UTC\),Connected \(UTC\)/);
+  assert.match(text, /Screen sharing/);
 });
