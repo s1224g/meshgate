@@ -3191,6 +3191,14 @@ async function ticketPage(main, t) {
           h('button', { class: 'tkp-ib', title: tm.running ? 'Pause the timer' : 'Start the timer', onclick: timerDo(tm.running ? 'pause' : 'start') }, tm.running ? '⏸' : '▶'),
           h('button', { class: 'tkp-ib', title: 'Save the timer as a time entry (or add one)', onclick: () => timeEntryModal(id, d, null, timerSecs(d.timer, timerGot) || null) }, '+'),
           tmSecs ? h('button', { class: 'tkp-ib', title: 'Reset the timer', onclick: (e) => { if (confirm('Reset the timer to 0?')) timerDo('reset')(e); } }, '↺') : null)) : null,
+      d.tech ? [h('div', { class: 'tkp-sub row tkp-te-head', style: 'justify-content:space-between' }, h('span', {}, `Time entries${d.time.length ? ` (${d.time.length})` : ''}`), h('button', { class: 'linkbtn', onclick: () => timeEntryModal(id, d) }, '+ Add')),
+        h('div', { class: 'sub', style: 'margin-bottom:6px' }, `Total ${fmtDur(d.workSeconds || 0)} · billable ${fmtDur(billable)}`),
+        h('div', { class: 'tkp-te-list' }, d.time.length ? d.time.map((x) => h('div', { class: 'tkp-te' },
+          h('div', { style: 'flex:1;min-width:0' }, h('div', {}, h('b', { class: 'mono' }, fmtDur(x.seconds)), ' ', h('span', { class: 'sub' }, `${x.by} · ${fmtWhen(x.startAt)}`)),
+            x.note ? h('div', { class: 'sub tkp-tenote', title: x.note }, x.note) : null,
+            h('div', { class: 'sub' }, x.billable ? x.rate?.name || 'Billable' : 'Not billable')),
+          h('button', { class: 'sm ghost', title: 'Edit', onclick: () => timeEntryModal(id, d, x) }, '✎'),
+          h('button', { class: 'sm ghost', title: 'Delete', onclick: action(async () => { if (!confirm('Delete this time entry?')) return; await api('DELETE', `/api/tickets/${id}/time/${x.id}`); await refresh(); }, err) }, '✕'))) : h('div', { class: 'sub' }, 'No time logged yet — start the timer or add an entry.'))] : null,
       h('h2', { class: 'tkp-h' }, 'Overview'),
       h('div', { class: 'tkp-req' }, avatar(k.requester.name || k.requester.email, 'lg'),
         h('div', {}, k.requester.email ? h('a', { href: `mailto:${k.requester.email}` }, k.requester.name || k.requester.email) : h('b', {}, k.requester.name || '—'),
@@ -3218,14 +3226,6 @@ async function ticketPage(main, t) {
           pick.addEventListener('change', () => { if (pick.value) update({ nodeId: pick.value }, 'Device linked')(); });
           return h('div', {}, h('button', { class: 'sm', disabled: !nodes.length, title: nodes.length ? '' : 'This customer has no devices yet', onclick: (e) => { e.target.style.display = 'none'; pick.style.display = ''; pick.focus(); } }, '🖥 Link device'), pick);
         })() : h('div', { class: 'sub' }, 'None'),
-      d.tech ? [h('div', { class: 'tkp-sub row', style: 'justify-content:space-between' }, h('span', {}, 'Time entries'), h('button', { class: 'linkbtn', onclick: () => timeEntryModal(id, d) }, '+ Add')),
-        h('div', { class: 'sub', style: 'margin-bottom:6px' }, `Total ${fmtDur(d.workSeconds || 0)} · billable ${fmtDur(billable)}`),
-        ...d.time.map((x) => h('div', { class: 'tkp-te' },
-          h('div', { style: 'flex:1;min-width:0' }, h('div', {}, h('b', { class: 'mono' }, fmtDur(x.seconds)), ' ', h('span', { class: 'sub' }, `${x.by} · ${fmtWhen(x.startAt)}`)),
-            x.note ? h('div', { class: 'sub tkp-tenote', title: x.note }, x.note) : null,
-            h('div', { class: 'sub' }, x.billable ? x.rate?.name || 'Billable' : 'Not billable')),
-          h('button', { class: 'sm ghost', title: 'Edit', onclick: () => timeEntryModal(id, d, x) }, '✎'),
-          h('button', { class: 'sm ghost', title: 'Delete', onclick: action(async () => { if (!confirm('Delete this time entry?')) return; await api('DELETE', `/api/tickets/${id}/time/${x.id}`); await refresh(); }, err) }, '✕')))] : null,
       !d.tech ? h('div', { style: 'margin-top:14px' }, closed(k) ? h('button', { onclick: update({ status: 'open' }) }, 'Reopen') : h('button', { onclick: update({ status: 'resolved' }) }, 'Mark as solved')) : null].flat(2).filter(Boolean));
     const showTimer = () => { timerTxt.textContent = fmtDur(timerSecs(d.timer, timerGot)); };
     showTimer();
