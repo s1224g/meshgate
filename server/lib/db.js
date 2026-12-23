@@ -613,6 +613,38 @@ CREATE TABLE IF NOT EXISTS vault_unlocks (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   until INTEGER NOT NULL
 );
+-- Assets and inventory (technicians only). Types and custom field definitions live in platform_settings.
+CREATE TABLE IF NOT EXISTS assets (
+  id TEXT PRIMARY KEY,
+  number INTEGER NOT NULL,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT 'Misc',
+  status TEXT NOT NULL DEFAULT 'in_stock',
+  serial TEXT NOT NULL DEFAULT '',
+  quantity INTEGER NOT NULL DEFAULT 1,
+  cost REAL,
+  price REAL,
+  contact_name TEXT NOT NULL DEFAULT '',
+  contact_email TEXT NOT NULL DEFAULT '',
+  folder TEXT NOT NULL DEFAULT '',
+  purchase_date TEXT NOT NULL DEFAULT '',
+  warranty_date TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  node_id TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  updated_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS assets_tenant ON assets(tenant_id);
+CREATE INDEX IF NOT EXISTS assets_node ON assets(node_id);
+CREATE TABLE IF NOT EXISTS asset_values (
+  asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+  field_id TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY (asset_id, field_id)
+);
 CREATE TABLE IF NOT EXISTS ticket_files (
   id TEXT PRIMARY KEY,
   ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,

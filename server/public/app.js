@@ -126,7 +126,7 @@ async function render() {
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)(?:\/([\w-]+))?/.exec(hash))) {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -215,12 +215,13 @@ async function refreshTimers() {
 // ---------- shell ----------
 // Provider staff work from one menu (Dashboard … Reports); a customer opens in its own frame with tabs.
 const isStaff = () => !!state.me.provider && (!!state.me.provider.staff || !!state.me.user.superadmin);
-const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
     ['overview', 'Overview', 'dashboard'],
     ['machines', 'Devices', 'devices', ['machines', 'add']],
+    ['assets', 'Assets', 'box', null, isStaff()],
     ['tickets', 'Tickets', 'tickets', ['tickets', 'newticket', 'ticket'], true, t.stats.tickets],
     ['monitoring', 'Alerts', 'alerts', null, true, t.stats.openAlerts],
     ['vpn', 'VPN', 'vpn', ['vpn', 'sites', 'access'], true, t.stats.pendingRoutes],
@@ -247,7 +248,7 @@ async function shell(tid, page, fn) {
   const admin = t && (t.role === 'admin' || t.role === 'owner');
   const staff = isStaff(), prov = state.me.provider?.id;
   // Staff: provider-wide pages only in the provider organization; everything else is a customer frame.
-  if (staff && t && tid !== prov && MAIN_PAGES.has(page) && !['tickets', 'newticket', 'ticket', 'patches'].includes(page)) return go(`#/t/${tid}/overview`);
+  if (staff && t && tid !== prov && MAIN_PAGES.has(page) && !['tickets', 'newticket', 'ticket', 'patches', 'assets'].includes(page)) return go(`#/t/${tid}/overview`);
   if (!staff && t && page === 'dashboard') return go(`#/t/${tid}/overview`);
   const framed = staff && t && !(tid === prov && MAIN_PAGES.has(page));
   const many = !staff && state.me.tenants.length > 1;
@@ -323,6 +324,7 @@ function staffNav(t, tid, page, framed) {
       item('helpdesk', 'Help Desk', 'helpdesk'),
       item('customers', 'Customers', 'customers'),
       item('devices', 'Devices', 'devices'),
+      item('assets', 'Assets', 'box'),
       item('alerts', 'Alerts', 'alerts', s.alerts),
       item('patches', 'Patch Management', 'patch'),
       item('automation', 'Automation', 'automation'),
@@ -370,6 +372,7 @@ const ICON = {
   billing: () => [svg('rect', { x: 3, y: 6, width: 18, height: 13, rx: 2 }), svg('path', { d: 'M3 10h18M16 14.5h2' }), svg('path', { d: 'M6 6V5a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 18 5v1' })],
   patch: () => [svg('rect', { x: 4, y: 4, width: 16, height: 16, rx: 2.5 }), svg('path', { d: 'M12 8v6M9 11.5l3 3 3-3M8 17.5h8' })],
   reports: () => [svg('path', { d: 'M5 20V10M10 20V4M15 20v-7M20 20v-4' })],
+  box: () => [svg('path', { d: 'M3.5 7.5 12 3.5l8.5 4v9L12 20.5l-8.5-4z' }), svg('path', { d: 'M3.5 7.5 12 11.5l8.5-4M12 11.5v9' })],
   key: () => [svg('circle', { cx: 8, cy: 15, r: 4.5 }), svg('path', { d: 'M11.2 11.8 20 3M16.5 6.5l2.5 2.5M14.5 8.5l2 2' })],
   kb: () => [svg('path', { d: 'M4.5 5.5c2.6-1 5.1-.8 7.5.8 2.4-1.6 4.9-1.8 7.5-.8v13c-2.6-1-5.1-.8-7.5.8-2.4-1.6-4.9-1.8-7.5-.8z' }), svg('path', { d: 'M12 6.3v13' })],
   automation: () => [svg('path', { d: 'M13 3L5 13.5h6L10 21l8-10.5h-6z' })],
@@ -4766,5 +4769,231 @@ function vaultExportModal(ctx) {
   setTimeout(() => pw.focus(), 0);
 }
 function alertList(title, lines) { openModal(title, h('ul', {}, lines.slice(0, 100).map((l) => h('li', {}, l)))); }
+
+// ---------- assets & inventory ----------
+// One page for everything (the provider's menu) and each customer's Assets tab. The provider's own assets are its stock.
+const assetUI = { q: '', scope: 'all', type: '', status: '', folder: '', warranty: '', group: '', sel: new Set() };
+const ASSET_STATUS = { in_stock: ['In stock', 'ok'], ordered: ['Ordered', 'accent'], in_use: ['In use', 'accent'], assigned: ['Assigned', 'accent'], in_repair: ['In repair', 'warn'], retired: ['Retired', ''], disposed: ['Disposed', ''] };
+const assetOrgs = () => { const prov = state.me.provider?.id; const all = state.me.tenants.slice().sort((a, b) => a.name.localeCompare(b.name)); return [...all.filter((x) => x.id === prov), ...all.filter((x) => x.id !== prov)]; };
+const fmtMoney = (n) => (n == null ? '' : new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' }).format(n));
+const fmtDay = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString() : '');
+function warrantyCell(d) {
+  if (!d) return h('span', { class: 'sub' }, '—');
+  const today = new Date().toISOString().slice(0, 10), soon = new Date(Date.now() + 30 * 86400_000).toISOString().slice(0, 10);
+  if (d < today) return h('span', { class: 'chip bad', title: 'Warranty expired' }, fmtDay(d));
+  if (d <= soon) return h('span', { class: 'chip warn', title: 'Warranty ends within 30 days' }, fmtDay(d));
+  return fmtDay(d);
+}
+
+async function assetsPage(main, t) {
+  const isMain = t.id === state.me.provider?.id;
+  const base = `#/t/${t.id}/assets`;
+  if (state.routeArg) return assetDetail(main, t, state.routeArg, base, isMain);
+  const params = new URLSearchParams({ scope: isMain ? assetUI.scope : t.id });
+  for (const k of ['q', 'type', 'status', 'folder', 'warranty']) if (assetUI[k]) params.set(k, assetUI[k]);
+  const d = await api('GET', `/api/assets?${params}`);
+  const ids = new Set(d.items.map((a) => a.id));
+  for (const id of [...assetUI.sel]) if (!ids.has(id)) assetUI.sel.delete(id);
+  main.append(header(isMain ? 'Assets' : 'Assets', isMain ? 'Hardware, cables, licenses and stock for every customer. Your own organization’s assets are your inventory.' : `${t.name}’s hardware and other assets.`,
+    h('button', { onclick: () => assetSettingsModal(d) }, 'Types & fields'),
+    h('button', { onclick: () => assetImportModal(isMain ? (assetUI.scope !== 'all' ? assetUI.scope : d.providerId) : t.id, d) }, 'Import'),
+    h('a', { class: 'button', href: `/api/assets/export.csv?${params}` }, 'Export CSV'),
+    h('button', { class: 'primary', onclick: () => go(`${base}/new`) }, '+ New asset')));
+  const tot = d.totals;
+  const stat = (n, l, cls, onclick) => h('div', { class: `stat ${cls || ''}`, style: onclick ? 'cursor:pointer' : '', onclick }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l));
+  main.append(h('div', { class: 'stats assets-stats' },
+    stat(tot.assets, 'Assets'),
+    stat(tot.inStock, 'Items in stock', '', () => { assetUI.status = 'in_stock'; render(); }),
+    stat(fmtMoney(tot.stockCost), 'Stock at cost'),
+    stat(fmtMoney(tot.stockPrice), 'Stock at sell price'),
+    stat(tot.warrantySoon, 'Warranties ending in 30 days', tot.warrantySoon ? 'warn' : '', () => { assetUI.warranty = 'soon'; render(); })));
+  const q = h('input', { type: 'search', placeholder: 'Search name, serial, asset #, contact…', value: assetUI.q, style: 'max-width:280px' });
+  let timer;
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { assetUI.q = q.value.trim(); render(); }, 300); });
+  const sel = (key, opts) => h('select', { style: 'width:auto', onchange: (e) => { assetUI[key] = e.target.value; render(); } }, opts.map(([v, l]) => h('option', { value: v, selected: assetUI[key] === v }, l)));
+  main.append(h('div', { class: 'row kb-filters' }, q,
+    isMain ? sel('scope', [['all', 'All customers'], ...assetOrgs().map((o) => [o.id, o.id === d.providerId ? `${o.name} (your stock)` : o.name])]) : null,
+    sel('type', [['', 'All types'], ...d.types.map((x) => [x, x])]),
+    sel('status', [['', 'Any status'], ...d.statuses.map((x) => [x.id, x.label])]),
+    sel('folder', [['', 'All folders'], ...[...new Set([...d.folders, assetUI.folder].filter(Boolean))].map((x) => [x, x])]),
+    sel('warranty', [['', 'Any warranty'], ['soon', 'Ending in 30 days'], ['expired', 'Expired']]),
+    h('span', { class: 'grp' }, h('span', { class: 'sub' }, 'Group by'), sel('group', [['', 'None'], ['type', 'Asset type'], ['status', 'Status'], ['folder', 'Folder'], ...(isMain ? [['customer', 'Customer']] : [])]))));
+  if (assetUI.q) setTimeout(() => { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 0);
+
+  // Bulk actions on the selected assets.
+  const bulk = async (body, what) => { const r = await api('POST', '/api/assets/bulk', { ids: [...assetUI.sel], ...body }); toast(`${r.updated} asset${r.updated === 1 ? '' : 's'} ${what}`); assetUI.sel.clear(); render(); };
+  const n = assetUI.sel.size;
+  main.append(h('div', { class: `row asset-bulk ${n ? 'on' : ''}` },
+    h('b', {}, n ? `${n} selected` : 'Select assets to change several at once'),
+    n ? [
+      h('select', { style: 'width:auto', onchange: action(async (e) => { if (e.target.value) await bulk({ set: { status: e.target.value } }, 'updated'); }) }, h('option', { value: '' }, 'Set status…'), d.statuses.map((x) => h('option', { value: x.id }, x.label))),
+      h('button', { class: 'sm', onclick: action(async () => { const f = prompt('Move to folder (leave empty to clear):', ''); if (f !== null) await bulk({ set: { folder: f } }, 'moved'); }) }, 'Move to folder'),
+      h('select', { style: 'width:auto', onchange: action(async (e) => { if (e.target.value && confirm('Move the selected assets to this customer? Linked devices are cleared.')) await bulk({ set: { tenantId: e.target.value } }, 'moved'); else e.target.value = ''; }) },
+        h('option', { value: '' }, 'Move to customer…'), assetOrgs().map((o) => h('option', { value: o.id }, o.name))),
+      h('button', { class: 'sm danger', onclick: action(async () => { if (confirm(`Delete ${n} asset${n === 1 ? '' : 's'}? This can’t be undone.`)) await bulk({ delete: true }, 'deleted'); }) }, 'Delete'),
+      h('button', { class: 'linkbtn', onclick: () => { assetUI.sel.clear(); render(); } }, 'Clear')] : null,
+    h('span', { class: 'sub', style: 'margin-left:auto' }, `Showing ${d.items.length} of ${tot.assets}`)));
+
+  if (!d.items.length) { main.append(h('div', { class: 'card empty' }, tot.assets ? 'No assets match.' : 'No assets yet. Add one, or import a CSV (for example your Atera asset export).')); return; }
+  const cols = ['Name', 'Asset type', 'Status', 'Qty', 'Purchase date', 'Warranty', isMain ? 'Customer' : null, 'Contact', 'Folder', 'Linked device'].filter(Boolean);
+  const allBox = h('input', { type: 'checkbox', checked: d.items.every((a) => assetUI.sel.has(a.id)), onchange: (e) => { for (const a of d.items) e.target.checked ? assetUI.sel.add(a.id) : assetUI.sel.delete(a.id); render(); } });
+  const row = (a) => {
+    const st = h('select', { class: `asset-status ${ASSET_STATUS[a.status]?.[1] || ''}`, onchange: action(async (e) => { await api('PATCH', `/api/assets/${a.id}`, { status: e.target.value }); toast('Status changed'); render(); }) },
+      d.statuses.map((x) => h('option', { value: x.id, selected: a.status === x.id }, x.label)));
+    return h('tr', { class: assetUI.sel.has(a.id) ? 'selrow' : '' },
+      h('td', {}, h('input', { type: 'checkbox', checked: assetUI.sel.has(a.id), onchange: (e) => { e.target.checked ? assetUI.sel.add(a.id) : assetUI.sel.delete(a.id); render(); } })),
+      h('td', {}, h('a', { class: 'name', href: `${base}/${a.id}` }, a.name), h('div', { class: 'sub' }, `#${a.number}${a.serial ? ` · SN ${a.serial}` : ''}`)),
+      h('td', {}, a.type), h('td', {}, st), h('td', {}, String(a.quantity)),
+      h('td', {}, a.purchaseDate ? fmtDay(a.purchaseDate) : h('span', { class: 'sub' }, '—')), h('td', {}, warrantyCell(a.warrantyDate)),
+      isMain ? h('td', {}, h('a', { href: `#/t/${a.tenantId}/assets` }, a.customer), a.isProvider ? h('div', { class: 'sub' }, 'your stock') : null) : null,
+      h('td', {}, a.contactName || h('span', { class: 'sub' }, '—')), h('td', {}, a.folder || h('span', { class: 'sub' }, '—')),
+      h('td', {}, a.nodeId ? h('a', { href: `#/t/${a.tenantId}/machines` }, a.nodeName) : h('span', { class: 'sub' }, '—')));
+  };
+  const key = { type: (a) => a.type, status: (a) => ASSET_STATUS[a.status]?.[0] || a.status, folder: (a) => a.folder || '(no folder)', customer: (a) => a.customer }[assetUI.group];
+  let body;
+  if (key) {
+    const groups = new Map();
+    for (const a of d.items) { const k = key(a); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); }
+    body = [...groups.entries()].sort(([x], [y]) => x.localeCompare(y)).flatMap(([k, list]) => [
+      h('tr', { class: 'asset-group' }, h('td', { colspan: cols.length + 1 }, k, h('span', { class: 'sub' }, ` · ${list.length}`))), ...list.map(row)]);
+  } else body = d.items.map(row);
+  main.append(h('div', { class: 'tablewrap' }, h('table', { class: 'asset-table' }, h('thead', {}, h('tr', {}, h('th', { style: 'width:28px' }, allBox), cols.map((c) => h('th', {}, c)))), h('tbody', {}, body))));
+}
+
+async function assetDetail(main, t, id, base, isMain) {
+  const isNew = id === 'new';
+  const [a, list] = await Promise.all([isNew ? null : api('GET', `/api/assets/${id}`), api('GET', `/api/assets?scope=${encodeURIComponent(t.id)}&meta=1`)]);
+  const types = list.types, fieldsDef = list.fields, statuses = list.statuses;
+  const tenantId0 = a ? a.tenantId : isMain ? (assetUI.scope !== 'all' ? assetUI.scope : list.providerId) : t.id;
+  const err = h('div');
+  const input = (v, attrs = {}) => h('input', { type: 'text', value: v ?? '', ...attrs });
+  const f = {
+    name: input(a?.name, { placeholder: 'e.g. (1) - CAT6 - 12\' - Cable', maxlength: 200 }),
+    type: h('select', {}, [...new Set([...types, a?.type].filter(Boolean))].map((x) => h('option', { value: x, selected: (a?.type || 'Misc') === x }, x))),
+    serial: input(a?.serial, { placeholder: 'Enter a serial number' }),
+    status: h('select', {}, statuses.map((x) => h('option', { value: x.id, selected: (a?.status || 'in_stock') === x.id }, x.label))),
+    tenantId: h('select', {}, assetOrgs().map((o) => h('option', { value: o.id, selected: tenantId0 === o.id }, o.id === list.providerId ? `${o.name} (your stock)` : o.name))),
+    contact: input(a?.contactName, { list: 'asset-contacts', placeholder: 'Select or type a contact', autocomplete: 'off' }),
+    folder: input(a?.folder, { list: 'asset-folders', placeholder: 'Select or type a folder' }),
+    quantity: input(a?.quantity ?? 1, { type: 'number', min: 0, step: 1 }),
+    purchaseDate: input(a?.purchaseDate, { type: 'date' }),
+    warrantyDate: input(a?.warrantyDate, { type: 'date' }),
+    cost: input(a?.cost ?? '', { type: 'number', step: '0.01', min: 0, placeholder: '0.00' }),
+    price: input(a?.price ?? '', { type: 'number', step: '0.01', min: 0, placeholder: '0.00' }),
+    node: h('select', {}, h('option', { value: '' }, '— none —')),
+    description: h('textarea', { rows: 3, placeholder: 'Enter any additional text' }, a?.description || ''),
+  };
+  const contactsList = h('datalist', { id: 'asset-contacts' }), foldersList = h('datalist', { id: 'asset-folders' });
+  let contacts = [];
+  const loadOptions = async (tid, keepNode) => {
+    const o = await api('GET', `/api/assets/options/${tid}`);
+    contacts = o.contacts;
+    contactsList.replaceChildren(...o.contacts.map((c) => h('option', { value: c.name }, c.email)));
+    foldersList.replaceChildren(...o.folders.map((x) => h('option', { value: x })));
+    f.node.replaceChildren(h('option', { value: '' }, '— none —'), ...o.nodes.map((n) => h('option', { value: n.id, selected: keepNode === n.id }, n.name)));
+  };
+  f.tenantId.addEventListener('change', () => loadOptions(f.tenantId.value, null).catch((e) => toast(e.message)));
+  await loadOptions(tenantId0, a?.nodeId);
+  const custom = Object.fromEntries(fieldsDef.map((fd) => [fd.id, input(a?.custom?.[fd.id] ?? '', fd.type === 'date' ? { type: 'date' } : fd.type === 'number' || fd.type === 'money' ? { type: 'number', step: fd.type === 'money' ? '0.01' : 'any' } : {})]));
+  const field = (label, el, req) => h('div', { class: 'field' }, h('label', {}, label, req ? h('span', { class: 'req' }, ' *') : null), el);
+  const save = action(async () => {
+    const c = contacts.find((x) => x.name === f.contact.value.trim());
+    const body = { name: f.name.value, type: f.type.value, serial: f.serial.value, status: f.status.value, tenantId: f.tenantId.value, contactName: f.contact.value, contactEmail: c ? c.email : (a && a.contactName === f.contact.value ? a.contactEmail : ''),
+      folder: f.folder.value, quantity: Number(f.quantity.value || 0), purchaseDate: f.purchaseDate.value, warrantyDate: f.warrantyDate.value, cost: f.cost.value, price: f.price.value, nodeId: f.node.value || null, description: f.description.value,
+      custom: Object.fromEntries(Object.entries(custom).map(([k, el]) => [k, el.value])) };
+    const out = isNew ? await api('POST', '/api/assets', body) : await api('PATCH', `/api/assets/${a.id}`, body);
+    toast('Saved');
+    if (isNew) go(`${base}/${out.id}`); else render();
+  }, err);
+  main.append(
+    h('div', { class: 'asset-head' }, h('a', { href: base, class: 'asset-back', title: 'Back to assets' }, '←'),
+      h('div', {}, h('h1', {}, isNew ? 'New asset' : a.name), !isNew ? h('div', { class: 'sub' }, `Asset #${a.number} · Created ${ago(a.createdAt)} by ${a.createdBy} | Last modified ${ago(a.updatedAt)} by ${a.updatedBy}`) : null),
+      h('div', { class: 'row', style: 'margin-left:auto' },
+        !isNew ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete ${a.name}?`)) return; await api('DELETE', `/api/assets/${a.id}`); toast('Deleted'); go(base); }) }, 'Delete') : null,
+        h('button', { onclick: () => go(base) }, 'Cancel'), h('button', { class: 'primary', onclick: save }, 'Save'))),
+    err,
+    h('div', { class: 'card asset-form' },
+      h('h3', {}, 'System fields'),
+      h('div', { class: 'grid2' }, field('Name', f.name, true), field('Asset type', f.type, true)),
+      field('Serial number', f.serial),
+      h('div', { class: 'grid2' }, field('Status', f.status), field('Customer', f.tenantId, true)),
+      h('div', { class: 'grid2' }, field('Contact', h('div', {}, f.contact, contactsList)), field('Folder', h('div', {}, f.folder, foldersList))),
+      h('div', { class: 'grid3' }, field('Quantity', f.quantity), field('Cost (each)', f.cost), field('Sell for (each)', f.price)),
+      h('div', { class: 'grid2' }, field('Purchase date', f.purchaseDate), field('Warranty expiration', f.warrantyDate)),
+      field('Linked device', f.node),
+      field('Description', f.description)),
+    h('div', { class: 'card asset-form' },
+      h('div', { class: 'row', style: 'justify-content:space-between' }, h('h3', {}, 'Custom fields'), h('button', { class: 'linkbtn', onclick: () => assetSettingsModal(list) }, 'Manage fields')),
+      fieldsDef.length ? h('div', { class: 'grid2' }, fieldsDef.map((fd) => field(fd.name, custom[fd.id]))) : h('div', { class: 'sub' }, 'No custom fields yet. Add your own (PO number, location, license key…) with “Manage fields”.')),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: save }, 'Save asset')));
+  if (isNew) setTimeout(() => f.name.focus(), 0);
+}
+
+function assetSettingsModal(d) {
+  const err = h('div');
+  const typesBox = h('textarea', { rows: 8 }, d.types.join('\n'));
+  const rows = h('div', { class: 'asset-fields' });
+  const addRow = (fd = { name: '', type: 'text' }) => {
+    const name = h('input', { type: 'text', value: fd.name, placeholder: 'Field name' });
+    const type = h('select', { style: 'width:auto' }, [['text', 'Text'], ['number', 'Number'], ['money', 'Amount ($)'], ['date', 'Date']].map(([v, l]) => h('option', { value: v, selected: fd.type === v }, l)));
+    const r = h('div', { class: 'row' }, name, type, h('button', { type: 'button', class: 'att-x', title: 'Remove (its values are deleted)', onclick: () => r.remove() }, '×'));
+    r.get = () => ({ id: fd.id, name: name.value, type: type.value });
+    rows.append(r);
+  };
+  d.fields.forEach(addRow);
+  openModal('Asset types and custom fields', err,
+    h('div', { class: 'grid2' },
+      h('div', { class: 'field' }, h('label', {}, 'Asset types (one per line)'), typesBox),
+      h('div', { class: 'field' }, h('label', {}, 'Custom fields'), rows, h('button', { type: 'button', class: 'linkbtn', onclick: () => addRow() }, '+ Add field'),
+        h('div', { class: 'hint' }, 'Shown on every asset. Removing a field deletes what was entered in it.'))),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => {
+      await api('PUT', '/api/assets/settings', { types: typesBox.value.split('\n'), fields: [...rows.children].map((r) => r.get()) });
+      closeModal(); toast('Saved'); render();
+    }, err) }, 'Save'), h('button', { onclick: closeModal }, 'Cancel')));
+}
+
+// CSV with a header row; column names as Atera exports them (Name, Asset type, Status, Customer, Serial number…).
+function assetImportModal(defTenant, d) {
+  const err = h('div');
+  const file = h('input', { type: 'file', accept: '.csv,text/csv' });
+  const tenant = h('select', {}, assetOrgs().map((o) => h('option', { value: o.id, selected: defTenant === o.id }, o.id === d.providerId ? `${o.name} (your stock)` : o.name)));
+  const info = h('div', { class: 'sub' });
+  let rows = [];
+  file.addEventListener('change', action(async () => {
+    rows = [];
+    const f0 = file.files[0];
+    if (!f0) return;
+    const table = parseCsv(await f0.text());
+    const head = (table.shift() || []).map((x) => x.trim());
+    const low = head.map((x) => x.toLowerCase());
+    const col = (...names) => names.map((nm) => low.indexOf(nm)).find((i) => i >= 0);
+    const map = { name: col('name', 'asset name', 'title'), type: col('asset type', 'type'), status: col('status'), serial: col('serial number', 'serial'), quantity: col('quantity', 'qty'),
+      cost: col('cost'), price: col('sell for', 'sell price', 'price'), customer: col('customer', 'customer name'), contactName: col('contact', 'contact name'), contactEmail: col('contact email'),
+      folder: col('folder'), purchaseDate: col('purchase date'), warrantyDate: col('warranty expiration', 'warranty expiration date', 'warranty'), description: col('description', 'notes') };
+    if (map.name == null) { info.textContent = 'The file needs a “Name” column.'; return; }
+    const used = new Set(Object.values(map).filter((x) => x != null).concat(col('asset #', 'linked device')).filter((x) => x != null));
+    const customCols = head.map((hd, i) => [hd, i]).filter(([, i]) => !used.has(i));
+    rows = table.map((r) => {
+      const o = Object.fromEntries(Object.entries(map).filter(([, i]) => i != null).map(([k, i]) => [k, (r[i] || '').trim()]));
+      o.custom = Object.fromEntries(customCols.map(([hd, i]) => [hd, (r[i] || '').trim()]).filter(([, v]) => v));
+      return o;
+    }).filter((o) => o.name);
+    const known = new Set(d.fields.map((x) => x.name.toLowerCase()));
+    const extra = customCols.map(([hd]) => hd).filter((hd) => !known.has(hd.toLowerCase()));
+    info.replaceChildren(`${rows.length} asset${rows.length === 1 ? '' : 's'} found.`, map.customer != null ? ' Rows are matched to customers by name; rows with no customer go to the one chosen below.' : '',
+      extra.length ? h('div', {}, `Columns not imported (add them as custom fields first to keep them): ${extra.join(', ')}`) : null);
+  }, err));
+  openModal('Import assets', err,
+    h('p', {}, 'A CSV file with a header row: Name, Asset type, Status, Serial number, Customer, Contact, Folder, Purchase date, Warranty expiration, Description, Quantity, Cost, Sell for — plus any custom field by its name. Atera’s asset export works as is.'),
+    h('div', { class: 'field' }, h('label', {}, 'CSV file'), file, info),
+    h('div', { class: 'field' }, h('label', {}, 'Customer for rows without one'), tenant),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => {
+      if (!rows.length) throw new Error('choose a CSV file first');
+      const r = await api('POST', '/api/assets/import', { tenantId: tenant.value, rows });
+      closeModal(); toast(`Imported ${r.added} asset${r.added === 1 ? '' : 's'}`);
+      if (r.problems.length) setTimeout(() => alertList(`${r.problems.length} row${r.problems.length === 1 ? '' : 's'} not imported`, r.problems), 50);
+      render();
+    }, err) }, 'Import'), h('button', { onclick: closeModal }, 'Cancel')));
+}
 
 render();
