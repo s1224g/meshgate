@@ -27,10 +27,12 @@ function install(deps) {
       return [w, a];
     };
     let rows = [];
-    if (!type || type === 'screen') {
+    if (!type || type === 'screen' || type === 'helpdesk') {
       const [w, a] = where('s');
       if (nodeId) { w.push('s.node_id = ?'); a.push(nodeId); }
-      rows = rows.concat(db.all(`SELECT s.id, 'screen' AS type, s.tenant_id, t.name AS customer, s.node_id, s.node_name AS machine, s.user_email, s.client_ip,
+      if (type === 'screen') w.push("NOT (s.node_id IS NULL AND s.node_name LIKE 'Help Desk %')");
+      if (type === 'helpdesk') w.push("s.node_id IS NULL AND s.node_name LIKE 'Help Desk %'");
+      rows = rows.concat(db.all(`SELECT s.id, CASE WHEN s.node_id IS NULL AND s.node_name LIKE 'Help Desk %' THEN 'helpdesk' ELSE 'screen' END AS type, s.tenant_id, t.name AS customer, s.node_id, s.node_name AS machine, s.user_email, s.client_ip,
         s.requested_at, s.connected_at, s.ended_at, s.end_reason FROM screen_sessions s LEFT JOIN tenants t ON t.id = s.tenant_id
         WHERE ${w.join(' AND ')} ORDER BY s.requested_at DESC LIMIT ?`, ...a, limit));
     }
@@ -56,7 +58,7 @@ function install(deps) {
 
   const csvCell = (v) => { const s = String(v ?? ''); return /[",\n\r]/.test(s) || /^[=+\-@]/.test(s) ? `"${(/^[=+\-@]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"` : s; };
   const iso = (t) => (t ? new Date(t).toISOString().replace('T', ' ').slice(0, 19) : '');
-  const label = (type) => (type === 'screen' ? 'Screen sharing' : PROTO[type] || 'Remote desktop');
+  const label = (type) => (type === 'screen' ? 'Screen sharing' : type === 'helpdesk' ? 'Help Desk' : PROTO[type] || 'Remote desktop');
 
   route('GET', '/api/remote/sessions', ({ req, res, url }) => {
     const u = requireUser(req);

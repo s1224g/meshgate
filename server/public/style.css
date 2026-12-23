@@ -737,3 +737,8 @@ main.tkp-main { max-width: none; padding: 18px 22px 30px; }
 .storage-health.bad { background: #fef2f2; color: #991b1b; }
 .storage-health .sub { flex: 1; }
 .bad-text { color: var(--bad) !important; }
+
+/* ---------- Help Desk ---------- */
+.hd-code { font-size: 44px; font-weight: 800; letter-spacing: 6px; text-align: center; font-variant-numeric: tabular-nums; padding: 14px; background: var(--accent-soft); color: var(--accent); border-radius: 12px; margin: 6px 0 12px; }
+.hd-url { text-align: center; font-size: 15px; }
+.hd-codecell { font-weight: 700; font-size: 15px; letter-spacing: 1px; }

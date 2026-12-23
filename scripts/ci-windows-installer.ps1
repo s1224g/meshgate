@@ -77,6 +77,23 @@ try {
   if (-not (($rs[0].output) -match 'system')) { throw 'the PowerShell script did not run as SYSTEM' }
   if (-not (($rs[1].output) -match 'batch ok')) { throw 'the Batch script output is missing' }
 
+  Write-Output '==> Help Desk: SBS Quick Support (code entered, .cmd run as the signed-in user, viewer starts the screen helper)'
+  $qsFile = Join-Path $env:TEMP 'SBS-Quick-Support.cmd'
+  $started = node scripts/ci-msi.js support-start $qsFile
+  if ($LASTEXITCODE -ne 0) { throw 'could not create a support session' }
+  $sess = ($started -join "`n") | ConvertFrom-Json
+  $qs = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', ('"' + $qsFile + '"') -PassThru
+  $check = node scripts/ci-msi.js support-check $sess.id
+  $checkOk = $LASTEXITCODE -eq 0
+  $check | Write-Output
+  Start-Sleep -Seconds 5
+  if (-not $qs.HasExited) { Write-Output 'Quick Support still running after the session ended; stopping it'; Stop-Process -Id $qs.Id -Force -ErrorAction SilentlyContinue }
+  Get-ChildItem $env:TEMP -Filter 'meshgate-screen.log' -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName -Tail 15 } | Write-Output
+  if (-not $checkOk) { throw 'SBS Quick Support did not connect' }
+  $cr = ($check -join "`n") | ConvertFrom-Json
+  if (-not $cr.online.host) { throw 'Quick Support did not report the computer name' }
+  if (-not (@($cr.viewer) -contains 'status:asking')) { throw 'the viewer was not told the customer is being asked' }
+
   Write-Output '==> Automatic agent update (a new agent appears on the server)'
   $installed = 'C:\Program Files\Meshgate\meshgate-agent.js'
   $agentLog = "$env:ProgramData\Meshgate\meshgate0.log"

@@ -7,6 +7,7 @@ const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.hash.slice(1));
 const tid = params.get('t');
 const nid = params.get('id');
+const supportId = params.get('support'); // Help Desk session (SBS Quick Support on the customer's computer)
 const canvas = $('screen');
 const ctx = canvas.getContext('2d');
 let sock = null;
@@ -46,19 +47,19 @@ function drawTile(buf) {
 function send(o) { if (live && sock && sock.readyState === 1) sock.send(JSON.stringify(o)); }
 
 async function start() {
-  if (!tid || !nid) return status('No computer selected.');
+  if (!supportId && (!tid || !nid)) return status('No computer selected.');
   let info;
   try {
-    const res = await fetch(`/api/t/${encodeURIComponent(tid)}/nodes/${encodeURIComponent(nid)}/screen`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-meshgate': '1' }, body: '{}' });
+    const res = await fetch(supportId ? `/api/support/sessions/${encodeURIComponent(supportId)}/view` : `/api/t/${encodeURIComponent(tid)}/nodes/${encodeURIComponent(nid)}/screen`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-meshgate': '1' }, body: '{}' });
     info = await res.json().catch(() => ({}));
     if (res.status === 401) throw new Error('Your sign-in has expired. Sign in again in the console, then try again.');
     if (!res.ok) throw new Error(info.error || `Could not start (${res.status}).`);
   } catch (e) { return finish(e.message); }
   document.title = `${info.name} — SBS Command Center`;
   $('title').textContent = info.name;
-  status(info.mode === 'ask' ? `Asking the person at ${info.name} for permission…` : `Connecting to ${info.name}…`);
+  status(supportId ? `Connecting to support session ${info.code}…` : info.mode === 'ask' ? `Asking the person at ${info.name} for permission…` : `Connecting to ${info.name}…`);
 
-  sock = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/screen/tunnel?token=${encodeURIComponent(info.token)}`);
+  sock = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${supportId ? '/api/support/viewer' : '/api/screen/tunnel'}?token=${encodeURIComponent(info.token)}`);
   sock.binaryType = 'arraybuffer';
   sock.onmessage = (ev) => {
     if (typeof ev.data !== 'string') { drawTile(ev.data); return; }
@@ -69,6 +70,7 @@ async function start() {
     else if (m.t === 'status') {
       if (m.s === 'locked') status(m.message || 'The computer is locked.');
       else if (m.s === 'active') status('');
+      else if (supportId && m.s === 'waiting') { live = false; status(m.message || 'Waiting for the customer…'); }
       else if (!live) status(m.message || 'Connecting…');
     } else if (m.t === 'denied') finish(m.message || 'The person at the computer declined.');
     else if (m.t === 'error') finish(m.message || 'Screen sharing failed.');

@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Remote support — SBS</title>
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" href="/logo.png">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #0f172a; min-height: 100vh;
+      background: radial-gradient(1200px 600px at 20% -10%, #1f4e8c 0%, transparent 60%), #0f1b33; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .card { background: #fff; border-radius: 16px; width: min(520px, 100%); padding: 32px 32px 28px; box-shadow: 0 30px 80px rgba(2,6,23,.45); }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; margin-bottom: 18px; }
+    .brand img { width: 36px; height: 36px; }
+    h1 { font-size: 24px; margin: 0 0 6px; }
+    p { color: #475569; line-height: 1.5; margin: 0 0 16px; }
+    .code { display: flex; gap: 10px; justify-content: center; margin: 22px 0 10px; }
+    .code input { width: 100%; font-size: 30px; letter-spacing: 6px; text-align: center; padding: 14px 10px; border: 2px solid #cbd5e1; border-radius: 12px; font-variant-numeric: tabular-nums; }
+    .code input:focus { outline: none; border-color: #1f6fb2; box-shadow: 0 0 0 4px #e3eff9; }
+    button, .btn { font: inherit; font-weight: 700; font-size: 16px; border: 0; border-radius: 10px; padding: 14px 18px; background: #1f6fb2; color: #fff; cursor: pointer; width: 100%; display: inline-flex; justify-content: center; align-items: center; gap: 8px; text-decoration: none; }
+    button:disabled { opacity: .6; cursor: default; }
+    .err { background: #fef2f2; color: #991b1b; border-radius: 8px; padding: 10px 12px; margin: 10px 0; font-size: 14px; }
+    .steps { list-style: none; padding: 0; margin: 18px 0 0; counter-reset: s; }
+    .steps li { counter-increment: s; position: relative; padding: 0 0 18px 44px; color: #334155; line-height: 1.45; }
+    .steps li::before { content: counter(s); position: absolute; left: 0; top: -2px; width: 30px; height: 30px; border-radius: 50%; background: #e3eff9; color: #1f6fb2; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+    .steps li.done::before { content: "✓"; background: #dcfce7; color: #15803d; }
+    .steps b { color: #0f172a; }
+    .state { margin-top: 6px; padding: 12px 14px; border-radius: 10px; background: #f1f5f9; font-size: 14px; color: #334155; display: flex; gap: 10px; align-items: center; }
+    .state.ok { background: #dcfce7; color: #166534; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #94a3b8; flex: none; }
+    .state.ok .dot { background: #22a559; }
+    .muted { color: #64748b; font-size: 13px; margin-top: 18px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand"><img src="/logo-64.png" alt="">SBS Remote Support</div>
+
+    <div id="step-code">
+      <h1>Enter your support code</h1>
+      <p>Your technician gave you a 9-digit code. Type it below to start a remote support session.</p>
+      <form id="form">
+        <div class="code"><input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="123 456 789" maxlength="11" aria-label="Support code" autofocus></div>
+        <div id="err" class="err hidden"></div>
+        <button id="go" type="submit">Continue</button>
+      </form>
+      <p class="muted">Works on Windows 10 and 11. Your technician can only see your screen after you click Allow, and you can stop at any time.</p>
+    </div>
+
+    <div id="step-run" class="hidden">
+      <h1>Start SBS Quick Support</h1>
+      <p id="who"></p>
+      <a id="dl" class="btn" href="#">⬇ Download SBS Quick Support</a>
+      <ol class="steps">
+        <li id="s1"><b>Download</b> with the button above.</li>
+        <li id="s2"><b>Open the file</b> <i>SBS-Quick-Support.cmd</i> from your downloads (at the bottom or top of your browser). If your browser asks, choose <b>Keep</b>. If Windows shows a warning, click <b>More info</b>, then <b>Run anyway</b> (or <b>Run</b>).</li>
+        <li id="s3"><b>Click Allow</b> when asked, to let your technician see and control your screen. A red bar shows while it is shared; click <b>Stop sharing</b> to end.</li>
+      </ol>
+      <div id="state" class="state"><span class="dot"></span><span id="state-text">Waiting for SBS Quick Support to start…</span></div>
+    </div>
+  </div>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const input = $('code');
+input.addEventListener('input', () => {
+  const d = input.value.replace(/\D/g, '').slice(0, 9);
+  input.value = d.replace(/(\d{3})(?=\d)/g, '$1 ');
+});
+let token = null;
+$('form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('err').classList.add('hidden');
+  const code = input.value.replace(/\D/g, '');
+  if (code.length !== 9) { $('err').textContent = 'The code has 9 digits.'; $('err').classList.remove('hidden'); return; }
+  $('go').disabled = true;
+  try {
+    const res = await fetch('/api/support/join', { method: 'POST', headers: { 'content-type': 'application/json', 'x-meshgate': '1' }, body: JSON.stringify({ code }) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error || 'Something went wrong. Try again.');
+    token = d.token;
+    $('who').textContent = `You are connecting with ${d.technician} from SBS (session ${d.code}).`;
+    $('dl').href = d.download;
+    $('step-code').classList.add('hidden');
+    $('step-run').classList.remove('hidden');
+    poll();
+  } catch (err) {
+    $('err').textContent = err.message.charAt(0).toUpperCase() + err.message.slice(1); $('err').classList.remove('hidden');
+  } finally { $('go').disabled = false; }
+});
+$('dl').addEventListener('click', () => $('s1').classList.add('done'));
+const TEXT = {
+  joined: 'Waiting for SBS Quick Support to start…',
+  waiting: 'Waiting for SBS Quick Support to start…',
+  online: 'SBS Quick Support is running. Waiting for your technician to connect…',
+  viewing: 'Connected. Your technician can see your screen. You can close this page.',
+  ended: 'This support session has ended. Thank you!',
+};
+async function poll() {
+  try {
+    const d = await (await fetch(`/api/support/status/${encodeURIComponent(token)}`)).json();
+    $('state-text').textContent = TEXT[d.state] || TEXT.waiting;
+    $('state').classList.toggle('ok', d.state === 'online' || d.state === 'viewing');
+    if (d.state === 'online' || d.state === 'viewing') { $('s1').classList.add('done'); $('s2').classList.add('done'); }
+    if (d.state === 'viewing') $('s3').classList.add('done');
+    if (d.state === 'ended') return;
+  } catch { /* keep trying */ }
+  setTimeout(poll, 3000);
+}
+</script>
+</body>
+</html>

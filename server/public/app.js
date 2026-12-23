@@ -125,7 +125,7 @@ async function render() {
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)(?:\/([\w-]+))?/.exec(hash))) {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -214,7 +214,7 @@ async function refreshTimers() {
 // ---------- shell ----------
 // Provider staff work from one menu (Dashboard … Reports); a customer opens in its own frame with tabs.
 const isStaff = () => !!state.me.provider && (!!state.me.provider.staff || !!state.me.user.superadmin);
-const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -317,6 +317,7 @@ function staffNav(t, tid, page, framed) {
     h('div', { class: 'navmain' },
       item('dashboard', 'Dashboard', 'dashboard'),
       item('tickets', 'Tickets', 'tickets', s.tickets),
+      item('helpdesk', 'Help Desk', 'helpdesk'),
       item('customers', 'Customers', 'customers'),
       item('devices', 'Devices', 'devices'),
       item('alerts', 'Alerts', 'alerts', s.alerts),
@@ -365,6 +366,7 @@ const ICON = {
   patch: () => [svg('rect', { x: 4, y: 4, width: 16, height: 16, rx: 2.5 }), svg('path', { d: 'M12 8v6M9 11.5l3 3 3-3M8 17.5h8' })],
   reports: () => [svg('path', { d: 'M5 20V10M10 20V4M15 20v-7M20 20v-4' })],
   automation: () => [svg('path', { d: 'M13 3L5 13.5h6L10 21l8-10.5h-6z' })],
+  helpdesk: () => [svg('path', { d: 'M4 14v-2a8 8 0 0 1 16 0v2' }), svg('rect', { x: 3, y: 13.5, width: 4, height: 6, rx: 1.5 }), svg('rect', { x: 17, y: 13.5, width: 4, height: 6, rx: 1.5 }), svg('path', { d: 'M19 19.5c0 1.2-1.5 2-4 2h-2' })],
   chevron: () => [svg('path', { d: 'm9.5 6.5 5.5 5.5-5.5 5.5' })],
 };
 const icon = (k, cls = 'ico') => svg('svg', { viewBox: '0 0 24 24', class: cls, 'aria-hidden': 'true' }, ICON[k]());
@@ -3591,6 +3593,66 @@ async function automationPage(main) {
   }
 }
 
+// ---------- Help Desk: ad-hoc support sessions with a 9-digit code ----------
+const HD_STATE = {
+  waiting: ['', 'Waiting for the customer'], joined: ['warn', 'Code entered'], online: ['accent', 'Customer ready'], viewing: ['ok', 'Connected'], ended: ['', 'Ended'],
+};
+function openSupportViewer(id) {
+  const url = `/screen.html#support=${encodeURIComponent(id)}`;
+  if (!window.open(url, `support-${id}`)) location.href = url;
+}
+function supportCodeModal(s, supportUrl) {
+  const text = `Go to ${supportUrl} and enter the code ${s.codeFormatted}`;
+  openModal('Support session ready',
+    h('p', { style: 'margin-top:0' }, `Read this to ${s.customerName || 'the customer'}, or send it to them:`),
+    h('div', { class: 'hd-code' }, s.codeFormatted),
+    h('div', { class: 'hd-url' }, 'Go to ', h('b', {}, supportUrl.replace(/^https?:\/\//, '')), ' and enter the code above.'),
+    h('div', { class: 'row', style: 'justify-content:center;margin:14px 0 4px' },
+      h('button', { onclick: () => { navigator.clipboard.writeText(text); toast('Copied'); } }, 'Copy instructions'),
+      h('button', { class: 'primary', onclick: () => { closeModal(); openSupportViewer(s.id); } }, 'Open the viewer now')),
+    h('p', { class: 'sub', style: 'text-align:center' }, 'The code works for an hour. The customer downloads SBS Quick Support (Windows), opens it and clicks Allow.'));
+}
+async function helpdeskPage(main, t) {
+  let d;
+  try { d = await api('GET', '/api/support/sessions'); } catch (e) { main.append(header('Help Desk'), h('div', { class: 'err' }, e.message)); return; }
+  const newSession = () => {
+    const err = h('div');
+    const name = h('input', { type: 'text', placeholder: 'Who you are helping (optional)' });
+    const cust = h('select', {}, h('option', { value: '' }, '— none —'), state.me.tenants.filter((x) => x.id !== state.me.provider?.id).map((x) => h('option', { value: x.id }, x.name)));
+    const note = h('input', { type: 'text', placeholder: 'What it is about (optional)' });
+    openModal('New support session', err,
+      h('div', { class: 'field' }, h('label', {}, 'Customer name'), name),
+      h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Customer (organization)'), cust), h('div', { class: 'field' }, h('label', {}, 'Note'), note)),
+      h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'primary', onclick: action(async () => {
+        const s = await api('POST', '/api/support/sessions', { customerName: name.value, tenantId: cust.value || null, note: note.value });
+        supportCodeModal(s, d.supportUrl || `${location.origin}/support`);
+        render();
+      }, err) }, 'Create session')));
+    setTimeout(() => name.focus(), 0);
+  };
+  main.append(header('Help Desk', `Help anyone, even without the agent: create a session, give them the 9-digit code, and they share their screen from ${(d.supportUrl || `${location.origin}/support`).replace(/^https?:\/\//, '')}.`,
+    h('button', { class: 'primary', onclick: newSession }, '+ New support session')));
+  const active = d.sessions.filter((x) => x.state !== 'ended'), past = d.sessions.filter((x) => x.state === 'ended');
+  const row = (x) => {
+    const [cls, lab] = HD_STATE[x.state] || ['', x.state];
+    const who = [x.client.user, x.client.host].filter(Boolean).join(' on ');
+    return h('tr', {},
+      h('td', {}, h('span', { class: 'hd-codecell mono' }, x.codeFormatted)),
+      h('td', {}, x.customerName || who || h('span', { class: 'sub' }, '—'), x.customer ? h('div', { class: 'sub' }, x.customer) : null, x.note ? h('div', { class: 'sub' }, x.note) : null),
+      h('td', {}, h('span', { class: `chip ${cls}` }, lab), x.state !== 'ended' && who ? h('div', { class: 'sub' }, who) : x.endReason ? h('div', { class: 'sub' }, x.endReason) : null),
+      h('td', { class: 'sub' }, x.createdBy, h('div', {}, ago(x.createdAt))),
+      h('td', { style: 'text-align:right;white-space:nowrap' }, x.state !== 'ended' ? [
+        h('button', { class: 'sm', title: 'Show the code and instructions again', onclick: () => supportCodeModal(x, d.supportUrl || `${location.origin}/support`) }, 'Code'), ' ',
+        h('button', { class: 'sm primary', onclick: () => openSupportViewer(x.id) }, x.state === 'viewing' ? 'Open viewer' : 'Connect'), ' ',
+        h('button', { class: 'sm danger', onclick: action(async () => { if (!confirm(`End support session ${x.codeFormatted}?`)) return; await api('POST', `/api/support/sessions/${x.id}/end`, {}); toast('Session ended'); render(); }) }, 'End')] : null));
+  };
+  const table = (list, empty) => h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, list.length ? h('table', {},
+    h('thead', {}, h('tr', {}, ['Code', 'Customer', 'Status', 'Started by', ''].map((x) => h('th', {}, x)))), h('tbody', {}, list.map(row))) : h('div', { class: 'empty' }, empty));
+  main.append(h('h2', { style: 'margin:0 0 10px' }, 'Active sessions'), table(active, h('div', {}, h('p', {}, 'No active support sessions.'), h('button', { class: 'primary', onclick: newSession }, 'Start a support session'))));
+  if (past.length) main.append(h('h2', { style: 'margin:0 0 10px' }, 'Ended in the last 7 days'), table(past, ''));
+  if (active.length) state.timer = setInterval(() => { if (!modal.open) render(); }, 5000);
+}
+
 // ---------- network discovery ----------
 const NET_TYPES = {
   windows: 'Windows PC', mac: 'Mac', linux: 'Linux / Unix', server: 'Server or VM', printer: 'Printer', network: 'Switch / router', firewall: 'Firewall',
@@ -3811,14 +3873,14 @@ const osIcon = (os) => h('span', { class: `rc-os ${osKind(os)}`, title: os || ''
 const rpUIr = { sel: new Set(), open: {}, showSettings: false, sort: 'name' };
 
 // Remote session log: screen sharing and RDP/VNC/SSH, who/what/when/how long.
-const SESS_TYPE = { screen: 'Screen sharing', rdp: 'RDP', vnc: 'VNC', ssh: 'SSH', desktop: 'Remote desktop' };
+const SESS_TYPE = { screen: 'Screen sharing', helpdesk: 'Help Desk', rdp: 'RDP', vnc: 'VNC', ssh: 'SSH', desktop: 'Remote desktop' };
 const SESS_STATUS = { live: ['ok', 'In progress'], ended: ['', 'Completed'], connecting: ['accent', 'Connecting…'], not_connected: ['warn', 'Not connected'] };
 async function sessionLog(main, t) {
   const all = isStaff() && t.isProvider;
   const qs = () => new URLSearchParams({ tenantId: t.id, ...(all ? { all: '1' } : {}), days: String(remoteUI.days), ...(remoteUI.type ? { type: remoteUI.type } : {}), ...(remoteUI.q ? { q: remoteUI.q } : {}) });
   const d = await api('GET', `/api/remote/sessions?${qs()}`);
   const type = h('select', { style: 'width:auto', onchange: (e) => { remoteUI.type = e.target.value; render(); } }, h('option', { value: '' }, 'All types'),
-    Object.entries({ screen: 'Screen sharing', rdp: 'RDP', vnc: 'VNC', ssh: 'SSH' }).map(([k, l]) => h('option', { value: k, selected: remoteUI.type === k }, l)));
+    Object.entries({ screen: 'Screen sharing', helpdesk: 'Help Desk', rdp: 'RDP', vnc: 'VNC', ssh: 'SSH' }).map(([k, l]) => h('option', { value: k, selected: remoteUI.type === k }, l)));
   const days = h('select', { style: 'width:auto', onchange: (e) => { remoteUI.days = +e.target.value; render(); } }, [[1, 'Last 24 hours'], [7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days'], [365, 'Last year']].map(([v, l]) => h('option', { value: v, selected: remoteUI.days === v }, l)));
   const q = h('input', { type: 'search', placeholder: all ? 'Search computer, customer, technician, IP' : 'Search computer, technician, IP', value: remoteUI.q, style: 'max-width:320px' });
   let timer = null;

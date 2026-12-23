@@ -362,6 +362,28 @@ CREATE TABLE IF NOT EXISTS screen_settings (
   updated_at INTEGER NOT NULL
 );
 
+-- Help Desk: ad-hoc support sessions. The customer enters a 9-digit code at /support and runs SBS Quick Support.
+CREATE TABLE IF NOT EXISTS support_sessions (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL,
+  tenant_id TEXT,
+  ticket_id TEXT,
+  customer_name TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_by TEXT,
+  created_by_name TEXT NOT NULL,
+  client_token_hash TEXT,
+  client_info TEXT NOT NULL DEFAULT '{}',
+  client_ip TEXT,
+  created_at INTEGER NOT NULL,
+  code_expires_at INTEGER NOT NULL,
+  joined_at INTEGER,
+  client_seen_at INTEGER,
+  connected_at INTEGER,
+  ended_at INTEGER,
+  end_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS support_sessions_code ON support_sessions(code, ended_at);
 CREATE TABLE IF NOT EXISTS screen_sessions (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
