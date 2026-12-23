@@ -70,7 +70,7 @@ async function main() {
     const { cookie, call } = await login();
     const pc = (await call('/api/automation', null, cookie)).data.devices.find((d) => d.windows);
     if (!pc) throw new Error('no Windows device');
-    const run = async (path, body) => {
+    const run = async (path, body = {}) => { // always a POST (no body means GET)
       const r = await call(path, body, cookie);
       if (!r.r.ok) throw new Error(`${path} not started: ${JSON.stringify(r.data)}`);
       const t0 = Date.now();
