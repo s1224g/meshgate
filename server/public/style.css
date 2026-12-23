@@ -724,3 +724,6 @@ main.tkp-main { max-width: none; padding: 18px 22px 30px; }
 .chip.shell-powershell { background: #e8f0fe; border-color: #c6d8fb; color: #1e4fa8; }
 .chip.shell-cmd { background: #f1f5f9; color: #334155; }
 .chip.shell-bash { background: #ecfdf3; border-color: #bfe9cf; color: #17663a; }
+.pick-row { display: flex; align-items: center; gap: 12px; width: 100%; background: none; border: 0; border-bottom: 1px solid var(--soft); border-radius: 0; padding: 10px 12px; color: var(--ink); cursor: pointer; }
+.pick-row:hover { background: var(--soft); }
+.pick-row:last-child { border-bottom: 0; }

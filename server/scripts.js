@@ -121,10 +121,10 @@ function install(deps) {
   const RUN_SQL = 'SELECT r.*, t.name AS customer FROM script_runs r LEFT JOIN tenants t ON t.id = r.tenant_id';
   function devices() {
     const now = U.now();
-    return db.all(`SELECT n.id, n.name, n.os, n.agent_version, n.last_seen, n.disabled, n.tenant_id, t.name AS customer FROM nodes n JOIN tenants t ON t.id = n.tenant_id
+    return db.all(`SELECT n.id, n.name, n.os, n.agent_version, n.last_seen, n.disabled, n.created_at, n.tenant_id, t.name AS customer FROM nodes n JOIN tenants t ON t.id = n.tenant_id
       WHERE n.managed = 1 AND n.id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY t.name, n.name`).map((n) => ({
       id: n.id, name: n.name, os: n.os || '', tenantId: n.tenant_id, customer: n.customer, disabled: !!n.disabled, agentVersion: n.agent_version,
-      online: !!n.last_seen && now - n.last_seen < ONLINE_MS, windows: isWindows(n.os), capable: newer(n.agent_version, MIN_AGENT),
+      online: !!n.last_seen && now - n.last_seen < ONLINE_MS, windows: isWindows(n.os), capable: newer(n.agent_version, MIN_AGENT), createdAt: n.created_at,
     }));
   }
 
@@ -263,6 +263,7 @@ function install(deps) {
   const DAYS = [0, 1, 2, 3, 4, 5, 6];
   function readSchedule(s) {
     if (!s || typeof s !== 'object') throw bad('choose when it runs');
+    if (s.type === 'new_device') return { type: 'new_device' };
     const at = String(s.at || '');
     const okAt = /^([01]\d|2[0-3]):[0-5]\d$/.test(at);
     if (s.type === 'hours') {
@@ -291,7 +292,7 @@ function install(deps) {
     const name = str(b.name ?? cur?.name, 120).trim();
     if (!name) throw bad('give the automation a name');
     const scriptId = String(b.scriptId ?? cur?.script_id ?? '');
-    const s = db.get('SELECT * FROM scripts WHERE id = ?', scriptId);
+    const s = getScript(scriptId);
     if (!s) throw bad('choose a script');
     const tz = String(b.tz ?? cur?.tz ?? 'UTC');
     if (!validTz(tz)) throw bad('unknown time zone');
@@ -352,6 +353,7 @@ function install(deps) {
   function localKey(ms, tz) { const l = local(ms, tz); return `${l.y}-${String(l.m).padStart(2, '0')}-${String(l.d).padStart(2, '0')} ${l.hh}:${l.mm}`; }
   function due(p, ms) {
     const s = JSON.parse(p.schedule);
+    if (s.type === 'new_device') return false; // handled in tick: per device
     if (s.type === 'hours') return !p.last_run_at ? ms - p.created_at >= s.every * 3600_000 : ms - p.last_run_at >= s.every * 3600_000 - 30_000;
     const l = local(ms, p.tz);
     if (`${l.hh}:${l.mm}` !== s.at) return false;
@@ -366,6 +368,7 @@ function install(deps) {
   function nextRun(p) {
     if (!p.enabled) return null;
     const s = JSON.parse(p.schedule);
+    if (s.type === 'new_device') return null;
     if (s.type === 'hours') return (p.last_run_at || p.created_at) + s.every * 3600_000;
     const start = Math.ceil(Date.now() / 60_000) * 60_000;
     for (let t = start; t < start + 32 * 86400_000; t += 60_000) {
@@ -383,12 +386,24 @@ function install(deps) {
     expire(ms);
     for (const p of db.all('SELECT * FROM script_policies WHERE enabled = 1')) {
       try {
+        if (JSON.parse(p.schedule).type === 'new_device') { onboard(p); continue; }
         if (!due(p, ms)) continue;
         const s = db.get('SELECT * FROM scripts WHERE id = ?', p.script_id);
         db.run('UPDATE script_policies SET last_key = ?, last_run_at = ? WHERE id = ?', localKey(ms, p.tz), ms, p.id);
         if (s) queue(s, JSON.parse(p.targets), `automation: ${p.name}`, p.id, policyArgs(p.id));
       } catch (e) { console.error(`automation ${p.name}:`, e.message); }
     }
+  }
+  // "When a new device first checks in": once per device that joined after the automation was saved
+  // (and reported its OS, so we know which script types fit).
+  function onboard(p) {
+    const s = db.get('SELECT * FROM scripts WHERE id = ?', p.script_id);
+    if (!s) return;
+    const fresh = resolve(JSON.parse(p.targets)).filter((d) => d.createdAt > p.created_at && d.os && fits(s.shell, d.os)
+      && !db.get('SELECT 1 FROM script_runs WHERE policy_id = ? AND node_id = ?', p.id, d.id));
+    if (!fresh.length) return;
+    queue(s, { nodeIds: fresh.map((d) => d.id) }, `automation: ${p.name}`, p.id, policyArgs(p.id));
+    db.run('UPDATE script_policies SET last_run_at = ? WHERE id = ?', U.now(), p.id);
   }
   // Runs that can no longer happen.
   function expire(ms = Date.now()) {

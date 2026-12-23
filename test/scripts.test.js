@@ -10,13 +10,13 @@ const { spawn } = require('node:child_process');
 const { createApp } = require('../server/app');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-scripts-'));
-let app, base, agentProc;
+let app, base, agentProc, agent2;
 test.before(async () => {
   app = createApp({ dbPath: ':memory:', allowSignup: true });
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
 });
-test.after(() => { agentProc?.kill(); app.server.close(); app.server.closeAllConnections?.(); });
+test.after(() => { agentProc?.kill(); agent2?.kill(); app.server.close(); app.server.closeAllConnections?.(); });
 function browser() {
   let cookie = '';
   const call = async (method, p, body) => {
@@ -138,6 +138,28 @@ test('automations: run on schedule in their time zone, once per slot; weekly and
   assert.equal((await owner.del(`/api/automation/scripts/${script.id}`)).status, 400);
   for (const p of [daily, weekly, monthly]) assert.equal((await owner.del(`/api/automation/policies/${p.id}`)).status, 200);
   assert.equal((await owner.del(`/api/automation/scripts/${script.id}`)).status, 200);
+});
+
+test('automation "when a new device first checks in": runs once on each new device, not on old ones', async () => {
+  const s = (await owner.post('/api/automation/scripts', { name: 'Onboard', shell: 'bash', body: 'echo onboarded $1', defaultArgs: 'yes' })).data;
+  const pol = (await owner.post('/api/automation/policies', { name: 'New devices', scriptId: s.id, targets: { tenantIds: [acme] }, schedule: { type: 'new_device' }, tz: 'UTC' })).data;
+  assert.equal(pol.schedule.type, 'new_device');
+  assert.equal(pol.next, null);
+  app.automation.tick();
+  assert.equal((await owner.get(`/api/automation/runs?policyId=${pol.id}`)).data.length, 0, 'devices that were already there are left alone');
+  const key = (await owner.post(`/api/t/${acme}/keys`, {})).data.key;
+  agent2 = spawn(process.execPath, [path.join(__dirname, '..', 'agent', 'meshgate-agent.js'), 'up', '--server', base, '--auth-key', key, '--hostname', 'acme-new',
+    '--dry-run', '--scripts-in-dry-run', '--state-dir', path.join(tmp, 'agent2'), '--no-metrics', '--no-backup', '--no-network-scan'], { stdio: 'ignore' });
+  const dev = await waitFor(async () => (await owner.get('/api/automation')).data.devices.find((d) => d.name === 'acme-new' && d.os && d.agentVersion));
+  app.automation.tick();
+  app.automation.tick();
+  const runs = (await owner.get(`/api/automation/runs?policyId=${pol.id}`)).data;
+  assert.equal(runs.length, 1, 'once');
+  assert.equal(runs[0].nodeId, dev.id);
+  const done = await waitFor(async () => (await owner.get(`/api/automation/runs?policyId=${pol.id}`)).data.find((x) => x.finishedAt));
+  assert.equal(done.status, 'success');
+  assert.match((await owner.get(`/api/automation/runs/${done.id}`)).data.output, /onboarded yes/);
+  await owner.del(`/api/automation/policies/${pol.id}`);
 });
 
 test('a queued run can be canceled; the agent then skips it', async () => {
