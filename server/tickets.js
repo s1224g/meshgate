@@ -49,6 +49,41 @@ function install(deps) {
     if (!role) return false;
     return ROLE_RANK[role] >= ROLE_RANK.admin || t.requester_user_id === user.id || t.requester_email.toLowerCase() === user.email.toLowerCase();
   }
+  // ---------- work timers ----------
+  function timerOf(ticketId, userId) {
+    const r = db.get('SELECT * FROM ticket_timers WHERE ticket_id = ? AND user_id = ?', ticketId, userId);
+    if (!r) return { running: false, seconds: 0, startedAt: null };
+    return { running: !!r.started_at, seconds: r.acc_seconds + (r.started_at ? Math.floor((U.now() - r.started_at) / 1000) : 0), startedAt: r.started_at, accSeconds: r.acc_seconds, at: U.now() };
+  }
+  function setTimer(ticketId, userId, startedAt, acc) {
+    if (!startedAt && !acc) db.run('DELETE FROM ticket_timers WHERE ticket_id = ? AND user_id = ?', ticketId, userId);
+    else db.run(`INSERT INTO ticket_timers (ticket_id, user_id, started_at, acc_seconds, updated_at) VALUES (?,?,?,?,?)
+      ON CONFLICT (ticket_id, user_id) DO UPDATE SET started_at = excluded.started_at, acc_seconds = excluded.acc_seconds, updated_at = excluded.updated_at`, ticketId, userId, startedAt, acc, U.now());
+  }
+  // start | pause | reset | adopt (a timer kept in this browser before timers moved to the server)
+  route('PUT', '/api/tickets/:id/timer', ({ req, p, body }) => {
+    const user = requireUser(req);
+    const t = getTicket(user, p.id);
+    if (!isTech(user, t.tenant_id)) throw new HttpError(403, 'only technicians time their work');
+    const cur = timerOf(t.id, user.id), now = U.now();
+    const max = 7 * 86400;
+    if (body.action === 'start') { if (!cur.running) setTimer(t.id, user.id, now, cur.seconds); }
+    else if (body.action === 'pause') { if (cur.running) setTimer(t.id, user.id, null, Math.min(cur.seconds, max)); }
+    else if (body.action === 'reset') setTimer(t.id, user.id, null, 0);
+    else if (body.action === 'adopt') {
+      const secs = Math.min(Math.max(Math.round(+body.seconds) || 0, 0), max);
+      if (!cur.seconds && !cur.running && (secs || body.running)) setTimer(t.id, user.id, body.running ? now : null, secs);
+    } else throw bad('action must be start, pause or reset');
+    return timerOf(t.id, user.id);
+  });
+  // My timers that have time on them (running first), for the reminder in the menu.
+  route('GET', '/api/timers', ({ req }) => {
+    const user = requireUser(req);
+    return db.all(`SELECT x.ticket_id, t.number, t.subject, t.tenant_id FROM ticket_timers x JOIN tickets t ON t.id = x.ticket_id WHERE x.user_id = ?
+      ORDER BY (x.started_at IS NULL), x.updated_at DESC LIMIT 10`, user.id)
+      .map((r) => ({ ticketId: r.ticket_id, number: r.number, subject: r.subject, tenantId: r.tenant_id, ...timerOf(r.ticket_id, user.id) }));
+  });
+
   function getTicket(user, id) {
     const t = db.get('SELECT t.*, n.name AS tenant_name FROM tickets t JOIN tenants n ON n.id = t.tenant_id WHERE t.id = ?', id);
     if (!t || !canSee(user, t)) throw new HttpError(404, 'ticket not found');
@@ -266,7 +301,7 @@ function install(deps) {
       .map((f) => ({ id: f.id, name: f.name, type: f.type, size: f.size, internal: !!f.internal, by: f.uploaded_by, at: f.created_at }));
     const time = tech ? db.all('SELECT * FROM ticket_time WHERE ticket_id = ? ORDER BY started_at', t.id).map(publicTime) : [];
     if (tech) markRead(t.id, user.id);
-    return { ticket: publicTicket(t, tech), comments, files, time, workSeconds: tech ? workSeconds(t.id) : undefined, tech, technicians: tech ? technicians() : [], groups: tech ? groups() : [], rates: tech ? laborRates() : [] };
+    return { ticket: publicTicket(t, tech), comments, files, time, workSeconds: tech ? workSeconds(t.id) : undefined, timer: tech ? timerOf(t.id, user.id) : undefined, tech, technicians: tech ? technicians() : [], groups: tech ? groups() : [], rates: tech ? laborRates() : [] };
   });
 
   route('PATCH', '/api/tickets/:id', ({ req, p, body }) => {

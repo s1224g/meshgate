@@ -727,3 +727,8 @@ main.tkp-main { max-width: none; padding: 18px 22px 30px; }
 .pick-row { display: flex; align-items: center; gap: 12px; width: 100%; background: none; border: 0; border-bottom: 1px solid var(--soft); border-radius: 0; padding: 10px 12px; color: var(--ink); cursor: pointer; }
 .pick-row:hover { background: var(--soft); }
 .pick-row:last-child { border-bottom: 0; }
+.timers { margin: 8px 0; display: flex; flex-direction: column; gap: 4px; }
+.timer-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; background: rgba(255,255,255,.06); color: #cbd5e1; font-size: 12.5px; text-decoration: none; }
+.timer-row:hover { background: rgba(255,255,255,.12); color: #fff; text-decoration: none; }
+.timer-row.on { background: rgba(34,165,89,.18); color: #d1fae5; }
+.timer-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

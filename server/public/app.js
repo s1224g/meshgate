@@ -191,6 +191,26 @@ function choosePasswordPage() {
   cur.focus();
 }
 
+// Your ticket timers, in the menu: running ones count up; click to open the ticket.
+const timersBox = h('div', { class: 'timers' });
+let timersTick = null;
+async function refreshTimers() {
+  let list = [];
+  try { list = await api('GET', '/api/timers'); } catch { list = []; }
+  const got = Date.now();
+  clearInterval(timersTick);
+  const rows = list.slice(0, 3).map((x) => {
+    const t = h('span', { class: 'mono' });
+    const show = () => { t.textContent = fmtDur(timerSecs(x, got)); };
+    show();
+    return { x, t, show };
+  });
+  timersBox.replaceChildren(...rows.map(({ x, t }) => h('a', { class: `timer-row ${x.running ? 'on' : ''}`, href: `#/t/${state.tenant?.id || state.me.provider?.id}/ticket/${x.ticketId}`, title: `#${x.number} ${x.subject}` },
+    h('span', { class: 'timer-ico' }, x.running ? '⏱' : '⏸'), h('span', { class: 'timer-name' }, `#${x.number} ${x.subject}`), t)));
+  timersBox.style.display = rows.length ? '' : 'none';
+  if (rows.some((r) => r.x.running)) timersTick = setInterval(() => { if (!timersBox.isConnected) return; for (const r of rows) if (r.x.running) r.show(); }, 1000);
+}
+
 // ---------- shell ----------
 // Provider staff work from one menu (Dashboard … Reports); a customer opens in its own frame with tabs.
 const isStaff = () => !!state.me.provider && (!!state.me.provider.staff || !!state.me.user.superadmin);
@@ -238,9 +258,11 @@ async function shell(tid, page, fn) {
       h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Command Center'),
       picker ? h('div', { class: 'orgpick' }, picker) : !staff && t ? h('div', { class: 'orgpick' }, h('div', { class: 'orgname' }, t.name), t.managedBy && h('div', { class: 'managed' }, `Managed by ${t.managedBy}`)) : null,
       tid && (staff ? staffNav(t, tid, page, framed) : customerNav(t, tid, page, admin)),
+      staff ? timersBox : null,
       h('div', { class: 'foot' }, h('b', {}, state.me.user.email), state.me.user.superadmin ? 'Platform admin' : t ? t.role : '',
         h('br'), h('button', { class: 'sm', onclick: action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }) }, 'Sign out'))),
     main));
+  if (staff) refreshTimers();
   if (state.me.user.mustChangePassword && page !== 'settings') {
     main.append(h('div', { class: 'secret' }, 'You are using a temporary password. ', h('a', { href: `#/t/${tid}/settings` }, 'Set your own password'), '.'));
   }
@@ -3005,12 +3027,19 @@ const dayLabel = (t) => {
   return d.toDateString() === now.toDateString() ? `Today, ${md}` : d.toDateString() === y.toDateString() ? `Yesterday, ${md}` : d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
 };
 const tkpUI = { tab: 'conversation', newest: true };
-// Work timer per ticket, kept in this browser: { start (running since), acc (seconds before) }.
-const tkTimer = {
-  get(id) { try { return JSON.parse(localStorage.getItem(`tktimer:${id}`)) || { start: null, acc: 0 }; } catch { return { start: null, acc: 0 }; } },
-  set(id, v) { try { if (!v.start && !v.acc) localStorage.removeItem(`tktimer:${id}`); else localStorage.setItem(`tktimer:${id}`, JSON.stringify(v)); } catch { /* private mode */ } },
-  secs(v) { return v.acc + (v.start ? Math.floor((Date.now() - v.start) / 1000) : 0); },
-};
+// Work timer per ticket and technician, kept on the server (it follows you between computers and phones).
+// t: { running, seconds } as the server sent it; got: when it arrived here.
+const timerSecs = (t, got) => (t ? t.seconds + (t.running ? Math.floor((Date.now() - got) / 1000) : 0) : 0);
+// A timer from before, kept in this browser: hand it to the server once.
+async function adoptLocalTimer(id) {
+  let v = null;
+  try { v = JSON.parse(localStorage.getItem(`tktimer:${id}`)); } catch { /* none */ }
+  if (!v) return null;
+  const secs = v.acc + (v.start ? Math.floor((Date.now() - v.start) / 1000) : 0);
+  const r = await api('PUT', `/api/tickets/${id}/timer`, { action: 'adopt', seconds: secs, running: !!v.start }).catch(() => null);
+  try { localStorage.removeItem(`tktimer:${id}`); } catch { /* private mode */ }
+  return r;
+}
 
 async function ticketPage(main, t) {
   const id = state.routeArg;
@@ -3020,7 +3049,10 @@ async function ticketPage(main, t) {
   const err = h('div');
   const head = h('div', { class: 'tkp-head' }), tabsEl = h('div', { class: 'tkp-tabs' }), feed = h('div', { class: 'tkp-feed' }), side = h('aside', { class: 'tkp-side' });
   const closed = (k) => ['resolved', 'closed'].includes(k.status);
-  async function refresh() { d = await api('GET', `/api/tickets/${id}`); draw(); }
+  let timerGot = Date.now();
+  async function refresh() { d = await api('GET', `/api/tickets/${id}`); timerGot = Date.now(); draw(); }
+  if (d.tech) { const adopted = await adoptLocalTimer(id); if (adopted) { d.timer = adopted; timerGot = Date.now(); } }
+  const timerDo = (act) => action(async () => { d.timer = await api('PUT', `/api/tickets/${id}/timer`, { action: act }); timerGot = Date.now(); draw(); refreshTimers(); }, err);
   const update = (patch, msg) => action(async () => { await api('PATCH', `/api/tickets/${id}`, patch); if (msg) toast(msg); await refresh(); }, err);
   const nodes = d.tech ? await api('GET', `/api/t/${d.ticket.tenantId}/nodes`).catch(() => []) : [];
 
@@ -3105,14 +3137,15 @@ async function ticketPage(main, t) {
     const overdue = k.dueAt && k.dueAt < Date.now() && !closed(k);
     const due = (() => { const x = h('input', { type: 'datetime-local', class: 'tkp-sel', value: k.dueAt ? new Date(k.dueAt - new Date(k.dueAt).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '' });
       x.addEventListener('change', () => update({ dueAt: x.value ? new Date(x.value).getTime() : null })()); return x; })();
-    const tm = tkTimer.get(id);
+    const tm = d.timer || { running: false, seconds: 0 };
+    const tmSecs = timerSecs(tm, timerGot);
     const billable = d.time.filter((x) => x.billable).reduce((n, x) => n + x.seconds, 0);
     side.replaceChildren(...[
       d.tech ? h('div', { class: 'tkp-timer' }, avatar(state.me.user.name || state.me.user.email, 'sm'),
         h('div', { class: 'tkp-timerbox' }, h('span', { title: 'Work timer (kept in this browser)' }, '⏱'), timerTxt,
-          h('button', { class: 'tkp-ib', title: tm.start ? 'Pause the timer' : 'Start the timer', onclick: () => { const v = tkTimer.get(id); tkTimer.set(id, v.start ? { start: null, acc: tkTimer.secs(v) } : { start: Date.now(), acc: v.acc }); draw(); } }, tm.start ? '⏸' : '▶'),
-          h('button', { class: 'tkp-ib', title: 'Save the timer as a time entry (or add one)', onclick: () => { const v = tkTimer.get(id); timeEntryModal(id, d, null, tkTimer.secs(v) || null); } }, '+'),
-          tkTimer.secs(tm) ? h('button', { class: 'tkp-ib', title: 'Reset the timer', onclick: () => { if (confirm('Reset the timer to 0?')) { tkTimer.set(id, { start: null, acc: 0 }); draw(); } } }, '↺') : null)) : null,
+          h('button', { class: 'tkp-ib', title: tm.running ? 'Pause the timer' : 'Start the timer', onclick: timerDo(tm.running ? 'pause' : 'start') }, tm.running ? '⏸' : '▶'),
+          h('button', { class: 'tkp-ib', title: 'Save the timer as a time entry (or add one)', onclick: () => timeEntryModal(id, d, null, timerSecs(d.timer, timerGot) || null) }, '+'),
+          tmSecs ? h('button', { class: 'tkp-ib', title: 'Reset the timer', onclick: (e) => { if (confirm('Reset the timer to 0?')) timerDo('reset')(e); } }, '↺') : null)) : null,
       h('h2', { class: 'tkp-h' }, 'Overview'),
       h('div', { class: 'tkp-req' }, avatar(k.requester.name || k.requester.email, 'lg'),
         h('div', {}, k.requester.email ? h('a', { href: `mailto:${k.requester.email}` }, k.requester.name || k.requester.email) : h('b', {}, k.requester.name || '—'),
@@ -3149,10 +3182,10 @@ async function ticketPage(main, t) {
           h('button', { class: 'sm ghost', title: 'Edit', onclick: () => timeEntryModal(id, d, x) }, '✎'),
           h('button', { class: 'sm ghost', title: 'Delete', onclick: action(async () => { if (!confirm('Delete this time entry?')) return; await api('DELETE', `/api/tickets/${id}/time/${x.id}`); await refresh(); }, err) }, '✕')))] : null,
       !d.tech ? h('div', { style: 'margin-top:14px' }, closed(k) ? h('button', { onclick: update({ status: 'open' }) }, 'Reopen') : h('button', { onclick: update({ status: 'resolved' }) }, 'Mark as solved')) : null].flat(2).filter(Boolean));
-    const showTimer = () => { const v = tkTimer.get(id); timerTxt.textContent = fmtDur(tkTimer.secs(v)); };
+    const showTimer = () => { timerTxt.textContent = fmtDur(timerSecs(d.timer, timerGot)); };
     showTimer();
     clearInterval(tick);
-    if (tm.start) tick = setInterval(() => { if (!timerTxt.isConnected) { clearInterval(tick); return; } showTimer(); }, 1000);
+    if (tm.running) tick = setInterval(() => { if (!timerTxt.isConnected) { clearInterval(tick); return; } showTimer(); }, 1000);
   }
   function moveModal() {
     const e2 = h('div');
@@ -3223,7 +3256,7 @@ function timeEntryModal(ticketId, d, entry = null, presetSec = null) {
     const body = { seconds: sec, startAt: start, note: note.value, billable: billable.checked, rateId: billable.checked ? rate.value : undefined, userId: tech.value };
     if (entry) await api('PATCH', `/api/tickets/${ticketId}/time/${entry.id}`, body); else await api('POST', `/api/tickets/${ticketId}/time`, body);
     toast(entry ? 'Time entry saved' : 'Time entry added');
-    if (presetSec) tkTimer.set(ticketId, { start: null, acc: 0 }); // the timer became this entry
+    if (presetSec) { await api('PUT', `/api/tickets/${ticketId}/timer`, { action: 'reset' }).catch(() => {}); refreshTimers(); } // the timer became this entry
     closeModal(); if (state.ticketRefresh) await state.ticketRefresh(); else ticketModal(ticketId);
   }, err);
   openModal(entry ? 'Edit time entry' : 'Add time entry', err,
