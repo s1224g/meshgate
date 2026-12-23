@@ -226,6 +226,23 @@ rt.listenOrExplain(server, port, undefined, async () => {
   const ps = await call('POST', '/api/software', { name: 'SBS desktop shortcuts', version: '2.1', vendor: 'SBS', category: 'SBS tools', installArgs: '-Company SBS' });
   await fetch(`${base}/api/software/${ps.id}/file?name=sbs-shortcuts.ps1`, { method: 'PUT', headers: { 'x-meshgate': '1', cookie, 'content-type': 'application/octet-stream' }, body: 'param([string]$Company)\r\nWrite-Output "Shortcuts for $Company"\r\n' });
   await call('POST', '/api/software', { tenantId: globex, name: 'Globex POS client', version: '8.4', vendor: 'NCR', category: 'Line of business', source: 'url', url: 'https://downloads.example.com/globex/pos-client-8.4.exe', kind: 'exe', installArgs: '/S', uninstallCmd: '"C:\\Program Files\\POS\\uninstall.exe" /S' });
+  // IT documentation for Globex (demo values).
+  {
+    const types = (await call('GET', '/api/docs/types')).types;
+    const T = (n) => types.find((x) => x.name === n).id;
+    const opts = await call('GET', `/api/docs/options/${globex}`);
+    const vfw = opts.password.find((x) => x.name === 'Globex firewall');
+    const soon = (d) => new Date(Date.now() + d * 86400_000).toISOString().slice(0, 10);
+    const fwDoc = await call('POST', '/api/docs', { tenantId: globex, typeId: T('Firewall / router'), values: { make_model: 'FortiGate 60F', mgmt_url: 'https://10.20.0.1:4443', admin_login: vfw?.id, firmware: '7.4.3', wan_ips: '203.0.113.10/29', lan_ip: '10.20.0.1', license_expires: soon(24) } });
+    await call('POST', '/api/docs', { tenantId: globex, typeId: T('Internet / ISP'), values: { provider: 'Verizon Fios Business', account: '4401-88213', type: 'Fiber', down: 940, up: 880, static_ips: '203.0.113.10–14 /29', support_phone: '(800) 837-4966', cost: 249, contract_end: soon(140), location: 'Main store' }, related: [{ target: 'doc', id: fwDoc.id }] });
+    await call('POST', '/api/docs', { tenantId: globex, typeId: T('Wi-Fi network'), values: { ssid: 'GLOBEX-STAFF', security: 'WPA2/WPA3-Personal', passphrase: 'Demo-WiFi-Pass-2026', vlan: '20', guest: false } });
+    await call('POST', '/api/docs', { tenantId: globex, typeId: T('Wi-Fi network'), values: { ssid: 'Globex-Guest', security: 'WPA2-Personal', passphrase: 'welcome-guest', vlan: '30', guest: true } });
+    await call('POST', '/api/docs', { tenantId: globex, typeId: T('Domain & DNS'), values: { domain: 'globex.example', registrar: 'Cloudflare', dns_host: 'Cloudflare', nameservers: 'ada.ns.cloudflare.com\nbob.ns.cloudflare.com', expires: soon(11), auto_renew: true, ssl_issuer: "Let's Encrypt", ssl_expires: soon(52) } });
+    await call('POST', '/api/docs', { tenantId: globex, typeId: T('Microsoft 365 tenant'), values: { tenant_name: 'globexcorp', tenant_id: '8f2c1d4e-0000-4a5b-9c7d-1234567890ab', primary_domain: 'globex.example', admin_url: 'https://admin.microsoft.com', licenses: '12 × Business Premium\n2 × Exchange Online Plan 1', mfa: true, policy: 'Conditional Access', gdap: true, renewal: soon(200) } });
+    await call('POST', '/api/docs', { tenantId: globex, typeId: T('Email & mail flow'), values: { platform: 'Microsoft 365', domains: 'globex.example', spf: 'v=spf1 include:spf.protection.outlook.com -all', dkim: true, dmarc: 'quarantine', filter: 'Microsoft Defender for Office 365' } });
+    await call('POST', '/api/docs', { tenantId: globex, typeId: T('Line-of-business app'), values: { name: 'NCR Counterpoint POS', vendor: 'NCR', version: '8.6', license_key: 'DEMO-1234-5678', seats: 3, support: '(800) 555-0199', renewal: soon(75) } });
+    await call('POST', '/api/docs', { tenantId: globex, typeId: T('Vendor'), values: { name: 'NCR', account: 'GLX-20931', website: 'https://www.ncr.com', support_phone: '(800) 555-0199', rep: 'Jamie Ortiz' } });
+  }
   // Prices, with DriveStrike as one of your own add-ons.
   const pr = await call('PUT', '/api/billing/prices', { prices: { vpn: 2, remote: 3, backup: 4, storage: 0.05, network: 3 }, addons: [{ name: 'DriveStrike', price: 2.5, unit: 'device' }] });
   await call('PUT', `/api/billing/customers/${globex}`, { overrides: { remote: { price: 2.5 } } });
