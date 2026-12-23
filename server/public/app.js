@@ -4478,6 +4478,7 @@ async function vaultPage(main, t, ctx) {
     ctx.main ? 'Encrypted credentials for every customer and for SBS. Every view and copy is logged.' : `${ctx.tenant.name}’s credentials, plus the global ones. Technicians only.`,
     h('button', { onclick: () => vaultLogModal(ctx) }, 'Access log'),
     h('button', { onclick: () => vaultImportModal(defScope) }, 'Import'),
+    st.canExport ? h('button', { onclick: () => vaultExportModal(ctx) }, 'Export') : null,
     h('button', { title: 'Lock the vault now', onclick: action(async () => { await api('POST', '/api/vault/lock'); render(); }) }, '🔒 Lock'),
     h('button', { class: 'primary', onclick: () => vaultEditModal(null, defScope, d.folders) }, '+ Add item')));
   const q = h('input', { type: 'search', placeholder: 'Search names, usernames, addresses, folders', value: vaultUI.q, style: 'max-width:320px' });
@@ -4605,7 +4606,7 @@ async function vaultViewModal(it, ctx, folders) {
   const { log } = await api('GET', `/api/vault/log?item=${it.id}`);
   logBox.append(h('h3', { style: 'margin-top:16px' }, 'Recent activity'), h('div', { class: 'vault-hist' }, log.slice(0, 8).map((l) => h('div', { class: 'sub' }, `${fmtDate(l.at)} · ${l.actor} · ${vaultAction(l)}`))));
 }
-const vaultAction = (l) => ({ reveal: `viewed ${l.field}`, copy: `copied ${l.field}`, change: `changed ${l.field}`, edit: 'edited', create: 'added', delete: 'deleted', import: 'imported', unlock: 'unlocked the vault', unlock_failed: 'wrong vault password' }[l.action] || l.action);
+const vaultAction = (l) => ({ reveal: `viewed ${l.field}`, copy: `copied ${l.field}`, change: `changed ${l.field}`, edit: 'edited', create: 'added', delete: 'deleted', import: 'imported', unlock: 'unlocked the vault', unlock_failed: 'wrong vault password', export: 'exported', export_failed: 'export: wrong password' }[l.action] || l.action);
 
 function genPassword({ length = 20, upper = true, lower = true, digits = true, symbols = true, simple = true }) {
   const sets = [lower && 'abcdefghijkmnpqrstuvwxyz' + (simple ? '' : 'lo'), upper && 'ABCDEFGHJKLMNPQRSTUVWXYZ' + (simple ? '' : 'IO'), digits && '23456789' + (simple ? '' : '01'), symbols && '!@#$%^&*-_=+?'].filter(Boolean);
@@ -4686,7 +4687,7 @@ async function vaultLogModal(ctx) {
     log.length ? h('div', { class: 'tablewrap', style: 'max-height:60vh;overflow:auto' }, h('table', {},
       h('thead', {}, h('tr', {}, ['When', 'Who', 'What', 'Item', 'From'].map((x) => h('th', {}, x)))),
       h('tbody', {}, log.map((l) => h('tr', {}, h('td', { class: 'sub', style: 'white-space:nowrap' }, fmtDate(l.at)), h('td', {}, l.actor),
-        h('td', {}, l.action === 'unlock_failed' ? h('span', { class: 'chip bad' }, vaultAction(l)) : vaultAction(l)),
+        h('td', {}, /_failed$/.test(l.action) ? h('span', { class: 'chip bad' }, vaultAction(l)) : l.action === 'export' ? h('span', { class: 'chip warn' }, vaultAction(l)) : vaultAction(l)),
         h('td', {}, l.item || '—', l.customer ? h('div', { class: 'sub' }, l.customer) : null), h('td', { class: 'sub mono' }, l.ip)))))) : h('div', { class: 'empty' }, 'Nothing yet.'));
   modal.classList.add('wide');
   modal.addEventListener('close', () => modal.classList.remove('wide'), { once: true });
@@ -4720,10 +4721,10 @@ function vaultImportModal(defScope) {
     const head = (rows.shift() || []).map((x) => x.trim().toLowerCase());
     const col = (...names) => names.map((n) => head.indexOf(n)).find((i) => i >= 0);
     const c = { url: col('url', 'website', 'login_uri'), username: col('username', 'login_username', 'user name', 'login'), password: col('password', 'login_password'), totp: col('totp', 'login_totp', 'otpauth'),
-      notes: col('extra', 'notes', 'note'), name: col('name', 'title'), folder: col('grouping', 'folder', 'group') };
+      notes: col('extra', 'notes', 'note'), name: col('name', 'title'), folder: col('grouping', 'folder', 'group'), kind: col('type') };
     if (c.name == null && c.url == null) { info.textContent = 'That file has no name or url column — is it a LastPass CSV export?'; return; }
     const get = (r, k) => (c[k] == null ? '' : r[c[k]] || '');
-    items = rows.map((r) => ({ url: get(r, 'url'), username: get(r, 'username'), password: get(r, 'password'), totp: get(r, 'totp'), notes: get(r, 'notes'), name: get(r, 'name'), folder: get(r, 'folder') }));
+    items = rows.map((r) => ({ url: get(r, 'url'), username: get(r, 'username'), password: get(r, 'password'), totp: get(r, 'totp'), notes: get(r, 'notes'), name: get(r, 'name'), folder: get(r, 'folder'), kind: get(r, 'kind') }));
     info.textContent = `${items.length} item${items.length === 1 ? '' : 's'} found. Folders: ${[...new Set(items.map((x) => x.folder).filter(Boolean))].slice(0, 8).join(', ') || 'none'}.`;
   }, err));
   openModal('Import passwords', err,
@@ -4738,6 +4739,31 @@ function vaultImportModal(defScope) {
       if (r.skipped.length) setTimeout(() => alertList('Some items need a look', r.skipped), 50);
       render();
     }, err) }, 'Import')));
+}
+function vaultExportModal(ctx) {
+  const err = h('div');
+  const scopeSel = h('select', {}, ctx.main ? [h('option', { value: 'all', selected: vaultUI.scope === 'all' }, 'Everything (global and every customer)'), h('option', { value: 'global', selected: vaultUI.scope === 'global' }, 'Global only')] : null,
+    kbCustomers().map((c) => h('option', { value: c.id, selected: (ctx.main ? vaultUI.scope : ctx.tenant.id) === c.id }, c.name)));
+  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Your Command Center password' });
+  const run = action(async () => {
+    const res = await fetch('/api/vault/export', { method: 'POST', headers: { 'content-type': 'application/json', 'x-meshgate': '1' }, body: JSON.stringify({ scope: scopeSel.value, password: pw.value }) });
+    if (res.status === 423) { closeModal(); render(); return; }
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `export failed (${res.status})`);
+    const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '')?.[1] || 'vault.csv';
+    const url = URL.createObjectURL(await res.blob());
+    const a = h('a', { href: url, download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    closeModal(); toast('Exported — keep that file somewhere safe');
+  }, err);
+  pw.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
+  openModal('Export passwords', err,
+    h('div', { class: 'secret' }, h('b', {}, 'The file holds every password, note and 2FA key in plain text. '), 'Store it encrypted (or delete it when you’re done). The export is recorded in the access log and audit log.'),
+    h('div', { class: 'field', style: 'margin-top:10px' }, h('label', {}, 'What to export'), scopeSel),
+    h('div', { class: 'field' }, h('label', {}, 'Confirm with your password'), pw),
+    h('p', { class: 'sub' }, 'LastPass CSV format (plus customer and type columns), so it imports into LastPass, Bitwarden, 1Password or back into this vault.'),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: run }, 'Export CSV'), h('button', { onclick: closeModal }, 'Cancel')));
+  setTimeout(() => pw.focus(), 0);
 }
 function alertList(title, lines) { openModal(title, h('ul', {}, lines.slice(0, 100).map((l) => h('li', {}, l)))); }
 
