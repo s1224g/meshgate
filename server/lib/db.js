@@ -475,6 +475,15 @@ CREATE TABLE IF NOT EXISTS ticket_substatus (
   substatus TEXT NOT NULL
 );
 -- When each technician last looked at a ticket (Read / Unread).
+-- Each technician's work timer on a ticket, kept here so it follows them between computers and phones.
+CREATE TABLE IF NOT EXISTS ticket_timers (
+  ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  started_at INTEGER,                 -- running since (null: paused)
+  acc_seconds INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (ticket_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS ticket_reads (
   ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

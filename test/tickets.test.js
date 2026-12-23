@@ -41,13 +41,13 @@ async function enroll(b, tid, name, features) {
 }
 const waitFor = async (fn, ms = 15000) => { const t0 = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t0 > ms) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 150)); } };
 
-let owner, tech, junior, sbs, acme, acmeAdmin, acmeUser, pcA, pcB;
+let owner, tech, junior, sbs, acme, acmeAdmin, acmeUser, pcA, pcB, techPw;
 test('setup: SBS is the provider; Acme Dental is a customer with its own logins', async () => {
   owner = browser();
   sbs = (await owner.post('/api/auth/signup', { email: 'scott@sbsva.com', password: 'password-123', orgName: 'Small Business Solutions' })).data.tenantId;
   const t1 = (await owner.post(`/api/t/${sbs}/members`, { email: 'tech@sbsva.com', role: 'admin' })).data.tempPassword;
   const t2 = (await owner.post(`/api/t/${sbs}/members`, { email: 'junior@sbsva.com', role: 'member' })).data.tempPassword;
-  tech = await login('tech@sbsva.com', t1); junior = await login('junior@sbsva.com', t2);
+  techPw = t1; tech = await login('tech@sbsva.com', t1); junior = await login('junior@sbsva.com', t2);
   assert.equal((await owner.put('/api/platform/provider', { tenantId: sbs })).status, 200);
   acme = (await owner.post('/api/tenants', { name: 'Acme Dental' })).data.id;
   const a1 = (await owner.post(`/api/t/${acme}/members`, { email: 'office@acme.com', role: 'admin' })).data.tempPassword;
@@ -470,4 +470,31 @@ test('customer logos: admins upload pictures (never SVG); the ticket list and cu
   assert.ok(raw, 'served');
   assert.equal((await tech.del(`/api/t/${acme}/logo`)).status, 200);
   assert.equal((await tech.get(`/api/t/${acme}`)).data.logo, null);
+});
+
+test('ticket work timer: kept on the server per technician, so it follows them to another device', async () => {
+  const id = t1.id;
+  assert.equal((await tech.put(`/api/tickets/${id}/timer`, { action: 'reset' })).status, 200);
+  let r = await tech.put(`/api/tickets/${id}/timer`, { action: 'start' });
+  assert.equal(r.data.running, true);
+  app.db.run('UPDATE ticket_timers SET started_at = started_at - 90000 WHERE ticket_id = ?', id); // 90 seconds later
+  // The same technician on another device sees the same timer.
+  const phone = await login('tech@sbsva.com', techPw);
+  const there = (await phone.get(`/api/tickets/${id}`)).data.timer;
+  assert.equal(there.running, true);
+  assert.ok(there.seconds >= 90);
+  r = await phone.put(`/api/tickets/${id}/timer`, { action: 'pause' });
+  assert.equal(r.data.running, false);
+  assert.ok(r.data.seconds >= 90 && r.data.seconds < 120);
+  const mine = (await tech.get('/api/timers')).data;
+  assert.ok(mine.some((x) => x.ticketId === id && x.number === t1.number && !x.running));
+  // Customers can't time work; a timer from before (kept in one browser) is adopted only when there is none.
+  assert.equal((await acmeUser.put(`/api/tickets/${id}/timer`, { action: 'start' })).status, 403);
+  assert.ok((await tech.put(`/api/tickets/${id}/timer`, { action: 'adopt', seconds: 5000 })).data.seconds < 200, 'not over an existing timer');
+  await tech.put(`/api/tickets/${id}/timer`, { action: 'reset' });
+  assert.equal((await tech.get(`/api/tickets/${id}`)).data.timer.seconds, 0);
+  assert.equal((await tech.put(`/api/tickets/${id}/timer`, { action: 'adopt', seconds: 600, running: false })).data.seconds, 600);
+  await tech.put(`/api/tickets/${id}/timer`, { action: 'reset' });
+  assert.ok(!(await tech.get('/api/timers')).data.some((x) => x.ticketId === id));
+  assert.equal((await tech.put(`/api/tickets/${id}/timer`, { action: 'fly' })).status, 400);
 });
