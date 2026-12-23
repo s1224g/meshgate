@@ -103,5 +103,10 @@ async function blob(id) { const r = await call('GET', `data/${id}`); if (!r.ok) 
     return undefined;
   }
   if (cmd === 'prune') return undefined;
+  if (cmd === 'check') { // reads the snapshots through the REST backend; FAKE_RESTIC_CHECK_FAIL makes it report damage
+    await snapshots();
+    if (process.env.FAKE_RESTIC_CHECK_FAIL && fs.existsSync(process.env.FAKE_RESTIC_CHECK_FAIL)) die('repository contains errors');
+    return console.log('no errors were found');
+  }
   die(`fake restic: unknown command ${cmd}`);
 })().catch((e) => die(e.message));
