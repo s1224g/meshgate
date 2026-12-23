@@ -1554,6 +1554,7 @@ async function backupPage(main, t, admin) {
     }) }, 'Back up all now'),
     h('button', { class: 'primary', onclick: () => planModal(t, null, nodes) }, '+ New plan')));
   if (!d.storage) main.append(h('div', { class: 'err' }, 'Backup storage is not set up. The platform admin can connect S3-compatible storage under Settings.'));
+  else if (d.storage.health && !d.storage.health.ok) main.append(h('div', { class: 'err' }, `Backup storage is not working (checked ${ago(d.storage.health.at)}): ${d.storage.health.error}. Backups and restores fail until it is fixed in Settings → Backup storage.`));
   else if (d.storage.kind === 'disk') main.append(h('div', { class: 'secret' }, 'Backups are stored on this server\'s disk. For real use, the platform admin should connect S3-compatible storage (Backblaze B2, Wasabi, Hetzner Object Storage…) under Settings.'));
   if (!d.resticOnServer) main.append(h('div', { class: 'secret' }, 'restic is not installed on this server, so browsing, downloads and old-backup cleanup are unavailable. The hosting installer adds it.'));
 
@@ -1705,6 +1706,10 @@ async function deviceBackupView(t, m, opts = {}) {
               ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Stop backing up ${m.name} with "${p.name}"? Backups already made are kept.`)) return; await save(p, { nodeIds: p.nodeIds.filter((id) => id !== m.id) }, 'Removed from the plan'); draw(); }, err) }, 'Remove this computer from the plan')
               : h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete the plan "${p.name}"? Backups already made are kept.`)) return; await api('DELETE', `/api/t/${t.id}/backup/plans/${p.id}`); changed = true; toast('Plan deleted'); draw(); }, err) }, 'Delete plan')));
       }) : h('div', { class: 'empty' }, 'No backup plan for this computer yet.'),
+      mm.hasBackups ? h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between' },
+        h('div', {}, h('b', {}, 'Backup check'), h('div', { class: `sub ${mm.check && !mm.check.ok ? 'bad-text' : ''}` }, !mm.check ? 'Not checked yet; every computer\'s backups are checked for damage once a week.'
+          : `${mm.check.ok ? '✓' : '✕'} ${mm.check.message} · checked ${ago(mm.check.at)}`)),
+        h('button', { class: 'sm', disabled: !d.resticOnServer, onclick: action(async (e) => { e.target.textContent = 'Checking…'; const r = await api('POST', `/api/t/${t.id}/backup/machines/${m.id}/check`, {}); toast(r.ok === null ? r.message : r.ok ? 'No problems found' : `Problem found: ${r.message}`); draw(); }, err) }, 'Check now'))) : null,
       h('div', { class: 'sub' }, `Agent ${mm.agentVersion || '—'} · ${m.os || ''}`));
     } else {
       body = runs.length ? h('div', { class: 'tablewrap', style: 'max-height:55vh;overflow:auto' }, h('table', {},
@@ -2007,6 +2012,16 @@ async function backupStorageCard(main) {
     h('p', { class: 'muted small' }, s.configured ? h('span', {}, h('span', { class: 'chip ok' }, 'connected'), ` ${s.endpoint} · ${s.bucket}`)
       : 'Where every customer\'s backups are stored. Use an S3-compatible service such as Backblaze B2, Wasabi or Hetzner Object Storage. Data arrives already encrypted by each machine.'),
     !s.resticOnServer && h('div', { class: 'secret' }, 'restic is not installed on this server (needed for browsing, downloads and cleanup). The hosting installer adds it.'),
+    s.configured || s.localFallback ? (() => {
+      const hl = s.health;
+      const line = h('div', { class: `storage-health ${!hl ? '' : hl.ok ? 'ok' : 'bad'}` },
+        h('span', {}, !hl ? 'Not checked yet' : hl.ok ? `✓ Storage check passed ${ago(hl.at)} (${hl.ms} ms)` : `✕ Storage check failed ${ago(hl.at)}: ${hl.error}${hl.lastOkAt ? ` · last worked ${ago(hl.lastOkAt)}` : ''}`),
+        h('span', { class: 'sub' }, 'Checked every hour; a failure raises a critical alert.'),
+        h('button', { class: 'sm', onclick: action(async () => { const r = await api('POST', '/api/platform/backup-storage/check', {}); toast(r.ok ? 'Storage is working' : `Storage check failed: ${r.error}`); render(); }, err) }, 'Check now'));
+      const c = s.checks || {};
+      return [line, h('div', { class: 'sub', style: 'margin:6px 0 12px' }, c.n ? `Backup checks: ${c.n} computer${c.n === 1 ? '' : 's'} checked${c.bad ? `, ${c.bad} with problems (see Alerts)` : ', no problems found'}. Each computer's backups are checked for damage every week.`
+        : 'Each computer\'s backups are checked for damage every week (the first check runs within an hour).')];
+    })() : null,
     err,
     h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Endpoint'), f.endpoint), h('div', { class: 'field' }, h('label', {}, 'Region'), f.region)),
     h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Bucket'), f.bucket), h('div', { class: 'field' }, h('label', {}, 'Folder (prefix)'), f.prefix)),

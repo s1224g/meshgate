@@ -476,6 +476,13 @@ CREATE TABLE IF NOT EXISTS ticket_substatus (
 );
 -- When each technician last looked at a ticket (Read / Unread).
 -- Each technician's work timer on a ticket, kept here so it follows them between computers and phones.
+-- The last integrity check (restic check) of each computer's backups.
+CREATE TABLE IF NOT EXISTS backup_checks (
+  repo_id TEXT PRIMARY KEY,
+  checked_at INTEGER NOT NULL,
+  ok INTEGER NOT NULL,
+  message TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS ticket_timers (
   ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

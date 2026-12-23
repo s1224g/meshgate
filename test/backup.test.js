@@ -223,6 +223,50 @@ test('retention runs on the server (agents cannot delete)', async () => {
   assert.equal(snaps.length, 1, 'older snapshots forgotten by the server');
 });
 
+test('storage health: checked by writing, reading and deleting a file; a failure is a critical alert until it works again', async () => {
+  let h = await app.backup.checkStorage();
+  assert.equal(h.ok, true);
+  assert.equal(h.kind, 'disk');
+  assert.equal((await admin.get('/api/platform/backup-storage')).data.health.ok, true);
+  // Break the storage: the folder is gone and a file is in its place.
+  const store = path.join(tmp, 'store');
+  fs.renameSync(store, `${store}.bak`); fs.writeFileSync(store, 'not a folder');
+  try {
+    h = (await admin.post('/api/platform/backup-storage/check', {})).data;
+    assert.equal(h.ok, false);
+    assert.ok(h.error && h.lastOkAt);
+    const a = (await admin.get(`/api/t/${acme}/alerts`)).data.find((x) => x.key === 'backup-storage');
+    assert.ok(!a || a.severity === 'critical'); // shown to the provider (here: the first organization)
+    assert.equal(app.db.get("SELECT COUNT(*) AS n FROM mon_alerts WHERE key = 'backup-storage' AND resolved_at IS NULL").n, 1);
+    assert.equal((await admin.get(`/api/t/${acme}/backup`)).data.storage.health.ok, false);
+  } finally { fs.rmSync(store); fs.renameSync(`${store}.bak`, store); }
+  assert.equal((await admin.post('/api/platform/backup-storage/check', {})).data.ok, true);
+  assert.equal(app.db.get("SELECT COUNT(*) AS n FROM mon_alerts WHERE key = 'backup-storage' AND resolved_at IS NULL").n, 0, 'resolved when it works again');
+  assert.equal((await member.post('/api/platform/backup-storage/check', {})).status, 403);
+});
+
+test('backup checks: each computer\'s backups are checked; damage is a critical alert for that computer', async () => {
+  let r = (await admin.post(`/api/t/${acme}/backup/machines/${pcNode.id}/check`, {})).data;
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal((await admin.get(`/api/t/${acme}/backup`)).data.machines.find((x) => x.id === pcNode.id).check.ok, true);
+  const marker = path.join(tmp, 'damaged');
+  fs.writeFileSync(marker, '1');
+  process.env.FAKE_RESTIC_CHECK_FAIL = marker;
+  try {
+    r = (await admin.post(`/api/t/${acme}/backup/machines/${pcNode.id}/check`, {})).data;
+    assert.equal(r.ok, false);
+    assert.match(r.message, /contains errors/);
+    const a = (await admin.get(`/api/t/${acme}/alerts`)).data.find((x) => x.key === 'backup-check');
+    assert.equal(a.severity, 'critical');
+  } finally { fs.rmSync(marker); }
+  // The weekly sweep checks it again once it is due, and clears the alert.
+  app.db.run('UPDATE backup_checks SET checked_at = ? WHERE repo_id = ?', Date.now() - 8 * 86400_000, pcNode.id);
+  await app.backup.checkRepos();
+  assert.equal((await admin.get(`/api/t/${acme}/backup`)).data.machines.find((x) => x.id === pcNode.id).check.ok, true);
+  assert.ok(!(await admin.get(`/api/t/${acme}/alerts`)).data.some((x) => x.key === 'backup-check'));
+  assert.equal((await member.post(`/api/t/${acme}/backup/machines/${pcNode.id}/check`, {})).status, 403);
+});
+
 test('machines that miss backups get a warning; removed machines keep their backups', async () => {
   const p2 = (await admin.post(`/api/t/${acme}/backup/plans`, { name: 'Nightly', paths: [docs], schedule: { type: 'daily', at: '03:00' }, nodeIds: [] })).data;
   const key = (await admin.post(`/api/t/${acme}/keys`, {})).data.key;

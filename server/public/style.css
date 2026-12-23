@@ -732,3 +732,8 @@ main.tkp-main { max-width: none; padding: 18px 22px 30px; }
 .timer-row:hover { background: rgba(255,255,255,.12); color: #fff; text-decoration: none; }
 .timer-row.on { background: rgba(34,165,89,.18); color: #d1fae5; }
 .timer-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.storage-health { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px 12px; border-radius: 8px; background: var(--soft); margin: 4px 0; font-size: 14px; }
+.storage-health.ok { background: #ecfdf3; color: #17663a; }
+.storage-health.bad { background: #fef2f2; color: #991b1b; }
+.storage-health .sub { flex: 1; }
+.bad-text { color: var(--bad) !important; }

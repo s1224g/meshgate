@@ -236,6 +236,7 @@ function install(deps) {
       hasBackups: !!db.get('SELECT 1 FROM backup_repos WHERE id = ?', n.id) && !!ok,
       last: lastRun, lastSuccessAt: ok?.finished_at || null, state,
       storageBytes: repoBytes?.get(n.id) ?? null, agentVersion: n.agent_version || null, next: mine.length && backupOn ? nextBackup(n, mine) : null,
+      check: checkOf(n.id),
     };
   }
   // Storage per computer: from the (slow) storage listing, refreshed in the background, never awaited by a page.
@@ -251,7 +252,7 @@ function install(deps) {
     ...db.all('SELECT id, name, os, last_seen, managed, agent_version FROM nodes WHERE tenant_id = ? AND managed = 1 AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY name', tid).map((n) => machineRow(n, tid, plans, repoBytes)),
     ...orphansOf(tid, repoBytes),
   ];
-  const storageInfo = () => { const c = storageConfig(); return c ? { kind: 's3', endpoint: c.endpoint, bucket: c.bucket } : localDir ? { kind: 'disk' } : null; };
+  const storageInfo = () => { const c = storageConfig(); const hl = health(); const hh = hl && { ok: hl.ok, at: hl.at, error: hl.error }; return c ? { kind: 's3', endpoint: c.endpoint, bucket: c.bucket, health: hh } : localDir ? { kind: 'disk', health: hh } : null; };
   const latestAgent = () => { try { return /const VERSION = '([^']+)'/.exec(fs.readFileSync(path.join(__dirname, '..', 'agent', 'meshgate-agent.js'), 'utf8'))[1]; } catch { return null; } };
 
   route('GET', '/api/t/:tid/backup', ({ req, p }) => {
@@ -589,6 +590,96 @@ function install(deps) {
   }
   const resolveAlert = (nodeId, key) => db.run("UPDATE mon_alerts SET resolved_at = ?, resolved_by = 'auto' WHERE node_id = ? AND key = ? AND resolved_at IS NULL", U.now(), nodeId, key);
 
+  // ---------- storage health and backup integrity ----------
+  // Every hour: write, read back and delete a small file in the backup storage. A failure is a critical alert
+  // (for the provider) until a check passes again.
+  const checkOf = (repoId) => { const r = db.get('SELECT * FROM backup_checks WHERE repo_id = ?', repoId); return r ? { ok: !!r.ok, at: r.checked_at, message: r.message } : null; };
+  const health = () => { try { return JSON.parse(setting('backup_storage_health') || 'null'); } catch { return null; } };
+  const putSetting = (k, v) => db.run('INSERT INTO platform_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', k, v);
+  function platformAlert(key, open, message) {
+    const tid = providerId() || db.get('SELECT id FROM tenants ORDER BY created_at LIMIT 1')?.id;
+    if (!tid) return;
+    const cur = db.get('SELECT id FROM mon_alerts WHERE node_id IS NULL AND key = ? AND resolved_at IS NULL', key);
+    if (open && cur) db.run('UPDATE mon_alerts SET message = ?, updated_at = ? WHERE id = ?', message, U.now(), cur.id);
+    else if (open) db.run(`INSERT INTO mon_alerts (id, tenant_id, node_id, node_name, rule, key, severity, message, opened_at, updated_at)
+      VALUES (?,?,NULL,'Backup storage','backup',?,'critical',?,?,?)`, U.id('alr'), tid, key, message, U.now(), U.now());
+    else if (cur) db.run("UPDATE mon_alerts SET resolved_at = ?, resolved_by = 'auto' WHERE id = ?", U.now(), cur.id);
+  }
+  let storageChecking = null;
+  function checkStorage() {
+    if (storageChecking) return storageChecking;
+    storageChecking = (async () => {
+      const c = storageConfig();
+      if (!c && !localDir) return null;
+      const t0 = Date.now(), key = `_meshgate-health/${crypto.randomBytes(6).toString('hex')}`;
+      let error = '';
+      try {
+        const st = storage();
+        const payload = Buffer.from(`meshgate storage check ${t0}`);
+        await st.put(key, require('node:stream').Readable.from([payload]), payload.length);
+        const got = await st.get(key);
+        const chunks = []; for await (const ch of got.stream) chunks.push(ch);
+        if (!Buffer.concat(chunks).equals(payload)) throw new Error('read back different data');
+        await st.del(key);
+      } catch (e) { error = String(e.message || e).slice(0, 300); }
+      const h = { ok: !error, at: U.now(), ms: Date.now() - t0, error, kind: c ? 's3' : 'disk', target: c ? `${c.endpoint}/${c.bucket}` : 'server disk' };
+      if (h.ok) h.lastOkAt = h.at; else h.lastOkAt = health()?.lastOkAt || null;
+      putSetting('backup_storage_health', JSON.stringify(h));
+      platformAlert('backup-storage', !h.ok, `Backup storage is not working (${h.target}): ${error}. Backups and restores will fail until it is fixed.`);
+      return h;
+    })().finally(() => { storageChecking = null; });
+    return storageChecking;
+  }
+  // Every week (one computer at a time): restic check of each computer's backups, which reads the
+  // repository's structure and indexes. A damaged repository is a critical alert for that computer.
+  const CHECK_EVERY = 7 * 86400_000;
+  let repoChecking = false;
+  async function checkRepo(repo) {
+    let ok = true, message = '';
+    try { await resticJson(repo, ['check']); message = 'No errors found'; }
+    catch (e) {
+      message = String(e.message || e).replace(/^restic: /, '').slice(0, 300);
+      if (/locked|lock/i.test(message)) return { ok: null, message: 'Busy (a backup or cleanup was running); checks again later' };
+      ok = false;
+    }
+    db.run(`INSERT INTO backup_checks (repo_id, checked_at, ok, message) VALUES (?,?,?,?)
+      ON CONFLICT (repo_id) DO UPDATE SET checked_at = excluded.checked_at, ok = excluded.ok, message = excluded.message`, repo.id, U.now(), ok ? 1 : 0, message);
+    const n = db.get('SELECT id, tenant_id, name FROM nodes WHERE id = ?', repo.id);
+    if (n) { if (ok) resolveAlert(n.id, 'backup-check'); else openAlert(n, 'backup-check', 'critical', `Backup check found a problem with ${n.name}'s backups: ${message}`); }
+    return { ok, message };
+  }
+  async function checkRepos() {
+    if (repoChecking || retentionBusy || !resticAvailable()) return;
+    repoChecking = true;
+    try {
+      const due = db.all(`SELECT r.* FROM backup_repos r LEFT JOIN backup_checks c ON c.repo_id = r.id
+        WHERE (c.checked_at IS NULL OR c.checked_at < ?) AND EXISTS (SELECT 1 FROM backup_runs b WHERE b.repo_id = r.id AND b.status IN ('success','warning'))
+        ORDER BY c.checked_at IS NOT NULL, c.checked_at LIMIT 3`, U.now() - CHECK_EVERY);
+      for (const repo of due) {
+        if (db.get("SELECT 1 FROM backup_runs WHERE repo_id = ? AND status IN ('queued','running')", repo.id)) continue; // a backup is running: next time
+        await checkRepo(repo);
+      }
+    } finally { repoChecking = false; }
+  }
+  route('POST', '/api/platform/backup-storage/check', async ({ req }) => {
+    if (!req.user?.is_superadmin) throw new HttpError(403, 'only the platform admin can do this');
+    const h = await checkStorage();
+    if (!h) throw bad('backup storage is not set up');
+    return h;
+  });
+  route('POST', '/api/t/:tid/backup/machines/:nid/check', async ({ req, p }) => {
+    requireRole(req, p.tid, 'admin');
+    const repo = db.get('SELECT * FROM backup_repos WHERE id = ? AND tenant_id = ?', p.nid, p.tid);
+    if (!repo) throw new HttpError(404, 'no backups for this computer');
+    if (!resticAvailable()) throw new HttpError(503, 'restic is not installed on this server');
+    const r = await checkRepo(repo);
+    return { ...r, check: checkOf(repo.id) };
+  });
+  const healthTimer = setInterval(() => { checkStorage().catch(() => {}); checkRepos().catch(() => {}); }, 3600_000);
+  healthTimer.unref?.();
+  const firstCheck = setTimeout(() => { checkStorage().catch(() => {}); }, 120_000);
+  firstCheck.unref?.();
+
   // A plan's machine with no successful backup for twice its interval (at least 26 h for daily plans).
   function staleCheck() {
     for (const plan of db.all('SELECT * FROM backup_plans WHERE enabled = 1')) {
@@ -630,7 +721,8 @@ function install(deps) {
   route('GET', '/api/platform/backup-storage', ({ req }) => {
     if (!req.user?.is_superadmin) throw new HttpError(403, 'only the platform admin can see this');
     const c = storageConfig();
-    return { configured: !!c, ...(c ? { endpoint: c.endpoint, region: c.region, bucket: c.bucket, prefix: c.prefix || '', accessKeyId: c.accessKeyId } : {}), resticOnServer: resticAvailable(), localFallback: !!localDir };
+    return { configured: !!c, ...(c ? { endpoint: c.endpoint, region: c.region, bucket: c.bucket, prefix: c.prefix || '', accessKeyId: c.accessKeyId } : {}), resticOnServer: resticAvailable(), localFallback: !!localDir,
+      health: health(), checks: db.get('SELECT COUNT(*) AS n, SUM(ok = 0) AS bad, MIN(checked_at) AS oldest FROM backup_checks') };
   });
 
   route('PUT', '/api/platform/backup-storage', async ({ req, body }) => {
@@ -659,6 +751,7 @@ function install(deps) {
     db.run("INSERT INTO platform_settings (key, value) VALUES ('backup_storage', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
       JSON.stringify({ ...c, secretAccessKey: secrets.seal(c.secretAccessKey) }));
     audit(null, req.user.email, 'backup.storage', `${c.endpoint}/${c.bucket}`);
+    checkStorage().catch(() => {});
     return { ok: true };
   });
 
@@ -690,7 +783,8 @@ function install(deps) {
     rest,
     machinesOf: (tid) => machinesOf(tid, tenantPlans(tid), cachedRepoBytes()),
     staleCheck,
-    shutdown: () => clearInterval(timer),
+    shutdown: () => { clearInterval(timer); clearInterval(healthTimer); clearTimeout(firstCheck); },
+    checkStorage, checkRepos, checkRepo: (id) => checkRepo(db.get('SELECT * FROM backup_repos WHERE id = ?', id)),
     whenRetentionIdle: async () => { while (retentionBusy || retentionQueue.length) await new Promise((r) => setTimeout(r, 50)); },
   };
 }
