@@ -26,10 +26,11 @@ const call = async (method, p, body, headers = {}) => {
 };
 
 let sbs, acme, globex, acmePc, acmeMac, globexPc;
+let nextIp = 10;
 const addNode = (tid, name, os) => {
   const id = `nd-${name}`;
   app.db.run(`INSERT INTO nodes (id, tenant_id, name, os, public_key, ip, managed, agent_version, last_seen, created_at) VALUES (?,?,?,?,?,?,1,'1.3.1',?,?)`,
-    id, tid, name, os, crypto.randomBytes(32).toString('base64'), `100.64.0.${Math.floor(Math.random() * 250) + 2}`, Date.now(), Date.now());
+    id, tid, name, os, crypto.randomBytes(32).toString('base64'), `100.64.0.${nextIp++}`, Date.now(), Date.now());
   return id;
 };
 test('setup', async () => {
