@@ -159,6 +159,30 @@ rt.listenOrExplain(server, port, undefined, async () => {
   await call('POST', `/api/t/${acme}/tickets`, { tenantId: globex, subject: 'Wi-Fi slow in the back office', priority: 'low', requesterName: 'Tom', requesterEmail: 'tom@globex.example' });
   const alerts = (await call('GET', `/api/t/${acme}/monitoring`)).alerts.filter((a) => a.severity === 'critical');
   if (alerts[0]) await call('POST', `/api/t/${acme}/alerts/${alerts[0].id}/ticket`, {});
+  // Knowledge base: global and per-customer articles, with attachments.
+  const png = (w, hgt) => { // a small blue diagram-like picture, made here (no files needed)
+    const zlib = require('node:zlib');
+    const raw = Buffer.alloc((w * 3 + 1) * hgt);
+    for (let y = 0; y < hgt; y++) for (let x = 0; x < w; x++) {
+      const o = y * (w * 3 + 1) + 1 + x * 3, box = (x > 30 && x < 130 && y > 40 && y < 110) || (x > 190 && x < 290 && y > 40 && y < 110), line = y > 72 && y < 78 && x >= 130 && x <= 190;
+      raw[o] = box ? 37 : line ? 90 : 236; raw[o + 1] = box ? 99 : line ? 90 : 242; raw[o + 2] = box ? 235 : line ? 90 : 250;
+    }
+    const crc = (b) => { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1)); } return ~c >>> 0; };
+    const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([len, td, c]); };
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(hgt, 4); ihdr[8] = 8; ihdr[9] = 2;
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+  };
+  const kb1 = await call('POST', '/api/kb', { title: 'Connect to the office VPN', category: 'Networking', tags: 'vpn, remote work', visibility: 'customer',
+    body: '## Before you start\nYou need the SBS Command Center agent installed and your work email.\n\n## Steps\n1. Click the **SBS** icon by the clock\n2. Choose **Connect**\n3. Sign in with your work email\n\nStill stuck? Call the help desk and ask for a support code.' });
+  await call('POST', `/api/kb/${kb1.id}/files`, { name: 'vpn-diagram.png', type: 'image/png', data: png(320, 150).toString('base64') });
+  await call('POST', `/api/kb/${kb1.id}/files`, { name: 'VPN quick guide.pdf', type: 'application/pdf', data: Buffer.from('%PDF-1.4 demo').toString('base64') });
+  await call('POST', '/api/kb', { title: 'Reset a Windows local admin password', category: 'Windows', tags: 'password, admin', body: 'Use **Automation → reset_password_for_local_user** on the device, or from the device page run the script with the user name and new password.' });
+  await call('POST', '/api/kb', { title: 'Restore a file from backup', category: 'Backup', visibility: 'customer', body: 'Open **Backup**, pick the computer, choose a snapshot and click **Restore**. Files come back next to the original with a date in the name.' });
+  const kb4 = await call('POST', '/api/kb', { tenantId: globex, title: 'Globex POS receipt printer', category: 'Printers', tags: 'pos, epson', visibility: 'customer',
+    body: 'Epson TM-T88VI on USB at each register.\n\n- Driver: Epson Advanced Printer Driver 6\n- If it says *printer not found*, reseat the USB cable and power-cycle the printer.' });
+  await call('POST', `/api/kb/${kb4.id}/files`, { name: 'register-layout.png', type: 'image/png', data: png(320, 150).toString('base64') });
+  await call('POST', `/api/kb/${kb4.id}/files`, { name: 'Printer inventory.xlsx', type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: Buffer.from('PK demo').toString('base64') });
+  await call('POST', '/api/kb', { tenantId: globex, title: 'Globex firewall admin access', category: 'Networking', tags: 'firewall', body: 'Admin page: https://10.20.0.1:4443 — credentials are in the password vault under **Globex / Firewall**.' });
   // Prices, with DriveStrike as one of your own add-ons.
   const pr = await call('PUT', '/api/billing/prices', { prices: { vpn: 2, remote: 3, backup: 4, storage: 0.05, network: 3 }, addons: [{ name: 'DriveStrike', price: 2.5, unit: 'device' }] });
   await call('PUT', `/api/billing/customers/${globex}`, { overrides: { remote: { price: 2.5 } } });

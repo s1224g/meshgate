@@ -1186,6 +1186,7 @@ function createApp(opts = {}) {
   const screen = require('./screen').install({ features, route, db, requireRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, bus, clientIp, U });
   const support = require('./support').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, clientIp, U });
   require('./sessionlog').install({ route, db, requireUser, requireRole, providerId, providerRole, HttpError, U });
+  require('./kb').install({ route, db, requireUser, roleIn, providerId, providerRole, HttpError, bad, audit, U });
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => socket.destroy());
     if (!screen.onUpgrade(req, socket) && !support.onUpgrade(req, socket)) rd.onUpgrade(req, socket, head);

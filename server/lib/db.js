@@ -538,6 +538,33 @@ CREATE TABLE IF NOT EXISTS ticket_time (
 CREATE INDEX IF NOT EXISTS ticket_time_ticket ON ticket_time(ticket_id);
 CREATE INDEX IF NOT EXISTS ticket_time_started ON ticket_time(started_at);
 -- Files attached to a ticket.
+-- Knowledge base: global (tenant_id NULL) or one customer's articles, with attachments.
+CREATE TABLE IF NOT EXISTS kb_articles (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT REFERENCES tenants(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT '',
+  tags TEXT NOT NULL DEFAULT '',
+  visibility TEXT NOT NULL DEFAULT 'internal',   -- internal (technicians) | customer (also the customer's users)
+  created_by TEXT NOT NULL DEFAULT '',
+  updated_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  views INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS kb_articles_tenant ON kb_articles(tenant_id, updated_at);
+CREATE TABLE IF NOT EXISTS kb_files (
+  id TEXT PRIMARY KEY,
+  article_id TEXT NOT NULL REFERENCES kb_articles(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  uploaded_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS kb_files_article ON kb_files(article_id);
 CREATE TABLE IF NOT EXISTS ticket_files (
   id TEXT PRIMARY KEY,
   ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,

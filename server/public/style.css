@@ -742,3 +742,31 @@ main.tkp-main { max-width: none; padding: 18px 22px 30px; }
 .hd-code { font-size: 44px; font-weight: 800; letter-spacing: 6px; text-align: center; font-variant-numeric: tabular-nums; padding: 14px; background: var(--accent-soft); color: var(--accent); border-radius: 12px; margin: 6px 0 12px; }
 .hd-url { text-align: center; font-size: 15px; }
 .hd-codecell { font-weight: 700; font-size: 15px; letter-spacing: 1px; }
+
+/* knowledge base */
+.shell > main { min-width: 0; }
+.kb-filters { margin-bottom: 14px; flex-wrap: wrap; }
+.kb-filters .check { margin: 0; align-items: center; }
+.kb-list { padding: 4px 0; min-width: 0; overflow: hidden; }
+.kb-row { display: flex; gap: 14px; align-items: flex-start; padding: 14px 20px; border-bottom: 1px solid var(--line); color: var(--ink); text-decoration: none; }
+.kb-row:last-child { border-bottom: 0; }
+.kb-row:hover { background: var(--soft); }
+.kb-icon { flex: none; width: 34px; height: 34px; border-radius: 9px; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; }
+.kb-icon .ico { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.kb-main { flex: 1; min-width: 0; }
+.kb-title { font-weight: 650; font-size: 15px; margin-bottom: 2px; }
+.kb-snip { color: var(--muted); font-size: 13px; margin-bottom: 6px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.kb-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 0; }
+.kb-meta .chip { margin-bottom: 0; }
+.kb-meta .sub { margin-left: 6px; }
+.kb-when { flex: none; text-align: right; font-size: 12px; }
+.kb-body { font-size: 14.5px; line-height: 1.6; }
+.md h3, .rte-body h3 { font-size: 17px; margin: 14px 0 6px; text-transform: none; letter-spacing: 0; color: var(--ink); }
+.md h4, .rte-body h4 { font-size: 15px; margin: 12px 0 4px; }
+.md h3:first-child, .md h4:first-child { margin-top: 0; }
+.kb-images { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.kb-img { margin: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--soft); }
+.kb-img img { display: block; width: 100%; height: 150px; object-fit: cover; background: #fff; }
+.kb-img figcaption { display: flex; align-items: center; gap: 2px; padding: 6px 4px 6px 10px; font-size: 12.5px; min-width: 0; }
+.kb-img figcaption a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-img figcaption .att-x { margin-left: auto; }
