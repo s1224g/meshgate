@@ -946,3 +946,21 @@ select.asset-status.warn { background-color: var(--warn-soft); border-color: #fd
 .tablewrap:has(.devtable) { overflow-x: auto; }
 .devtable th, .devtable td { white-space: nowrap; }
 .devtable .svcs { flex-wrap: nowrap; }
+.dev-back { display: inline-block; margin-bottom: 8px; font-size: 13px; }
+.dev-title { display: inline-flex; align-items: center; gap: 10px; }
+.dev-tabs { padding: 0; margin-bottom: 18px; overflow-x: auto; }
+.dev-tabs .bk-tab { white-space: nowrap; }
+.dev-n { font-size: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-grid { align-items: start; }
+.dev-grid .tp-list { max-height: 60vh; }
+.sm-select { width: auto; padding: 4px 8px; font-size: 13px; }
+.console-wrap { background: #0b1220; border-radius: var(--radius); padding: 12px 14px; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #dbe4f3; }
+.console { height: 58vh; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+.console .cl-cmd { color: #9fd3ff; margin-top: 6px; }
+.console .cl-info { color: #8a99b3; }
+.console .cl-wait { color: #f5c26b; }
+.console .cl-err { color: #ff9a9a; }
+.console-line { display: flex; align-items: center; border-top: 1px solid #1e2a40; padding-top: 8px; margin-top: 6px; }
+.console-prompt { color: #9fd3ff; white-space: pre; }
+.console-wrap input.console-input { flex: 1; background: transparent; border: 0; color: #fff; font: inherit; padding: 2px 0; outline: none; box-shadow: none; }
+.console-wrap input.console-input:focus { box-shadow: none; outline: none; }

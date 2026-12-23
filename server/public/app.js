@@ -123,10 +123,11 @@ async function render() {
   let m;
   if ((m = /^#\/authorize\/([\w-]+)/.exec(hash))) return authorizePage(m[1]);
   if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
-  if ((m = /^#\/t\/([\w-]+)\/?(\w*)(?:\/([\w-]+))?/.exec(hash))) {
+  if ((m = /^#\/t\/([\w-]+)\/?(\w*)(?:\/([\w-]+))?(?:\/([\w-]+))?/.exec(hash))) {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
+    state.routeArg2 = m[4] || null;
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -220,7 +221,7 @@ const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'auto
 function customerTabs(t, admin) {
   return [
     ['overview', 'Overview', 'dashboard'],
-    ['machines', 'Devices', 'devices', ['machines', 'add']],
+    ['machines', 'Devices', 'devices', ['machines', 'add', 'device']],
     ['assets', 'Assets', 'box', null, isStaff()],
     ['tickets', 'Tickets', 'tickets', ['tickets', 'newticket', 'ticket'], true, t.stats.tickets],
     ['monitoring', 'Alerts', 'alerts', null, true, t.stats.openAlerts],
@@ -471,17 +472,17 @@ async function machinesPage(main, t, admin) {
       return;
     }
     wrap.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Device', 'Services', 'Owner / tags', 'Last seen', ''].map((x) => h('th', {}, x)))),
-      h('tbody', {}, list.map((n) => h('tr', { class: 'click', onclick: () => machineModal(t, n, admin, refresh) },
+      h('tbody', {}, list.map((n) => h('tr', { class: 'click', onclick: () => go(`#/t/${t.id}/device/${n.id}`) },
         h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.name), h('div', { class: 'sub' }, [n.os, n.disabled && 'disabled', n.ephemeral && 'ephemeral'].filter(Boolean).join(' · '))),
         h('td', {}, featurePills(t, n, admin, () => refresh())),
         h('td', {}, n.tags.length ? n.tags.map((x) => h('span', { class: 'chip tag' }, x)) : h('span', { class: 'sub' }, n.owner || '—')),
         h('td', { class: 'sub' }, n.managed ? (n.online ? 'Connected' : ago(n.lastSeen)) : 'n/a'),
-        h('td', { style: 'text-align:right' }, isStaff() && n.managed && !n.disabled ? h('button', { class: 'sm', title: 'Run a script on this device', onclick: (e) => { e.stopPropagation(); runScriptOn([n.id], n.name)(); } }, 'Run script') : null))))));
+        h('td', { style: 'text-align:right' }, isStaff() && n.managed && !n.disabled ? h('button', { class: 'sm', title: 'Run a script, restart, shut down or Safe Mode', onclick: (e) => { e.stopPropagation(); deviceActions(n); } }, 'Actions ▾') : null))))));
   };
   const refresh = async () => { nodes = await api('GET', `/api/t/${t.id}/nodes`); draw(); };
   filter.addEventListener('input', draw);
   await refresh();
-  if (state.openNode) { const n = nodes.find((x) => x.id === state.openNode); state.openNode = null; if (n) machineModal(t, n, admin, refresh); }
+  if (state.openNode) { const id = state.openNode; state.openNode = null; if (nodes.some((x) => x.id === id)) return go(`#/t/${t.id}/device/${id}`); }
   state.timer = setInterval(() => refresh().catch(() => {}), 10_000);
 }
 
@@ -498,7 +499,7 @@ async function vpnPage(main, t, admin) {
     const list = nodes.filter((n) => !q || [n.name, n.ip, n.owner, ...n.tags].join(' ').toLowerCase().includes(q));
     const on = list.filter((n) => n.active.vpn), off = list.filter((n) => !n.active.vpn);
     wrap.replaceChildren(nodes.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Device', 'VPN', 'Address', 'Connectivity', 'Subnet routes'].map((x) => h('th', {}, x)))),
-      h('tbody', {}, [...on, ...off].map((n) => h('tr', { class: 'click', onclick: () => machineModal(t, n, admin, refresh), style: n.active.vpn ? '' : 'opacity:.55' },
+      h('tbody', {}, [...on, ...off].map((n) => h('tr', { class: 'click', onclick: () => go(`#/t/${t.id}/device/${n.id}`), style: n.active.vpn ? '' : 'opacity:.55' },
         h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.name), h('div', { class: 'sub' }, n.os)),
         h('td', {}, h('span', { class: 'svcs', onclick: (e) => e.stopPropagation() }, h('button', {
           class: `svc ${n.features.vpn ? 'on' : ''}`, disabled: !t.canChangeServices,
@@ -515,7 +516,10 @@ async function vpnPage(main, t, admin) {
   state.timer = setInterval(() => refresh().catch(() => {}), 10_000);
 }
 
-function machineModal(t, n, admin, refresh) {
+function machineModal(t, n, admin, refresh) { openModal(n.name, machineForm(t, n, admin, refresh)); }
+// The device's settings: services, VPN, name, tags, routes. In the popup, or on the device page (inline).
+function machineForm(t, n, admin, refresh, inline) {
+  const finish = inline ? () => render() : () => { closeModal(); refresh(); };
   const err = h('div');
   const own = n.userId === state.me.user.id && !n.tags.length;
   const name = h('input', { type: 'text', value: n.name, disabled: !(admin || own) });
@@ -536,14 +540,14 @@ function machineModal(t, n, admin, refresh) {
       body.publicEndpoint = pub.value.trim() || null;
     }
     await api('PATCH', `/api/t/${t.id}/nodes/${n.id}`, body);
-    toast('Saved'); closeModal(); refresh();
+    toast('Saved'); finish();
   }, err);
-  openModal(n.name,
+  return [
     err,
-    h('div', { style: 'margin-bottom:14px' }, h('h3', {}, 'Services'), featurePills(t, n, admin, (r) => { closeModal(); refresh?.(); machineModal(t, r, admin, refresh); }),
+    h('div', { style: 'margin-bottom:14px' }, h('h3', {}, 'Services'), featurePills(t, n, admin, (r) => { if (inline) return render(); closeModal(); refresh?.(); machineModal(t, r, admin, refresh); }),
       h('div', { class: 'hint', style: 'margin-top:6px' }, 'VPN: joins the private network. Remote: screen sharing and remote desktop. Backup: file backups run. Network scan: this device scans its site\'s network. Each service that is on is billed from your price list.')),
     admin && n.managed && deviceBackup(t, n),
-    isStaff() && n.managed && deviceScripts(n),
+    !inline && isStaff() && n.managed && deviceScripts(n),
     isStaff() && deviceDocs(n),
     h('div', { class: 'grid2' },
       h('div', {}, h('h3', {}, 'VPN address'), h('p', { class: 'mono' }, n.active?.vpn ? n.ip : 'VPN off')),
@@ -566,12 +570,12 @@ function machineModal(t, n, admin, refresh) {
       (admin || own) && h('button', { class: 'primary', onclick: save }, 'Save'),
       admin && h('button', { onclick: action(async () => { out.replaceChildren(codeBlock(JSON.stringify(await api('GET', `/api/t/${t.id}/nodes/${n.id}/netmap`), null, 2))); }, err) }, 'View network map'),
       !n.managed && h('button', { onclick: action(async () => { const r = await api('GET', `/api/t/${t.id}/nodes/${n.id}/config`); download(`${n.name}.conf`, r.config); }, err) }, 'Download config'),
-      admin && h('button', { onclick: action(async () => { await api('PATCH', `/api/t/${t.id}/nodes/${n.id}`, { disabled: !n.disabled }); toast(n.disabled ? 'Enabled' : 'Disabled'); closeModal(); refresh(); }, err) }, n.disabled ? 'Enable' : 'Disable'),
+      admin && h('button', { onclick: action(async () => { await api('PATCH', `/api/t/${t.id}/nodes/${n.id}`, { disabled: !n.disabled }); toast(n.disabled ? 'Enabled' : 'Disabled'); finish(); }, err) }, n.disabled ? 'Enable' : 'Disable'),
       (admin || own) && h('button', { class: 'danger', onclick: action(async () => {
         if (!confirm(`Remove ${n.name}? It will lose access immediately.`)) return;
-        await api('DELETE', `/api/t/${t.id}/nodes/${n.id}`); toast('Removed'); closeModal(); refresh();
+        await api('DELETE', `/api/t/${t.id}/nodes/${n.id}`); toast('Removed'); if (inline) return go(`#/t/${t.id}/machines`); closeModal(); refresh();
       }, err) }, 'Remove')),
-    out);
+    out];
 }
 
 // ---------- add device ----------
@@ -2121,7 +2125,7 @@ async function customerOverviewPage(main, t, admin) {
     ...bkBad.filter((m) => !alerts.some((a) => a.nodeId === m.id)).map((m) => ({ n: nodes.find((x) => x.id === m.id) || m, why: `Backup failed: ${m.last?.message || ''}` })),
   ];
   main.append(h('div', { class: 'grid2' },
-    list('Needs attention', attention.slice(0, 8).map((x) => h('a', { class: 'drow', href: `#/t/${t.id}/machines`, onclick: () => { state.openNode = x.n.id; } },
+    list('Needs attention', attention.slice(0, 8).map((x) => h('a', { class: 'drow', href: `#/t/${t.id}/device/${x.n.id}` },
       x.sev ? sevChip(x.sev) : h('span', { class: 'chip warn' }, x.why === 'Offline' ? 'offline' : 'backup'),
       h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, x.n.name), h('div', { class: 'sub' }, x.why)),
       h('span', { class: 'sub' }, x.n.online ? 'online' : x.n.lastSeen ? ago(x.n.lastSeen) : ''))),
@@ -2181,7 +2185,7 @@ async function allDevicesPage(main, t) {
       && (!s || [x.name, x.hostname, x.ip, x.os, x.customer, x.lastUser?.user].join(' ').toLowerCase().includes(s)));
     wrap.replaceChildren(list.length ? h('table', { class: 'devtable' },
       h('thead', {}, h('tr', {}, ['Device', 'Customer', 'Services', 'IP', 'Agent', 'Last logged in', 'Alerts', 'Patches', 'Reboot', 'Last seen', ''].map((x) => h('th', {}, x)))),
-      h('tbody', {}, list.map((x) => h('tr', { class: 'click', onclick: () => { state.openNode = x.id; go(`#/t/${x.tenantId}/machines`); } },
+      h('tbody', {}, list.map((x) => h('tr', { class: 'click', onclick: () => go(`#/t/${x.tenantId}/device/${x.id}`) },
         h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${x.online ? 'on' : ''}` }), x.name), h('div', { class: 'sub' }, [x.os, x.disabled && 'disabled'].filter(Boolean).join(' · '))),
         h('td', {}, h('a', { href: `#/t/${x.tenantId}/overview`, onclick: (e) => e.stopPropagation() }, x.customer)),
         h('td', {}, h('span', { class: 'svcs' }, d.services.filter((sv) => x.features[sv.key]).map((sv) => h('span', { class: 'svci on', title: sv.label }, serviceIcon(sv))))),
@@ -2220,7 +2224,7 @@ async function allAlertsPage(main, t) {
       h('tbody', {}, list.map((a) => h('tr', {},
         h('td', {}, sevChip(a.severity)),
         h('td', {}, h('a', { href: `#/t/${a.tenantId}/overview` }, a.customer)),
-        h('td', {}, a.nodeId ? h('a', { href: `#/t/${a.tenantId}/machines`, onclick: () => { state.openNode = a.nodeId; } }, a.machine) : a.machine),
+        h('td', {}, a.nodeId ? h('a', { href: `#/t/${a.tenantId}/device/${a.nodeId}` }, a.machine) : a.machine),
         h('td', {}, a.message, a.ackedBy ? h('div', { class: 'sub' }, `Acknowledged by ${a.ackedBy}`) : null),
         h('td', { class: 'sub' }, ago(a.openedAt)),
         h('td', { style: 'white-space:nowrap;text-align:right' },
@@ -3248,7 +3252,7 @@ async function ticketPage(main, t) {
       ],
       h('div', { class: 'tkp-sub' }, 'Associated device'),
       k.nodeId || k.machine
-        ? h('div', { class: 'tkp-dev' }, '🖥 ', k.nodeId ? h('a', { href: `#/t/${k.tenantId}/machines` }, k.machine) : k.machine,
+        ? h('div', { class: 'tkp-dev' }, '🖥 ', k.nodeId ? h('a', { href: `#/t/${k.tenantId}/device/${k.nodeId}` }, k.machine) : k.machine,
           d.tech ? h('button', { class: 'sm ghost', title: 'Unlink', onclick: update({ nodeId: null }, 'Device unlinked') }, '✕') : null)
         : d.tech ? (() => {
           const pick = h('select', { class: 'tkp-sel', style: 'display:none' }, h('option', { value: '' }, 'Choose a device…'), nodes.map((n) => h('option', { value: n.id }, n.name)));
@@ -4940,7 +4944,7 @@ async function assetsPage(main, t) {
       h('td', {}, a.purchaseDate ? fmtDay(a.purchaseDate) : h('span', { class: 'sub' }, '—')), h('td', {}, warrantyCell(a.warrantyDate)),
       isMain ? h('td', {}, h('a', { href: `#/t/${a.tenantId}/assets` }, a.customer), a.isProvider ? h('div', { class: 'sub' }, 'your stock') : null) : null,
       h('td', {}, a.contactName || h('span', { class: 'sub' }, '—')), h('td', {}, a.folder || h('span', { class: 'sub' }, '—')),
-      h('td', {}, a.nodeId ? h('a', { href: `#/t/${a.tenantId}/machines` }, a.nodeName) : h('span', { class: 'sub' }, '—')));
+      h('td', {}, a.nodeId ? h('a', { href: `#/t/${a.tenantId}/device/${a.nodeId}` }, a.nodeName) : h('span', { class: 'sub' }, '—')));
   };
   const key = { type: (a) => a.type, status: (a) => ASSET_STATUS[a.status]?.[0] || a.status, folder: (a) => a.folder || '(no folder)', customer: (a) => a.customer }[assetUI.group];
   let body;
@@ -5581,7 +5585,7 @@ function expiryChip(dateStr) {
   return h('span', { class: `chip ${dateStr < today ? 'bad' : dateStr <= soon ? 'warn' : ''}`, title: dateStr < today ? 'Expired' : dateStr <= soon ? 'Within 30 days' : '' }, fmtDay(dateStr));
 }
 function linkHref(target, tid, id) {
-  return { device: `#/t/${tid}/machines`, asset: `#/t/${tid}/assets/${id}`, password: `#/t/${tid}/passwords`, contact: `#/t/${tid}/contacts`, article: `#/t/${tid}/knowledge/${id}`, doc: docHref(tid, id) }[target];
+  return { device: `#/t/${tid}/device/${id}`, asset: `#/t/${tid}/assets/${id}`, password: `#/t/${tid}/passwords`, contact: `#/t/${tid}/contacts`, article: `#/t/${tid}/knowledge/${id}`, doc: docHref(tid, id) }[target];
 }
 
 async function docsPage(main, t) {
@@ -6224,3 +6228,286 @@ function contactModal(t, c, res, tempPwNote) {
 }
 
 render();
+
+// ---------- the device page ----------
+// #/t/<tid>/device/<nodeId>/<tab>. Overview for everyone who can see the device; the rest for the provider's technicians.
+const DEV_TABS = [['overview', 'Overview'], ['software', 'Software inventory'], ['install', 'Install software'], ['scripts', 'Run script'], ['services', 'Services'],
+  ['cmd', 'CMD prompt'], ['powershell', 'PowerShell'], ['bash', 'Terminal']];
+async function devicePage(main, t, admin) {
+  const nodes = await api('GET', `/api/t/${t.id}/nodes`);
+  const n = nodes.find((x) => x.id === state.routeArg);
+  const back = h('a', { class: 'dev-back', href: `#/t/${t.id}/machines` }, `← ${t.name}: all devices`);
+  if (!n) { main.append(back, header('Device not found', 'It may have been removed.')); return; }
+  const win = /windows/i.test(n.os || '');
+  const staff = isStaff() && n.managed;
+  const shown = (k) => k === 'overview' || (staff && ({ install: win, cmd: win, powershell: win, bash: !win }[k] ?? true));
+  const tabs = DEV_TABS.filter(([k]) => shown(k));
+  const cur = tabs.some(([k]) => k === state.routeArg2) ? state.routeArg2 : 'overview';
+  main.append(back,
+    header(h('span', { class: 'dev-title' }, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.name),
+      [n.os, n.ip, !n.managed ? 'Static WireGuard config' : n.online ? 'Online' : `Last seen ${ago(n.lastSeen)}`, n.disabled && 'disabled'].filter(Boolean).join(' · '),
+      staff && !n.disabled ? h('button', { class: 'primary', onclick: () => deviceActions(n) }, 'Actions ▾') : null),
+    h('div', { class: 'bk-tabs dev-tabs' }, tabs.map(([k, l]) => h('button', { class: `bk-tab ${cur === k ? 'on' : ''}`, onclick: () => go(`#/t/${t.id}/device/${n.id}/${k}`) }, l))));
+  const body = h('div', { class: 'dev-body' });
+  main.append(body);
+  const fn = { overview: devOverview, software: devSoftware, install: devInstall, scripts: devScripts, services: devServices, cmd: devConsole, powershell: devConsole, bash: devConsole }[cur];
+  await fn(body, t, n, admin, cur);
+}
+// Wait for a run started from the device page; null if the page was left first.
+async function devWait(n, runId, alive, onTick) {
+  for (;;) {
+    const r = await api('GET', `/api/devices/${n.id}/runs/${runId}`);
+    if (r.finishedAt) return r;
+    if (!alive()) return null;
+    onTick?.(r);
+    await new Promise((res) => setTimeout(res, 1500));
+  }
+}
+const devWaitText = (n, r) => (r?.message ? r.message : !n.online ? `${n.name} is offline: this runs when it comes back.` : 'Waiting for the device…');
+
+async function devOverview(body, t, n, admin) {
+  if (isStaff() && n.managed) {
+    const x = (await api('GET', '/api/provider/devices').catch(() => ({ devices: [] }))).devices.find((d) => d.id === n.id);
+    if (x) {
+      const tile = (label, value, sub, cls = '') => h('div', { class: `stat ${cls}` }, h('div', { class: 'n dev-n' }, value), h('div', { class: 'l' }, label), sub ? h('div', { class: 'sub' }, sub) : null);
+      const pn = x.patches ? x.patches.os + x.patches.apps : null;
+      body.append(h('div', { class: 'stats dev-stats' },
+        tile('Status', x.online ? 'Online' : 'Offline', x.online ? null : x.lastSeen ? `last seen ${ago(x.lastSeen)}` : 'never seen', x.online ? '' : 'warn'),
+        tile('Last logged in', x.lastUser?.user || '—', x.lastUser ? (x.lastUser.signedIn ? 'signed in now' : ago(x.lastUser.at)) : 'needs agent 1.3.3'),
+        tile('Alerts', String(x.alerts), x.critical ? 'critical' : null, x.critical ? 'bad' : x.alerts ? 'warn' : ''),
+        tile('Patches', pn === null ? '—' : String(pn), pn === null ? 'not scanned' : x.patches.urgent ? `${x.patches.urgent} security/critical` : pn ? 'waiting' : 'up to date', x.patches?.urgent ? 'bad' : pn ? 'warn' : ''),
+        tile('Reboot', x.rebootPending ? 'Pending' : 'No', null, x.rebootPending ? 'warn' : ''),
+        tile('Agent', x.agentVersion || '?', x.ip)));
+    }
+  }
+  body.append(h('div', { class: 'card' }, machineForm(t, n, admin, () => render(), true)));
+}
+
+// Software inventory: read from the device's registry (Windows) or package manager (Linux).
+const devSwUI = { q: '' };
+async function devSoftware(body, t, n) {
+  const alive = () => body.isConnected;
+  const q = h('input', { type: 'search', placeholder: 'Search name or publisher', value: devSwUI.q, style: 'max-width:280px' });
+  const info = h('span', { class: 'sub' });
+  const refreshBtn = h('button', {}, 'Refresh');
+  const csvBtn = h('button', { disabled: true }, 'Export CSV');
+  const wrap = h('div', { class: 'tablewrap' }, h('div', { class: 'empty' }, 'Loading…'));
+  body.append(h('div', { class: 'row', style: 'margin-bottom:12px' }, q, info, h('span', { style: 'flex:1' }), csvBtn, refreshBtn), wrap);
+  let rows = [];
+  const draw = () => {
+    devSwUI.q = q.value;
+    const s = q.value.trim().toLowerCase();
+    const list = rows.filter((r) => !s || `${r.name} ${r.publisher}`.toLowerCase().includes(s));
+    wrap.replaceChildren(list.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Version', 'Publisher', 'Installed', 'Size'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, list.map((r) => h('tr', {}, h('td', {}, h('b', {}, r.name)), h('td', { class: 'mono sub' }, r.version), h('td', { class: 'sub' }, r.publisher), h('td', { class: 'sub' }, r.installed ? fmtDay(r.installed) : ''), h('td', { class: 'sub' }, r.size ? fmtBytes(r.size) : '')))))
+      : h('div', { class: 'empty' }, rows.length ? 'Nothing matches.' : 'No software reported.'));
+  };
+  q.addEventListener('input', draw);
+  csvBtn.onclick = () => download(`${n.name} software.csv`, [['Name', 'Version', 'Publisher', 'Installed', 'Size (bytes)'], ...rows.map((r) => [r.name, r.version, r.publisher, r.installed, r.size || ''])]
+    .map((l) => l.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n'));
+  const show = (d) => {
+    rows = (d.rows || []).sort((a, b) => a.name.localeCompare(b.name));
+    csvBtn.disabled = !rows.length;
+    info.textContent = d.at ? `${rows.length} item${rows.length === 1 ? '' : 's'} · updated ${ago(d.at)}` : '';
+    draw();
+  };
+  const refresh = action(async (runId) => {
+    refreshBtn.disabled = true;
+    try {
+      const id = typeof runId === 'string' ? runId : (await api('POST', `/api/devices/${n.id}/live/software`)).runId;
+      const r = await devWait(n, id, alive, (x) => { info.textContent = devWaitText(n, x); if (!rows.length) wrap.replaceChildren(h('div', { class: 'empty' }, 'Reading the installed software…')); });
+      if (!r) return;
+      if (r.status !== 'success') toast(`Couldn't read the software list: ${r.message || r.output.slice(-200) || r.status}`);
+      show(await api('GET', `/api/devices/${n.id}/live/software`));
+    } finally { refreshBtn.disabled = false; }
+  });
+  refreshBtn.onclick = refresh;
+  const d = await api('GET', `/api/devices/${n.id}/live/software`);
+  show(d);
+  if (d.pendingRunId) refresh(d.pendingRunId);
+  else if (!d.rows) refresh();
+}
+
+// Install from the software repository, and what was installed here.
+async function devInstall(body, t, n) {
+  const [d, runs] = await Promise.all([api('GET', `/api/software/for-node/${n.id}`), api('GET', `/api/automation/runs?nodeId=${encodeURIComponent(n.id)}`)]);
+  const err = h('div');
+  let q = '';
+  const list = h('div', { class: 'tp-list' });
+  const fill = () => list.replaceChildren(...(d.packages.filter((p) => !q || `${p.name} ${p.vendor} ${p.category}`.toLowerCase().includes(q.toLowerCase())).map((p) =>
+    h('div', { class: 'tp-row' }, h('span', { style: 'flex:1;min-width:0' }, h('b', {}, p.name), p.version ? h('span', { class: 'sub' }, ` ${p.version}`) : null,
+      h('div', { class: 'sub' }, `${SW_KIND[p.kind]}${p.tenantId ? ` · ${p.customer}` : ' · Global'}${p.vendor ? ` · ${p.vendor}` : ''}`)),
+    h('button', { class: 'sm primary', onclick: action(async () => {
+      const r = await api('POST', `/api/software/${p.id}/deploy`, { targets: { nodeIds: [n.id] } });
+      toast(`Installing ${p.name} on ${n.name}${r.runs ? '' : ' (queued)'}`); render();
+    }, err) }, 'Install')))));
+  const search = h('input', { type: 'search', placeholder: 'Search the repository' });
+  search.addEventListener('input', () => { q = search.value; fill(); });
+  fill();
+  const installs = runs.filter((r) => /^(Install|Uninstall): /.test(r.script));
+  body.append(h('div', { class: 'grid2 dev-grid' },
+    h('div', { class: 'card' }, h('h3', {}, 'Software repository'), err,
+      d.packages.length ? [search, list] : h('div', { class: 'empty' }, 'The repository has nothing for this computer yet. Add software from the Software page.')),
+    h('div', { class: 'card' }, h('h3', {}, 'Installed from here'), devRunList(installs, 'Nothing installed from the repository yet.'))));
+  if (installs.some((r) => !r.finishedAt)) setTimeout(() => { if (body.isConnected) render(); }, 5000);
+}
+const devRunList = (runs, empty) => (runs.length ? h('div', { class: 'dlist' }, runs.slice(0, 30).map((r) => h('a', { class: 'drow', href: '#', onclick: (e) => { e.preventDefault(); runOutputModal(r.id); } },
+  runStatusChip(r.status), h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, r.script), h('div', { class: 'sub' }, `by ${r.requestedBy}`)), h('span', { class: 'sub' }, ago(r.finishedAt || r.createdAt)))))
+  : h('div', { class: 'sub' }, empty));
+
+// Run a library script (or a one-off) and see this device's runs.
+async function devScripts(body, t, n) {
+  const [d, runs] = await Promise.all([api('GET', '/api/automation'), api('GET', `/api/automation/runs?nodeId=${encodeURIComponent(n.id)}`)]);
+  const win = /windows/i.test(n.os || '');
+  let q = '';
+  const list = h('div', { class: 'tp-list' });
+  const search = h('input', { type: 'search', placeholder: 'Search scripts' });
+  const draw = () => list.replaceChildren(...d.scripts.filter((x) => (x.shell === 'bash') !== win && (!q || `${x.name} ${x.description} ${x.category}`.toLowerCase().includes(q.toLowerCase()))).map((x) =>
+    h('button', { type: 'button', class: 'pick-row', onclick: () => runModal(d, x, { nodeIds: [n.id] }) },
+      h('div', { style: 'flex:1;min-width:0;text-align:left' }, h('div', { style: 'font-weight:600' }, x.name), x.description ? h('div', { class: 'sub' }, x.description) : null),
+      h('span', { class: `chip shell-${x.shell}` }, SHELL_LABEL[x.shell]))));
+  search.addEventListener('input', () => { q = search.value; draw(); });
+  draw();
+  const recent = h('div');
+  const showRuns = (rs) => recent.replaceChildren(devRunList(rs, 'No scripts run on this device yet.'));
+  showRuns(runs);
+  body.append(h('div', { class: 'grid2 dev-grid' },
+    h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:8px' }, h('h3', { style: 'margin:0' }, 'Script library'),
+      h('button', { class: 'sm', onclick: () => runModal(d, null, { nodeIds: [n.id] }) }, 'Type a one-off script…')), search, list),
+    h('div', { class: 'card' }, h('h3', {}, 'Runs on this device'), recent)));
+  const tick = async () => {
+    if (!body.isConnected) return;
+    showRuns(await api('GET', `/api/automation/runs?nodeId=${encodeURIComponent(n.id)}`).catch(() => runs));
+    setTimeout(tick, 5000);
+  };
+  setTimeout(tick, 5000);
+}
+
+// Services: list, start / stop / restart, startup type.
+const devSvcUI = { q: '', st: '' };
+function devStartupOpts(win, cur) {
+  const o = win ? [['automatic', 'Automatic', 'auto'], ['manual', 'Manual', 'manual'], ['disabled', 'Disabled', 'disabled']] : [['automatic', 'Enabled', 'auto'], ['disabled', 'Disabled', 'disabled']];
+  if (!o.some(([v]) => v === cur)) o.push([cur, cur || '—', '']);
+  return o;
+}
+async function devServices(body, t, n) {
+  const alive = () => body.isConnected;
+  const win = /windows/i.test(n.os || '');
+  const q = h('input', { type: 'search', placeholder: 'Search services', value: devSvcUI.q, style: 'max-width:260px' });
+  const st = h('select', { style: 'width:auto' }, [['', 'All'], ['running', 'Running'], ['stopped', 'Stopped'], ['auto-stopped', 'Automatic but stopped']].map(([v, l]) => h('option', { value: v, selected: v === devSvcUI.st }, l)));
+  const info = h('span', { class: 'sub' });
+  const refreshBtn = h('button', {}, 'Refresh');
+  const wrap = h('div', { class: 'tablewrap' }, h('div', { class: 'empty' }, 'Loading…'));
+  body.append(h('div', { class: 'row', style: 'margin-bottom:12px' }, q, st, info, h('span', { style: 'flex:1' }), refreshBtn), wrap);
+  let rows = [];
+  const busy = new Set();
+  const STATE = { running: ['ok', 'Running'], stopped: ['', 'Stopped'], failed: ['bad', 'Failed'], start_pending: ['warn', 'Starting'], stop_pending: ['warn', 'Stopping'], paused: ['warn', 'Paused'] };
+  const change = (s, op) => action(async () => {
+    if (op === 'stop' && !confirm(`Stop ${s.display} on ${n.name}?`)) return;
+    if (op === 'disabled' && !confirm(`Disable ${s.display} on ${n.name}? It won't start again until you change this.`)) return;
+    busy.add(s.name); draw();
+    try {
+      const { runId } = await api('POST', `/api/devices/${n.id}/service`, { name: s.name, op });
+      const r = await devWait(n, runId, alive, (x) => { info.textContent = devWaitText(n, x); });
+      if (!r) return;
+      if (r.status === 'success') toast(r.output.trim().split('\n').pop() || 'Done');
+      else toast(`${s.display}: ${(r.output || r.message || r.status).trim().split('\n').slice(-3).join(' ')}`);
+    } finally { busy.delete(s.name); }
+    await refresh();
+  });
+  const draw = () => {
+    devSvcUI.q = q.value; devSvcUI.st = st.value;
+    const s = q.value.trim().toLowerCase();
+    const list = rows.filter((r) => (!s || `${r.display} ${r.name}`.toLowerCase().includes(s))
+      && (!st.value || (st.value === 'auto-stopped' ? r.startup === 'automatic' && r.state !== 'running' : st.value === 'running' ? r.state === 'running' : r.state !== 'running')));
+    wrap.replaceChildren(list.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Service', 'Status', 'Startup', win ? 'Log on as' : '', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, list.map((r) => {
+        const on = r.state === 'running', b = busy.has(r.name);
+        const startup = h('select', { class: 'sm-select', disabled: b || ['boot', 'system', 'static'].includes(r.startup), onchange: (e) => change(r, e.target.value)() },
+          devStartupOpts(win, r.startup).map(([v, l, op]) => h('option', { value: op, selected: v === r.startup, disabled: !op }, l)));
+        return h('tr', {},
+          h('td', {}, h('b', {}, r.display), r.display !== r.name ? h('div', { class: 'sub mono' }, r.name) : null),
+          h('td', {}, b ? h('span', { class: 'chip warn' }, 'Working…') : h('span', { class: `chip ${STATE[r.state]?.[0] || ''}` }, STATE[r.state]?.[1] || r.state)),
+          h('td', {}, startup),
+          h('td', { class: 'sub' }, r.account),
+          h('td', { style: 'text-align:right;white-space:nowrap' },
+            on ? [h('button', { class: 'sm', disabled: b, onclick: change(r, 'restart') }, 'Restart'), ' ', h('button', { class: 'sm', disabled: b, onclick: change(r, 'stop') }, 'Stop')]
+              : h('button', { class: 'sm', disabled: b || r.startup === 'disabled', title: r.startup === 'disabled' ? 'Change startup from Disabled first' : '', onclick: change(r, 'start') }, 'Start')));
+      })))
+      : h('div', { class: 'empty' }, rows.length ? 'Nothing matches.' : 'No services reported.'));
+  };
+  q.addEventListener('input', draw); st.addEventListener('change', draw);
+  const show = (d) => {
+    rows = (d.rows || []).sort((a, b) => a.display.localeCompare(b.display));
+    info.textContent = d.at ? `${rows.length} services · ${rows.filter((r) => r.state === 'running').length} running · updated ${ago(d.at)}` : '';
+    draw();
+  };
+  async function refresh(runId) {
+    refreshBtn.disabled = true;
+    try {
+      const id = typeof runId === 'string' ? runId : (await api('POST', `/api/devices/${n.id}/live/services`)).runId;
+      const r = await devWait(n, id, alive, (x) => { info.textContent = devWaitText(n, x); if (!rows.length) wrap.replaceChildren(h('div', { class: 'empty' }, 'Reading the services…')); });
+      if (!r) return;
+      if (r.status !== 'success') toast(`Couldn't read the services: ${r.message || r.output.slice(-200) || r.status}`);
+      show(await api('GET', `/api/devices/${n.id}/live/services`));
+    } finally { refreshBtn.disabled = false; }
+  }
+  refreshBtn.onclick = action(() => refresh());
+  const d = await api('GET', `/api/devices/${n.id}/live/services`);
+  show(d);
+  if (d.pendingRunId) refresh(d.pendingRunId).catch((e) => toast(e.message));
+  else refresh().catch((e) => toast(e.message)); // services change often: always fetch a fresh list
+}
+
+// CMD / PowerShell / Bash: each command runs through the agent; the folder carries over.
+const devConsoles = {};
+async function devConsole(body, t, n, admin, kind) {
+  const shell = kind === 'bash' ? 'bash' : kind;
+  const key = `${n.id}:${shell}`;
+  const c = devConsoles[key] || (devConsoles[key] = { lines: [], cwd: '', history: [], pos: 0, busy: false });
+  const label = { cmd: 'CMD', powershell: 'PowerShell', bash: 'Bash' }[shell];
+  const prompt = () => (shell === 'powershell' ? `PS ${c.cwd || '~'}> ` : shell === 'cmd' ? `${c.cwd || ''}>` : `${c.cwd || '~'}$ `);
+  const screen = h('div', { class: 'console' });
+  const promptEl = h('span', { class: 'console-prompt' });
+  const input = h('input', { type: 'text', class: 'console-input', spellcheck: false, autocomplete: 'off', placeholder: c.busy ? '' : 'Type a command and press Enter' });
+  const timeout = h('select', { style: 'width:auto' }, [[1, '1 minute'], [5, '5 minutes'], [10, '10 minutes'], [30, '30 minutes'], [60, '1 hour']].map(([v, l]) => h('option', { value: v, selected: v === (c.timeout || 10) }, l)));
+  timeout.addEventListener('change', () => { c.timeout = +timeout.value; });
+  const paint = () => {
+    screen.replaceChildren(...c.lines.map(([cls, text]) => h('div', { class: `cl ${cls}` }, text)));
+    promptEl.textContent = prompt();
+    input.disabled = c.busy;
+    screen.scrollTop = screen.scrollHeight;
+  };
+  const add = (cls, text) => { c.lines.push([cls, text]); if (c.lines.length > 2000) c.lines.splice(0, c.lines.length - 2000); };
+  if (!c.lines.length) add('cl-info', `${label} on ${n.name}, running as ${shell === 'bash' ? 'root' : 'SYSTEM'}. Each command runs on its own: programs that wait for input or open a window won't work.${!n.online ? `\n${n.name} is offline: commands wait until it comes back.` : ''}`);
+  const run = async (command) => {
+    c.history.push(command); c.pos = c.history.length;
+    add('cl-cmd', prompt() + command);
+    if (/^(cls|clear)$/i.test(command.trim())) { c.lines = []; paint(); return; }
+    c.busy = true; add('cl-wait', 'Running…'); paint();
+    try {
+      const { runId } = await api('POST', `/api/devices/${n.id}/console`, { shell, cwd: c.cwd, command, timeout: c.timeout || 10 });
+      const r = await devWait(n, runId, () => true, (x) => { if (!x.finishedAt && x.message) { c.lines[c.lines.length - 1] = ['cl-wait', x.message]; if (screen.isConnected) paint(); } });
+      c.lines.pop();
+      if (r.output) add('cl-out', r.output.replace(/^\s*\n/, ''));
+      if (r.status === 'timeout') add('cl-err', r.message || 'Stopped: it took too long.');
+      else if (r.status !== 'success' && !r.output) add('cl-err', r.message || `Ended: ${r.status}`);
+      if (r.cwd) c.cwd = r.cwd;
+    } catch (e) { c.lines.pop(); add('cl-err', e.message); }
+    c.busy = false;
+    if (screen.isConnected) { paint(); input.focus(); }
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && input.value.trim() && !c.busy) { const v = input.value; input.value = ''; run(v); }
+    else if (e.key === 'ArrowUp' && c.pos > 0) { c.pos--; input.value = c.history[c.pos]; e.preventDefault(); }
+    else if (e.key === 'ArrowDown') { c.pos = Math.min(c.history.length, c.pos + 1); input.value = c.history[c.pos] || ''; e.preventDefault(); }
+  });
+  screen.addEventListener('click', () => { if (!window.getSelection().toString()) input.focus(); });
+  body.append(h('div', { class: 'row', style: 'margin-bottom:10px' }, h('span', { class: 'sub' }, 'Time limit per command'), timeout, h('span', { style: 'flex:1' }),
+    h('button', { class: 'sm', onclick: () => { c.lines = []; paint(); } }, 'Clear'),
+    h('button', { class: 'sm', onclick: () => download(`${n.name} ${label}.txt`, c.lines.map((l) => l[1]).join('\n')) }, 'Save output')),
+  h('div', { class: 'console-wrap' }, screen, h('div', { class: 'console-line' }, promptEl, input)),
+  h('div', { class: 'hint', style: 'margin-top:6px' }, 'Every command is recorded in the device’s script history and the audit log. ↑ / ↓ for earlier commands; cls or clear empties the screen.'));
+  paint();
+  setTimeout(() => input.focus(), 0);
+}
