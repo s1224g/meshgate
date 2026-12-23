@@ -299,7 +299,7 @@ function install(deps) {
       .map((c) => ({ id: c.id, author: c.author_name || c.author_email, email: c.author_email, body: c.body, internal: !!c.internal, via: c.via, at: c.created_at, mine: c.author_id === user.id }));
     const files = db.all(`SELECT id, name, type, size, internal, uploaded_by, created_at FROM ticket_files WHERE ticket_id = ? ${tech ? '' : 'AND internal = 0'} ORDER BY created_at`, t.id)
       .map((f) => ({ id: f.id, name: f.name, type: f.type, size: f.size, internal: !!f.internal, by: f.uploaded_by, at: f.created_at }));
-    const time = tech ? db.all('SELECT * FROM ticket_time WHERE ticket_id = ? ORDER BY started_at', t.id).map(publicTime) : [];
+    const time = tech ? db.all('SELECT * FROM ticket_time WHERE ticket_id = ? ORDER BY started_at DESC, created_at DESC', t.id).map(publicTime) : [];
     if (tech) markRead(t.id, user.id);
     return { ticket: publicTicket(t, tech), comments, files, time, workSeconds: tech ? workSeconds(t.id) : undefined, timer: tech ? timerOf(t.id, user.id) : undefined, tech, technicians: tech ? technicians() : [], groups: tech ? groups() : [], rates: tech ? laborRates() : [] };
   });
