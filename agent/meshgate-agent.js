@@ -27,7 +27,7 @@ const crypto = require('node:crypto');
 const { execFileSync, spawn } = require('node:child_process');
 // (screen sharing also uses node:net and node:crypto, required above)
 
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 
 // ---------- args ----------
 function parseArgs(argv) {
@@ -898,10 +898,10 @@ function berValue(buf, t) {
   }
 }
 
-function snmpRequest(ip, community, pdu, oids, timeout = 900) {
+function snmpRequest(ip, community, pdu, oids, timeout = 900, bulk = 0) {
   const reqId = crypto.randomInt(1, 2 ** 30);
   const vbs = tlv(0x30, Buffer.concat(oids.map((o) => tlv(0x30, Buffer.concat([berOid(o), Buffer.from([0x05, 0x00])])))));
-  const msg = tlv(0x30, Buffer.concat([berInt(1), tlv(0x04, Buffer.from(community)), tlv(pdu, Buffer.concat([berInt(reqId), berInt(0), berInt(0), vbs]))]));
+  const msg = tlv(0x30, Buffer.concat([berInt(1), tlv(0x04, Buffer.from(community)), tlv(pdu, Buffer.concat([berInt(reqId), berInt(0), berInt(bulk), vbs])) /* GETBULK: non-repeaters 0, max-repetitions */]));
   return new Promise((resolve) => {
     const sock = require('node:dgram').createSocket('udp4');
     let tries = 0;
@@ -939,6 +939,51 @@ async function snmpWalk(ip, community, base, limit = 64) {
   }
   return rows;
 }
+// GETBULK walk (25 rows per request); falls back to GETNEXT for agents that don't answer bulk requests.
+async function snmpBulkWalk(ip, community, base, limit = 4096) {
+  const rows = [];
+  let oid = base;
+  while (rows.length < limit) {
+    const r = await snmpRequest(ip, community, 0xa5, [oid], 1500, 25);
+    if (r === null) return rows.length ? rows : snmpWalk(ip, community, base, limit);
+    let more = false;
+    for (const vb of r) {
+      if (!vb || vb.tag >= 0x80 || !String(vb.oid).startsWith(`${base}.`)) { more = false; break; }
+      rows.push({ index: vb.oid.slice(base.length + 1), value: vb.value });
+      oid = vb.oid; more = true;
+      if (rows.length >= limit) break;
+    }
+    if (!more || !r.length) break;
+  }
+  return rows;
+}
+const macOf = (b) => (Buffer.isBuffer(b) && b.length === 6 ? [...b].map((x) => x.toString(16).padStart(2, '0')).join(':') : null);
+const macFromIndex = (parts) => (parts.length === 6 && parts.every((x) => x >= 0 && x < 256) ? parts.map((x) => x.toString(16).padStart(2, '0')).join(':') : null);
+// Switches: which MAC is behind which port (BRIDGE / Q-BRIDGE forwarding tables) and LLDP neighbours, for the topology map.
+async function bridgeInfo(ip, c, ifNames) {
+  const nPorts = await snmpRequest(ip, c, 0xa0, ['1.3.6.1.2.1.17.1.2.0']);
+  const lldpRows = await snmpBulkWalk(ip, c, '1.0.8802.1.1.2.1.4.1.1.9', 256);
+  const isBridge = nPorts?.[0] && nPorts[0].tag < 0x80 && +nPorts[0].value > 0;
+  if (!isBridge && !lldpRows.length) return null;
+  const portIf = new Map((await snmpBulkWalk(ip, c, '1.3.6.1.2.1.17.1.4.1.2', 1024)).map((r) => [r.index, String(r.value)]));
+  const portName = (bp) => ifNames.get(portIf.get(String(bp)) || String(bp)) || `port ${bp}`;
+  const fdb = [];
+  const seen = new Set();
+  const add = (mac, bp) => { if (!mac || !(+bp > 0)) return; const k = `${mac}|${bp}`; if (seen.has(k)) return; seen.add(k); fdb.push({ mac, port: portName(bp) }); };
+  // Q-BRIDGE first (VLAN-aware switches): index = vlan.m1…m6
+  for (const r of await snmpBulkWalk(ip, c, '1.3.6.1.2.1.17.7.1.2.2.1.2', 8192)) add(macFromIndex(r.index.split('.').slice(1).map(Number)), r.value);
+  if (!fdb.length) for (const r of await snmpBulkWalk(ip, c, '1.3.6.1.2.1.17.4.3.1.2', 8192)) add(macFromIndex(r.index.split('.').map(Number)), r.value);
+  // LLDP neighbours: index = timeMark.localPort.remIndex
+  const locPort = new Map((await snmpBulkWalk(ip, c, '1.0.8802.1.1.2.1.3.7.1.4', 512)).map((r) => [r.index, snmpText(r.value)]));
+  const remPort = new Map((await snmpBulkWalk(ip, c, '1.0.8802.1.1.2.1.4.1.1.7', 256)).map((r) => [r.index, r.value]));
+  const remChassis = new Map((await snmpBulkWalk(ip, c, '1.0.8802.1.1.2.1.4.1.1.5', 256)).map((r) => [r.index, r.value]));
+  const lldp = lldpRows.map((r) => {
+    const [, lp] = r.index.split('.');
+    const rp = remPort.get(r.index);
+    return { port: locPort.get(lp) || ifNames.get(lp) || `port ${lp}`, sysName: snmpText(r.value), portId: macOf(rp) || snmpText(rp), chassisMac: macOf(remChassis.get(r.index)) };
+  });
+  return { fdb, lldp };
+}
 async function snmpInfo(ip, communities) {
   for (const c of communities) {
     const sys = await snmpRequest(ip, c, 0xa0, ['1.3.6.1.2.1.1.1.0', '1.3.6.1.2.1.1.2.0', '1.3.6.1.2.1.1.3.0', '1.3.6.1.2.1.1.4.0', '1.3.6.1.2.1.1.5.0', '1.3.6.1.2.1.1.6.0']);
@@ -957,10 +1002,28 @@ async function snmpInfo(ip, communities) {
     const smax = new Map((await snmpWalk(ip, c, '1.3.6.1.2.1.43.11.1.1.8.1', 16)).map((r) => [r.index, r.value]));
     const slvl = new Map((await snmpWalk(ip, c, '1.3.6.1.2.1.43.11.1.1.9.1', 16)).map((r) => [r.index, r.value]));
     const supplies = [...sd].map(([i, nm]) => ({ name: nm, percent: smax.get(i) > 0 && slvl.get(i) >= 0 ? Math.round((100 * slvl.get(i)) / smax.get(i)) : null }));
-    return {
+    const ifNames = new Map([...names].map(([i, v]) => [i, snmpText(v)]));
+    for (const r of await snmpBulkWalk(ip, c, '1.3.6.1.2.1.31.1.1.1.1', 1024)) if (snmpText(r.value)) ifNames.set(r.index, snmpText(r.value)); // ifName: Gi1/0/5 rather than a long description
+    let bridge = null;
+    try { bridge = await bridgeInfo(ip, c, ifNames); } catch { /* not a switch, or it stopped answering */ }
+    return { bridge,
       sysDescr: snmpText(descr), sysObjectID: objId || '', uptimeS: typeof up === 'number' ? Math.round(up / 100) : null,
       sysContact: snmpText(contact), sysName: snmpText(name), sysLocation: snmpText(location), model, serial, interfaces, supplies,
     };
+  }
+  return null;
+}
+
+// The default gateway (the site's router or firewall), for the topology map.
+async function defaultGateway() {
+  if (WIN) {
+    const r = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1).NextHop"], { timeout: 20_000 });
+    const ip = r.out.trim().split(/\s+/).pop();
+    return /^\d+\.\d+\.\d+\.\d+$/.test(ip || '') && ip !== '0.0.0.0' ? ip : null;
+  }
+  for (const line of (readFile('/proc/net/route') || '').split('\n').slice(1)) {
+    const [, dest, gw] = line.trim().split(/\s+/);
+    if (dest === '00000000' && gw && gw !== '00000000') return [3, 2, 1, 0].map((i) => parseInt(gw.slice(i * 2, i * 2 + 2), 16)).join('.');
   }
   return null;
 }
@@ -981,7 +1044,9 @@ async function scanNetwork(subnets, communities) {
     const states = await Promise.all(SCAN_PORTS.map((p) => tcpProbe(ip, p)));
     const ports = SCAN_PORTS.filter((p, i) => states[i] === 'open');
     const [hostname, nb, snmp] = await Promise.all([reverseDns(ip), netbiosStatus(ip), communities.length ? snmpInfo(ip, communities) : null]);
-    return { ip, mac: arp2.get(ip) || arp.get(ip) || nb?.mac || null, ttl: pings.get(ip)?.ttl ?? null, ports, hostname, netbios: nb?.name || '', workgroup: nb?.group || '', snmp };
+    const bridge = snmp?.bridge || null;
+    if (snmp) delete snmp.bridge;
+    return { ip, mac: arp2.get(ip) || arp.get(ip) || nb?.mac || null, ttl: pings.get(ip)?.ttl ?? null, ports, hostname, netbios: nb?.name || '', workgroup: nb?.group || '', snmp, bridge };
   });
   log(`network scan: found ${devices.length} devices`);
   return devices;
@@ -1038,7 +1103,8 @@ async function netLoop(state, server) {
     try {
       await post('/api/agent/v1/net/scan/start', { scanId: job.scanId });
       const devices = await scanNetwork(job.subnets, config?.communities || []);
-      await api(server, '/api/agent/v1/net/scan/finish', { token: state.nodeToken, body: { scanId: job.scanId, ok: true, devices }, timeout: 120_000 });
+      const gateway = await defaultGateway().catch(() => null);
+      await api(server, '/api/agent/v1/net/scan/finish', { token: state.nodeToken, body: { scanId: job.scanId, ok: true, devices, gateway }, timeout: 120_000 });
     } catch (e) {
       log(`network scan failed: ${e.message}`);
       await post('/api/agent/v1/net/scan/finish', { scanId: job.scanId, ok: false, message: e.message });

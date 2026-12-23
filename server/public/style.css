@@ -910,3 +910,24 @@ select.asset-status.warn { background-color: var(--warn-soft); border-color: #fd
 .doc-tpl-row { padding: 5px 0; border-bottom: 1px solid #eef2f6; }
 .doc-tpl-field { border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin-bottom: 6px; display: flex; flex-direction: column; gap: 6px; }
 @media (max-width: 1100px) { .doc-layout, .doc-view, .doc-grid { grid-template-columns: 1fr; } .doc-side { position: static; } }
+
+/* network topology map */
+.topo-bar { gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+.topo-bar .check { align-items: center; }
+.nmap { display: grid; grid-template-columns: 1fr 260px; gap: 12px; }
+.topo-canvas { height: 640px; border: 1px solid var(--line); border-radius: var(--radius); background: #fbfcfe; background-image: radial-gradient(#e5eaf1 1px, transparent 1px); background-size: 18px 18px; overflow: hidden; }
+.topo-svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; user-select: none; }
+.topo-svg.drag { cursor: grabbing; }
+.topo-side { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 14px; font-size: 13px; align-self: start; }
+.topo-side-h { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 15px; }
+.topo-side .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 0; }
+.topo-side .kv dt { color: var(--muted); }
+.topo-side .kv dd { margin: 0; overflow-wrap: anywhere; }
+.topo-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.topo-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.topo-legend .lg { display: inline-block; width: 22px; height: 0; border-top: 2px solid #64748b; }
+.topo-legend .lg.lldp { border-top: 3px solid #1f5fa8; }
+.topo-legend .lg.dash { border-top: 2px dashed #94a3b8; }
+.topo-legend .lg.box { width: 14px; height: 10px; border: 2px solid; border-radius: 3px; }
+.topo-legend .lg.box.ok { border-color: #16a34a; } .topo-legend .lg.box.bad { border-color: #dc2626; } .topo-legend .lg.box.agent { border-color: #2563eb; }
+@media (max-width: 1100px) { .nmap { grid-template-columns: 1fr; } }

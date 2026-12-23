@@ -3685,7 +3685,7 @@ const NET_TYPES = {
 const PORT_NAMES = { 21: 'FTP', 22: 'SSH', 23: 'Telnet', 25: 'SMTP', 53: 'DNS', 80: 'HTTP', 135: 'RPC', 139: 'NetBIOS', 443: 'HTTPS', 445: 'SMB', 515: 'LPD', 548: 'AFP', 554: 'RTSP', 631: 'IPP', 3389: 'RDP', 5000: '5000', 5001: '5001', 5900: 'VNC', 8080: 'HTTP-alt', 8443: 'HTTPS-alt', 9100: 'Printing' };
 const portChip = (p) => h('span', { class: 'chip', title: `TCP ${p}` }, PORT_NAMES[p] || p);
 const scanRunning = (sc) => sc.lastScan && ['queued', 'running'].includes(sc.lastScan.status);
-const netState = { site: '', type: '', q: '', only: '' };
+const netState = { site: '', type: '', q: '', only: '', view: 'list' };
 
 async function networkPage(main, t, admin) {
   if (!admin) { main.append(header('Network'), h('div', { class: 'empty' }, 'Only admins can see the network inventory.')); return; }
@@ -3747,7 +3747,14 @@ async function networkPage(main, t, admin) {
   };
   const search = h('input', { type: 'search', placeholder: 'Search name, IP, MAC, maker…', value: netState.q, style: 'flex:1;min-width:200px', oninput: (e) => { netState.q = e.target.value; draw(); } });
   const sel = (key, opts) => h('select', { style: 'width:auto', onchange: (e) => { netState[key] = e.target.value; draw(); } }, opts.map(([v, l]) => h('option', { value: v, selected: netState[key] === v }, l)));
-  main.append(h('div', { class: 'row', style: 'justify-content:space-between;margin:0 0 10px' }, h('h2', { style: 'margin:0' }, 'Devices'),
+  const viewSw = h('div', { class: 'rb-mode', style: 'margin:0' }, [['list', 'List'], ['map', 'Topology map']].map(([k, l]) => h('button', { class: netState.view === k ? 'on' : '', onclick: () => { netState.view = k; render(); } }, l)));
+  if (netState.view === 'map') {
+    main.append(h('div', { class: 'row', style: 'justify-content:space-between;margin:0 0 10px' }, h('div', { class: 'row' }, h('h2', { style: 'margin:0' }, 'Topology'), viewSw)));
+    await topologyView(main, t, d);
+    if (d.scanners.some(scanRunning)) state.timer = setInterval(() => { if (!modal.open) render(); }, 5000);
+    return;
+  }
+  main.append(h('div', { class: 'row', style: 'justify-content:space-between;margin:0 0 10px' }, h('div', { class: 'row' }, h('h2', { style: 'margin:0' }, 'Devices'), viewSw),
     newCount > 0 && h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('span', { class: 'sub' }, `${newCount} new since the first scan`),
       h('button', { class: 'sm', onclick: action(async () => { for (const sc of d.scanners) await api('POST', `/api/t/${t.id}/network/scanners/${sc.nodeId}/known`); toast('All devices marked as known'); render(); }) }, 'Mark all as known'))),
   h('div', { class: 'row', style: 'margin-bottom:10px' }, search,
@@ -5807,6 +5814,198 @@ function docTemplateEditor(x, cats) {
   modal.classList.add('wide');
   const onClose = () => { if (modal.open) return; modal.removeEventListener('close', onClose); modal.classList.remove('wide'); };
   modal.addEventListener('close', onClose);
+}
+
+// ---------- network topology map (Network tab → Topology map) ----------
+// Internet → gateway → switches → devices, from the scanners' data. Pan by dragging, zoom with the wheel or the buttons.
+const TOPO_ICON = { internet: '🌐', gateway: '🛡️', windows: '🖥️', mac: '💻', linux: '🐧', server: '🗄️', printer: '🖨️', network: '🔀', firewall: '🛡️', wifi: '📶', nas: '💾', camera: '📷', phone: '☎️', mobile: '📱', tv: '📺', iot: '💡', unknown: '❔' };
+const topoUI = { site: '', q: '', infraOnly: false, sel: null };
+const TW = 176, TH = 52, HG = 16, VG = 70, RG = 34, COLS = 4;
+
+async function topologyView(main, t, d) {
+  const { sites } = await api('GET', `/api/t/${t.id}/network/topology`);
+  if (!sites.length) { main.append(h('div', { class: 'card empty' }, 'Add a scanner and run a scan to draw the map.')); return; }
+  if (!sites.some((s) => s.scannerId === topoUI.site)) topoUI.site = sites[0].scannerId;
+  const site = sites.find((s) => s.scannerId === topoUI.site);
+  const devById = new Map(d.devices.map((x) => [x.id, x]));
+  const search = h('input', { type: 'search', placeholder: 'Find a device (name, IP, MAC)…', value: topoUI.q, style: 'max-width:260px' });
+  const infra = h('label', { class: 'check', style: 'margin:0' }, h('input', { type: 'checkbox', checked: topoUI.infraOnly, onchange: (e) => { topoUI.infraOnly = e.target.checked; draw(true); } }), ' Network equipment only');
+  const svgWrap = h('div', { class: 'topo-canvas' });
+  const side = h('div', { class: 'topo-side' });
+  const legend = h('div', { class: 'topo-legend' },
+    h('span', {}, h('i', { class: 'lg solid' }), 'switch port (from SNMP)'), h('span', {}, h('i', { class: 'lg lldp' }), 'switch link (LLDP)'), h('span', {}, h('i', { class: 'lg dash' }), 'assumed'),
+    h('span', {}, h('i', { class: 'lg box ok' }), 'watched: up'), h('span', {}, h('i', { class: 'lg box bad' }), 'down'), h('span', {}, h('i', { class: 'lg box agent' }), 'has the agent'));
+  let view = null, svgEl = null, layout = null;
+  const zoomBy = (f, cx, cy) => {
+    if (!view) return;
+    const nw = Math.max(200, Math.min(layout.w * 3, view.w / f)), nh = nw * (view.h / view.w);
+    const px = cx ?? view.x + view.w / 2, py = cy ?? view.y + view.h / 2;
+    view = { x: px - ((px - view.x) * nw) / view.w, y: py - ((py - view.y) * nh) / view.h, w: nw, h: nh };
+    svgEl.setAttribute('viewBox', `${view.x} ${view.y} ${view.w} ${view.h}`);
+  };
+  const fit = () => {
+    const box = svgWrap.getBoundingClientRect(), ar = (box.height || 600) / (box.width || 1000);
+    let w = layout.w + 80, hh = layout.h + 80;
+    if (hh / w > ar) w = hh / ar; else hh = w * ar;
+    view = { x: (layout.w - w) / 2, y: -40 - (hh - layout.h - 80) / 2, w, h: hh };
+    // Large networks: don't shrink below readable; start at the top, centred on the Internet and gateway.
+    const minScale = 0.7, bw = box.width || 1000;
+    if (bw / w < minScale) { w = bw / minScale; hh = w * ar; view = { x: layout.w / 2 - w / 2, y: -30, w, h: hh }; }
+    svgEl.setAttribute('viewBox', `${view.x} ${view.y} ${view.w} ${view.h}`);
+  };
+  const download = () => {
+    const clone = svgEl.cloneNode(true);
+    clone.setAttribute('viewBox', `-40 -40 ${layout.w + 80} ${layout.h + 80}`);
+    clone.setAttribute('width', layout.w + 80); clone.setAttribute('height', layout.h + 80);
+    clone.insertBefore(svg('rect', { x: -40, y: -40, width: layout.w + 80, height: layout.h + 80, fill: '#ffffff' }), clone.firstChild);
+    const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml' }));
+    const a = h('a', { href: url, download: `${t.name} - ${site.site} network map.svg`.replace(/[^\w .-]+/g, '') }); document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  };
+  main.append(
+    h('div', { class: 'row topo-bar' },
+      sites.length > 1 ? h('select', { style: 'width:auto', onchange: (e) => { topoUI.site = e.target.value; topoUI.sel = null; render(); } }, sites.map((s) => h('option', { value: s.scannerId, selected: s.scannerId === topoUI.site }, s.site))) : h('b', {}, site.site),
+      search, infra, h('span', { style: 'flex:1' }),
+      h('button', { class: 'sm', title: 'Zoom out', onclick: () => zoomBy(1 / 1.25) }, '−'), h('button', { class: 'sm', title: 'Zoom in', onclick: () => zoomBy(1.25) }, '+'),
+      h('button', { class: 'sm', onclick: () => fit() }, 'Fit'), h('button', { class: 'sm', onclick: download }, '⬇ Image (SVG)')),
+    !site.switchData ? h('div', { class: 'secret', style: 'margin-bottom:10px' }, 'Devices are drawn on the gateway because no switch reported its port table yet. Add your switches’ read-only SNMP community in this site’s scanner settings (', h('a', { href: '#', onclick: (e) => { e.preventDefault(); const sc = d.scanners.find((x) => x.nodeId === site.scannerId); if (sc) scannerModal(t, sc, d); } }, 'Settings'), ') and scan again: the map then shows which switch port each device is on.')
+      : h('div', { class: 'sub', style: 'margin-bottom:8px' }, `${site.switches} switch${site.switches === 1 ? '' : 'es'} reported port data${site.gateway ? ` · gateway ${site.gateway}` : ''}.`),
+    h('div', { class: 'nmap' }, svgWrap, side), legend);
+  search.addEventListener('input', () => { topoUI.q = search.value; draw(false); });
+
+  function buildTree() {
+    const keep = (n) => !topoUI.infraOnly || n.kind !== 'device';
+    const nodes = new Map(site.nodes.filter(keep).map((n) => [n.id, { ...n, kids: [] }]));
+    const edgeTo = new Map();
+    for (const e of site.edges) { if (!nodes.has(e.to) || !nodes.has(e.from)) continue; nodes.get(e.from).kids.push(nodes.get(e.to)); edgeTo.set(e.to, e); }
+    const order = (a, b) => (a.kind === b.kind ? 0 : a.kind === 'device' ? 1 : -1) || String(a.type).localeCompare(String(b.type)) || String(a.name).localeCompare(String(b.name), undefined, { numeric: true });
+    for (const n of nodes.values()) n.kids.sort(order);
+    return { root: nodes.get('internet'), edgeTo, nodes };
+  }
+  // Each node: its leaf devices as a grid block, then its sub-trees, side by side on the row below.
+  function measure(n) {
+    const leaves = n.kids.filter((k) => !k.kids.length && k.kind === 'device'), subs = n.kids.filter((k) => !leaves.includes(k));
+    n.leaves = leaves; n.subs = subs;
+    const cols = Math.min(COLS, leaves.length);
+    n.leafW = cols ? cols * TW + (cols - 1) * HG : 0;
+    n.leafRows = Math.ceil(leaves.length / COLS);
+    const blocks = [...(leaves.length ? [n.leafW + 16] : []), ...subs.map((k) => measure(k))];
+    n.childW = blocks.reduce((a, b) => a + b, 0) + Math.max(0, blocks.length - 1) * HG * 2;
+    n.w = Math.max(TW, n.childW);
+    return n.w;
+  }
+  function place(n, left, top, out) {
+    n.x = left + n.w / 2; n.y = top; out.push(n);
+    let bx = left + (n.w - n.childW) / 2;
+    const rowTop = top + TH + VG;
+    let bottom = top + TH;
+    if (n.leaves.length) {
+      n.grid = { left: bx + 16, top: rowTop };
+      n.leaves.forEach((k, i) => { const r = Math.floor(i / COLS), c = i % COLS; k.x = bx + 16 + c * (TW + HG) + TW / 2; k.y = rowTop + r * (TH + RG); out.push(k); });
+      bottom = Math.max(bottom, rowTop + n.leafRows * (TH + RG) - RG);
+      bx += n.leafW + 16 + HG * 2;
+    }
+    for (const k of n.subs) { bottom = Math.max(bottom, place(k, bx, rowTop, out)); bx += k.w + HG * 2; }
+    return bottom;
+  }
+  function draw(refit) {
+    const { root, edgeTo } = buildTree();
+    measure(root);
+    const all = [];
+    const height = place(root, 0, 0, all);
+    layout = { w: root.w, h: height };
+    const q = topoUI.q.trim().toLowerCase();
+    const hit = (n) => q && [n.name, n.ip, n.mac, n.vendor, n.model].some((v) => v && String(v).toLowerCase().includes(q));
+    const g = [];
+    const line = (x1, y1, x2, y2, style) => svg('line', { x1, y1, x2, y2, stroke: style === 'lldp' ? '#1f5fa8' : style === 'dash' ? '#94a3b8' : '#64748b', 'stroke-width': style === 'lldp' ? 2.5 : 1.5, 'stroke-dasharray': style === 'dash' ? '5 4' : null });
+    const styleOf = (e) => (!e || e.assumed ? 'dash' : e.lldp ? 'lldp' : 'solid');
+    const label = (x, y, text) => (text ? svg('text', { x, y, 'font-size': 10.5, fill: '#475569', 'text-anchor': 'middle', 'font-family': 'Inter, system-ui, sans-serif' }, text) : null);
+    // Links
+    for (const n of all) {
+      if (!n.kids.length) continue;
+      const busY = n.y + TH + VG / 2;
+      const subs = n.subs, xs = subs.map((k) => k.x);
+      if (n.leaves.length) xs.push(n.grid.left - 10);
+      const anySolid = n.kids.some((k) => styleOf(edgeTo.get(k.id)) !== 'dash');
+      g.push(line(n.x, n.y + TH, n.x, busY, anySolid ? 'solid' : 'dash'));
+      if (xs.length) g.push(line(Math.min(n.x, ...xs), busY, Math.max(n.x, ...xs), busY, anySolid ? 'solid' : 'dash'));
+      for (const k of subs) { const e = edgeTo.get(k.id); g.push(line(k.x, busY, k.x, k.y, styleOf(e)), label(k.x, k.y - 6, e?.port ? `${e.port}${e.remotePort ? ` ↔ ${e.remotePort}` : ''}` : '')); }
+      if (n.leaves.length) {
+        const tx = n.grid.left - 10, lastRowY = n.grid.top + (n.leafRows - 1) * (TH + RG) - RG / 2;
+        const leafSolid = n.leaves.some((k) => styleOf(edgeTo.get(k.id)) !== 'dash');
+        g.push(line(tx, busY, tx, lastRowY, leafSolid ? 'solid' : 'dash'));
+        for (let r = 0; r < n.leafRows; r++) {
+          const rowY = n.grid.top + r * (TH + RG) - RG / 2;
+          const row = n.leaves.slice(r * COLS, r * COLS + COLS);
+          g.push(line(tx, rowY, Math.max(...row.map((k) => k.x)), rowY, leafSolid ? 'solid' : 'dash'));
+          for (const k of row) { const e = edgeTo.get(k.id); g.push(line(k.x, rowY, k.x, k.y, styleOf(e)), e?.port ? svg('text', { x: k.x + 4, y: rowY + 12, 'font-size': 10, fill: '#475569', 'font-family': 'Inter, system-ui, sans-serif' }, e.port) : null); }
+        }
+      }
+    }
+    // Boxes
+    for (const n of all) {
+      const big = n.kind !== 'device';
+      const stroke = hit(n) ? '#f59e0b' : n.status === 'down' ? '#dc2626' : n.status === 'up' ? '#16a34a' : n.agent ? '#2563eb' : big ? '#1f5fa8' : '#cbd5e1';
+      const fill = n.kind === 'internet' ? '#eef5fc' : big ? '#f3f8fd' : '#ffffff';
+      const name = String(n.name || '').length > 22 ? `${String(n.name).slice(0, 21)}…` : n.name;
+      const sub = n.kind === 'internet' ? (site.gateway ? 'WAN' : '') : [n.ip, n.isScanner ? 'scanner' : n.agent ? 'agent' : n.model].filter(Boolean).join(' · ');
+      const grp = svg('g', { transform: `translate(${n.x - TW / 2},${n.y})`, style: 'cursor:pointer', opacity: n.missing ? 0.5 : 1, 'data-id': n.id },
+        svg('rect', { width: TW, height: TH, rx: 9, fill, stroke, 'stroke-width': hit(n) || topoUI.sel === n.id ? 3 : n.status || n.agent || big ? 2 : 1 }),
+        svg('text', { x: 12, y: 32, 'font-size': 20 }, TOPO_ICON[n.kind === 'internet' ? 'internet' : n.kind === 'gateway' && (!n.type || n.type === 'unknown') ? 'gateway' : n.type] || '❔'),
+        svg('text', { x: 42, y: 22, 'font-size': 12.5, 'font-weight': 600, fill: '#0f172a', 'font-family': 'Inter, system-ui, sans-serif' }, name),
+        svg('text', { x: 42, y: 39, 'font-size': 11, fill: '#64748b', 'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace' }, sub.length > 26 ? `${sub.slice(0, 25)}…` : sub),
+        svg('title', {}, [n.name, n.ip, n.mac, n.vendor].filter(Boolean).join('\n')));
+      grp.addEventListener('click', (e) => { e.stopPropagation(); topoUI.sel = n.id; showSide(n, edgeTo); draw(false); });
+      g.push(grp);
+    }
+    const prev = view;
+    svgEl = svg('svg', { class: 'topo-svg', xmlns: 'http://www.w3.org/2000/svg', role: 'img', 'aria-label': `Network map of ${site.site}` }, ...g.filter(Boolean));
+    svgWrap.replaceChildren(svgEl);
+    if (refit || !prev) requestAnimationFrame(() => { fit(); if (q) focusFirst(); }); else { view = prev; svgEl.setAttribute('viewBox', `${view.x} ${view.y} ${view.w} ${view.h}`); if (q) focusFirst(); }
+    function focusFirst() {
+      const m = all.find(hit);
+      if (!m || !view) return;
+      view = { ...view, x: m.x - view.w / 2, y: m.y + TH / 2 - view.h / 2 };
+      svgEl.setAttribute('viewBox', `${view.x} ${view.y} ${view.w} ${view.h}`);
+    }
+    // Pan and zoom
+    let drag = null;
+    svgEl.addEventListener('pointerdown', (e) => { if (e.target.closest('g[data-id]')) return; drag = { x: e.clientX, y: e.clientY, v: { ...view } }; svgEl.setPointerCapture(e.pointerId); svgEl.classList.add('drag'); });
+    svgEl.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const s = view.w / svgWrap.getBoundingClientRect().width;
+      view = { ...drag.v, x: drag.v.x - (e.clientX - drag.x) * s, y: drag.v.y - (e.clientY - drag.y) * s };
+      svgEl.setAttribute('viewBox', `${view.x} ${view.y} ${view.w} ${view.h}`);
+    });
+    const end = () => { drag = null; svgEl.classList.remove('drag'); };
+    svgEl.addEventListener('pointerup', end); svgEl.addEventListener('pointercancel', end);
+    svgEl.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const r = svgWrap.getBoundingClientRect();
+      zoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15, view.x + ((e.clientX - r.left) / r.width) * view.w, view.y + ((e.clientY - r.top) / r.height) * view.h);
+    }, { passive: false });
+    svgEl.addEventListener('click', () => { if (topoUI.sel) { topoUI.sel = null; side.replaceChildren(sideHint()); draw(false); } });
+  }
+  const sideHint = () => h('div', { class: 'sub' }, h('b', {}, `${site.nodes.filter((n) => n.kind !== 'internet').length} devices`), h('br'), 'Click a device for details. Drag to move around, scroll to zoom.');
+  function showSide(n, edgeTo) {
+    const e = edgeTo.get(n.id);
+    const parent = e && site.nodes.find((x) => x.id === e.from);
+    const kv = (k, v) => (v || v === 0 ? [h('dt', {}, k), h('dd', {}, v)] : null);
+    const x = devById.get(n.id);
+    side.replaceChildren(...[
+      h('div', { class: 'topo-side-h' }, h('span', { style: 'font-size:22px' }, TOPO_ICON[n.kind === 'internet' ? 'internet' : n.type] || TOPO_ICON.gateway), h('b', {}, n.name)),
+      h('dl', { class: 'kv' },
+        kv('Type', n.kind === 'internet' ? 'Internet' : NET_TYPES[n.type] || (n.kind === 'gateway' ? 'Router / gateway' : '')), kv('IP address', n.ip), kv('MAC', n.mac), kv('Maker', n.vendor), kv('Model', n.model),
+        kv('Connected to', parent ? `${parent.name}${e.port ? ` · port ${e.port}` : ''}${e.remotePort ? ` (its ${e.remotePort})` : ''}` : null),
+        kv('How we know', e ? (e.assumed ? 'Assumed — no switch reported this device' : e.lldp ? 'LLDP (the switches told each other)' : 'The switch’s port table') : null),
+        kv('Watched', n.monitor ? (n.status === 'down' ? 'Down' : `Up${n.latencyMs != null ? ` · ${n.latencyMs} ms` : ''}`) : null),
+        kv('Agent', n.agent ? n.agent.name : null), kv('Seen', n.missing ? 'Not found in the latest scan' : null)),
+      x ? h('button', { class: 'sm primary', style: 'margin-top:8px', onclick: () => deviceModal(t, x, d) }, 'Details & settings') : null,
+      n.kind === 'gateway' && n.assumed ? h('div', { class: 'sub', style: 'margin-top:8px' }, 'The scanner hasn’t reported its gateway yet (it needs agent 1.3.2). It will after the next scan.') : null].filter(Boolean));
+  }
+  side.replaceChildren(sideHint());
+  draw(true);
+  if (topoUI.sel) { const n = site.nodes.find((x) => x.id === topoUI.sel); if (n) showSide(n, buildTree().edgeTo); }
 }
 
 render();
