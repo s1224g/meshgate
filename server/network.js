@@ -109,8 +109,17 @@ function cleanDevice(d) {
       })),
     };
   }
+  // Switches: forwarding table (which MAC is behind which port) and LLDP neighbours, for the topology map.
+  let bridge = null;
+  if (d.bridge && typeof d.bridge === 'object') {
+    const okMac = (m) => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(String(m || ''));
+    bridge = {
+      fdb: (Array.isArray(d.bridge.fdb) ? d.bridge.fdb : []).slice(0, 8192).filter((x) => okMac(x?.mac)).map((x) => ({ mac: x.mac, port: str(x.port, 60) || '?' })),
+      lldp: (Array.isArray(d.bridge.lldp) ? d.bridge.lldp : []).slice(0, 256).map((x) => ({ port: str(x?.port, 60), sysName: str(x?.sysName, 120), portId: str(x?.portId, 60), chassisMac: okMac(x?.chassisMac) ? x.chassisMac : null })),
+    };
+  }
   return {
-    ip, mac, ports, snmp,
+    ip, mac, ports, snmp, bridge,
     hostname: str(d.hostname, 253), netbios: str(d.netbios, 15), workgroup: str(d.workgroup, 15),
     ttl: Number.isInteger(+d.ttl) && +d.ttl > 0 && +d.ttl < 256 ? +d.ttl : null,
   };
@@ -237,6 +246,126 @@ function install(deps) {
     const machines = db.all('SELECT id, name, os, last_seen FROM nodes WHERE tenant_id = ? AND managed = 1 AND disabled = 0 AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY name', p.tid)
       .map((n) => ({ id: n.id, name: n.name, os: n.os, windows: isWindows(n.os), online: !!n.last_seen && U.now() - n.last_seen < AGENT_SEEN_MS, available: available(n.id) }));
     return { scanners, machines, devices: publicDevices(p.tid), types: TYPES, vendorsLoaded: oui.size > 0 };
+  });
+
+  // ---------- topology map ----------
+  // Per site: Internet → gateway → switches → devices. Where switches answer SNMP, each device hangs off the switch port
+  // its MAC was learned on (the port that sees the fewest MACs is the closest one); switch-to-switch links come from LLDP
+  // and the forwarding tables. Without switch data, devices hang off the gateway (shown as an assumed link).
+  const INFRA = new Set(['network', 'firewall', 'wifi']);
+  function topology(tid) {
+    const devices = publicDevices(tid);
+    const sites = db.all('SELECT s.node_id, s.site, n.name AS node_name, i.gateway FROM net_scanners s JOIN nodes n ON n.id = s.node_id LEFT JOIN net_scanner_info i ON i.node_id = s.node_id WHERE s.tenant_id = ? ORDER BY s.site, n.name', tid);
+    return sites.map((sc) => {
+      const devs = devices.filter((x) => x.scannerId === sc.node_id);
+      const links = db.all('SELECT * FROM net_links WHERE scanner_id = ?', sc.node_id);
+      const byMac = new Map(), byName = new Map();
+      for (const d of devs) {
+        if (d.mac) byMac.set(d.mac, d);
+        for (const i of d.snmp?.interfaces || []) if (i.mac && !byMac.has(i.mac)) byMac.set(i.mac, d);
+        for (const nm of [d.snmp?.sysName, d.label, d.hostname, d.netbios]) if (nm) byName.set(String(nm).toLowerCase().split('.')[0], d);
+      }
+      const switches = new Set(links.map((l) => l.device_id));
+      const isInfra = (d) => INFRA.has(d.type) || switches.has(d.id);
+      // How many MACs each switch port sees.
+      const portCount = new Map();
+      for (const l of links) if (l.kind === 'fdb') { const k = `${l.device_id}|${l.port}`; portCount.set(k, (portCount.get(k) || 0) + 1); }
+      // Candidate attachment for each device: the switch port with the fewest MACs where its MAC appears.
+      const best = new Map();
+      for (const l of links) {
+        if (l.kind !== 'fdb') continue;
+        const d = byMac.get(l.mac);
+        if (!d || d.id === l.device_id) continue;
+        const c = portCount.get(`${l.device_id}|${l.port}`);
+        const cur = best.get(d.id);
+        if (!cur || c < cur.count) best.set(d.id, { sw: l.device_id, port: l.port, count: c });
+      }
+      // Gateway
+      let gw = sc.gateway ? devs.find((d) => d.ip === sc.gateway) : null;
+      const nodes = [{ id: 'internet', kind: 'internet', name: 'Internet' }];
+      if (!gw) nodes.push({ id: 'gateway', kind: 'gateway', name: sc.gateway ? `Gateway ${sc.gateway}` : 'Router / gateway', ip: sc.gateway || '', assumed: !sc.gateway });
+      const gwId = gw ? gw.id : 'gateway';
+      // Infrastructure graph: LLDP links and forwarding-table attachments between switches, explored from the gateway.
+      const adj = new Map();
+      const linkInfo = new Map();
+      const connect = (a, b, info) => {
+        if (a === b) return;
+        (adj.get(a) || adj.set(a, new Set()).get(a)).add(b);
+        (adj.get(b) || adj.set(b, new Set()).get(b)).add(a);
+        const k = [a, b].sort().join('|');
+        const li = linkInfo.get(k) || { lldp: false, ports: {} };
+        if (info.lldp) li.lldp = true;
+        if (info.portA && (info.lldp || !li.ports[a])) li.ports[a] = info.portA;
+        if (info.portB && (info.lldp || !li.ports[b])) li.ports[b] = info.portB;
+        linkInfo.set(k, li);
+      };
+      for (const l of links) {
+        if (l.kind !== 'lldp') continue;
+        const r = (l.mac && byMac.get(l.mac)) || (l.remote_name && byName.get(l.remote_name.toLowerCase().split('.')[0]));
+        if (r) connect(l.device_id, r.id, { lldp: true, portA: l.port, portB: l.remote_port });
+      }
+      for (const d of devs) {
+        const b = best.get(d.id);
+        if (b && (isInfra(d) || d.id === gwId)) connect(b.sw, d.id, { portA: b.port });
+      }
+      const parent = new Map(), edgePort = new Map(), assumedRoot = new Set();
+      const seen = new Set([gwId]);
+      const bfs = (root) => {
+        const queue = [root];
+        while (queue.length) {
+          const a = queue.shift();
+          for (const b of adj.get(a) || []) {
+            if (seen.has(b)) continue;
+            seen.add(b); parent.set(b, a);
+            const li = linkInfo.get([a, b].sort().join('|'));
+            edgePort.set(b, { port: li?.ports[a] || '', remotePort: li?.ports[b] || '', lldp: !!li?.lldp });
+            queue.push(b);
+          }
+        }
+      };
+      bfs(gwId);
+      // Switches the gateway isn't linked to (its MAC wasn't seen): start each group at its core switch — the one whose
+      // busiest port carries the smallest share of its MACs (an access switch sends nearly everything up one port).
+      const share = (id) => {
+        let total = 0, top = 0;
+        for (const [k, c] of portCount) if (k.startsWith(`${id}|`)) { total += c; top = Math.max(top, c); }
+        return total ? top / total : 1;
+      };
+      for (;;) {
+        const rest = [...adj.keys()].filter((id) => !seen.has(id));
+        if (!rest.length) break;
+        const group = new Set([rest[0]]);
+        for (const q = [rest[0]]; q.length;) for (const b of adj.get(q.shift()) || []) if (!group.has(b)) { group.add(b); q.push(b); }
+        const root = [...group].sort((a, b) => share(a) - share(b))[0];
+        seen.add(root); parent.set(root, gwId); assumedRoot.add(root); edgePort.set(root, { assumed: true });
+        bfs(root);
+      }
+      // Switches not connected to the gateway's tree: under the gateway (assumed).
+      const edges = [{ from: 'internet', to: gwId, kind: 'wan' }];
+      for (const d of devs) {
+        if (d.id === gwId) continue;
+        if (parent.has(d.id)) {
+          const e = edgePort.get(d.id);
+          edges.push(e.assumed ? { from: gwId, to: d.id, assumed: true } : { from: parent.get(d.id), to: d.id, port: e.port, remotePort: e.remotePort, lldp: e.lldp });
+          continue;
+        }
+        const b = best.get(d.id);
+        if (b && !isInfra(d)) edges.push({ from: b.sw, to: d.id, port: b.port });
+        else edges.push({ from: gwId, to: d.id, assumed: true });
+      }
+      // A switch whose own attachment wasn't found but whose children are: make sure it is reachable.
+      for (const d of devs) if (switches.has(d.id) && !edges.some((e) => e.to === d.id)) edges.push({ from: gwId, to: d.id, assumed: true });
+      nodes.push(...devs.map((d) => ({
+        id: d.id, kind: d.id === gwId ? 'gateway' : isInfra(d) ? 'infra' : 'device', name: d.name, ip: d.ip, mac: d.mac, vendor: d.vendor, type: d.type, model: d.snmp?.model || '',
+        agent: d.agent, monitor: d.monitor, status: d.status, latencyMs: d.latencyMs, known: d.known, missing: !d.inLastScan, isScanner: !!d.agent && d.agent.nodeId === sc.node_id,
+        switchData: switches.has(d.id), ports: d.ports,
+      })));
+      return { scannerId: sc.node_id, site: sc.site || sc.node_name, gateway: sc.gateway || null, switchData: switches.size > 0, switches: switches.size, nodes, edges };
+    });
+  }
+  route('GET', '/api/t/:tid/network/topology', ({ req, p }) => {
+    requireRole(req, p.tid, 'admin');
+    return { sites: topology(p.tid) };
   });
 
   route('PUT', '/api/t/:tid/network/scanners/:nid', ({ req, p, body }) => {
@@ -439,6 +568,17 @@ function install(deps) {
         }
       }
       db.run("UPDATE net_scans SET status = 'done', found = ?, new_count = ?, message = ?, finished_at = ? WHERE id = ?", found.length, fresh.length, str(body.message || '', 300), U.now(), scan.id);
+      // Topology: the site's gateway, and what each switch reported (replaced on every scan).
+      const gw = ipu.isCidr(String(body.gateway || '')) && !String(body.gateway).includes('/') ? String(body.gateway) : null;
+      db.run('INSERT INTO net_scanner_info (node_id, gateway, updated_at) VALUES (?,?,?) ON CONFLICT(node_id) DO UPDATE SET gateway = COALESCE(excluded.gateway, gateway), updated_at = excluded.updated_at', n.id, gw, U.now());
+      for (const d of found) {
+        if (!d.bridge) continue;
+        const dev = (d.mac && db.get('SELECT id FROM net_devices WHERE scanner_id = ? AND mac = ?', n.id, d.mac)) || db.get('SELECT id FROM net_devices WHERE scanner_id = ? AND ip = ?', n.id, d.ip);
+        if (!dev) continue;
+        db.run('DELETE FROM net_links WHERE device_id = ?', dev.id);
+        for (const f of d.bridge.fdb) db.run("INSERT INTO net_links (device_id, scanner_id, kind, port, mac, remote_name, remote_port) VALUES (?,?,'fdb',?,?,'','')", dev.id, n.id, f.port, f.mac);
+        for (const l of d.bridge.lldp) db.run("INSERT INTO net_links (device_id, scanner_id, kind, port, mac, remote_name, remote_port) VALUES (?,?,'lldp',?,?,?,?)", dev.id, n.id, l.port, l.chassisMac, l.sysName, l.portId);
+      }
     });
     const sc = db.get('SELECT * FROM net_scanners WHERE node_id = ?', n.id);
     if (fresh.length && sc.alert_new) {

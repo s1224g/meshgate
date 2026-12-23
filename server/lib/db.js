@@ -840,6 +840,23 @@ CREATE TABLE IF NOT EXISTS net_scanners (
   alert_new INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL
 );
+-- Topology: each scanner's default gateway, and what switches report (forwarding table entries and LLDP neighbours).
+CREATE TABLE IF NOT EXISTS net_scanner_info (
+  node_id TEXT PRIMARY KEY REFERENCES net_scanners(node_id) ON DELETE CASCADE,
+  gateway TEXT,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS net_links (
+  device_id TEXT NOT NULL REFERENCES net_devices(id) ON DELETE CASCADE,
+  scanner_id TEXT NOT NULL,
+  kind TEXT NOT NULL,              -- fdb | lldp
+  port TEXT NOT NULL DEFAULT '',
+  mac TEXT,
+  remote_name TEXT NOT NULL DEFAULT '',
+  remote_port TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS net_links_device ON net_links(device_id);
+CREATE INDEX IF NOT EXISTS net_links_scanner ON net_links(scanner_id);
 CREATE TABLE IF NOT EXISTS net_scans (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,

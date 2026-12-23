@@ -104,6 +104,20 @@ rt.listenOrExplain(server, port, undefined, async () => {
     { ip: '10.10.0.61', mac: 'bc:5f:f4:09:08:61', ttl: 64, ports: [80, 554] },
     { ip: '10.10.0.70', mac: '80:5e:c0:aa:bb:70', ttl: 64, ports: [80, 443] },
   ];
+  // Two more switches' worth of topology: an access switch and a Wi-Fi access point, with port tables and LLDP (simulated).
+  LAN.push(
+    { ip: '10.10.0.3', mac: 'fc:ec:da:11:22:03', ttl: 64, ports: [22, 443], snmp: { sysName: 'nyc-access-sw', sysDescr: 'UniFi Switch USW-24-PoE', model: 'USW-24-PoE', serial: 'FCECDA112203', uptimeS: 2592000, interfaces: [], supplies: [] } },
+    { ip: '10.10.0.4', mac: 'fc:ec:da:11:22:04', ttl: 64, ports: [22], snmp: { sysName: 'nyc-ap-lobby', sysDescr: 'UniFi U6 Pro access point', model: 'U6-Pro', serial: 'FCECDA112204', uptimeS: 2592000, interfaces: [], supplies: [] } },
+  );
+  const M = Object.fromEntries([...LAN, { ip: '10.10.0.42', mac: 'f8:bc:12:01:02:42' }].map((d) => [d.ip, d.mac]));
+  const behindAccess = ['10.10.0.40', '10.10.0.41', '10.10.0.50', '10.10.0.60', '10.10.0.61', '10.10.0.42'];
+  const coreFdb = [['Gi1/0/1', ['10.10.0.1']], ['Gi1/0/2', ['10.10.0.20']], ['Gi1/0/3', ['10.10.0.21']], ['Gi1/0/4', ['10.10.0.30']],
+    ['Gi1/0/10', ['10.10.0.3', ...behindAccess]], ['Gi1/0/11', ['10.10.0.4', '10.10.0.70']]];
+  const accessFdb = [['Gi0/1', ['10.10.0.2', '10.10.0.1', '10.10.0.20', '10.10.0.21', '10.10.0.30', '10.10.0.4', '10.10.0.70']], ['Gi0/2', ['10.10.0.40']], ['Gi0/3', ['10.10.0.41']],
+    ['Gi0/4', ['10.10.0.50']], ['Gi0/5', ['10.10.0.60']], ['Gi0/6', ['10.10.0.61']], ['Gi0/7', ['10.10.0.42']]];
+  const fdbOf = (rows) => rows.flatMap(([port, ips]) => ips.map((ip) => ({ mac: M[ip], port })));
+  LAN.find((d) => d.ip === '10.10.0.2').bridge = { fdb: fdbOf(coreFdb), lldp: [{ port: 'Gi1/0/10', sysName: 'nyc-access-sw', portId: 'Gi0/1', chassisMac: M['10.10.0.3'] }, { port: 'Gi1/0/1', sysName: 'nyc-udm-pro', portId: 'eth8', chassisMac: M['10.10.0.1'] }] };
+  LAN.find((d) => d.ip === '10.10.0.3').bridge = { fdb: fdbOf(accessFdb), lldp: [{ port: 'Gi0/1', sysName: 'nyc-core-sw', portId: 'Gi1/0/10', chassisMac: M['10.10.0.2'] }] };
   const LATER = [
     { ip: '10.10.0.42', mac: 'f8:bc:12:01:02:42', ttl: 128, ports: [135, 139, 445], netbios: 'ACCT-02', workgroup: 'ACME' },
     { ip: '10.10.0.88', mac: 'da:a1:19:5e:01:88', ttl: 64, ports: [] },
@@ -116,7 +130,7 @@ rt.listenOrExplain(server, port, undefined, async () => {
     for (const job of r.jobs || []) {
       if (job.kind !== 'scan') continue;
       await agentCall('/api/agent/v1/net/scan/start', { scanId: job.scanId });
-      await agentCall('/api/agent/v1/net/scan/finish', { scanId: job.scanId, ok: true, devices: scans++ ? [...LAN, ...LATER] : LAN });
+      await agentCall('/api/agent/v1/net/scan/finish', { scanId: job.scanId, ok: true, devices: scans++ ? [...LAN, ...LATER] : LAN, gateway: '10.10.0.1' });
     }
     if (r.config?.monitor?.length) await agentCall('/api/agent/v1/net/monitor', { results: r.config.monitor.map((d) => ({ id: d.id, up: d.ip !== '10.10.0.41', ms: 2 + Math.round(Math.random() * 6) })) });
     setTimeout(() => netPoll(r.hash).catch(() => {}), 200);

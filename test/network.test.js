@@ -47,6 +47,10 @@ const MIB = [
   ['1.3.6.1.2.1.2.2.1.2.1', S('eth0')], ['1.3.6.1.2.1.2.2.1.5.1', int(0x42, 100000000)], ['1.3.6.1.2.1.2.2.1.6.1', tlv(0x04, Buffer.from([0x3c, 0x52, 0x82, 1, 2, 3]))], ['1.3.6.1.2.1.2.2.1.8.1', int(0x02, 1)],
   ['1.3.6.1.2.1.25.3.2.1.3.1', S('HP LaserJet Pro M404dn')], ['1.3.6.1.2.1.43.5.1.1.17.1', S('PHB1234567')],
   ['1.3.6.1.2.1.43.11.1.1.6.1.1', S('Black Cartridge HP CF258A')], ['1.3.6.1.2.1.43.11.1.1.8.1.1', int(0x02, 3000)], ['1.3.6.1.2.1.43.11.1.1.9.1.1', int(0x02, 1260)],
+  // It also bridges (for the topology map): the PC's MAC is learned on bridge port 3 = ifIndex 1 (Gi0/1); one LLDP neighbour.
+  ['1.3.6.1.2.1.17.1.2.0', int(0x02, 24)], ['1.3.6.1.2.1.17.1.4.1.2.3', int(0x02, 1)], ['1.3.6.1.2.1.31.1.1.1.1.1', S('Gi0/1')],
+  ['1.3.6.1.2.1.17.7.1.2.2.1.2.1.0.27.99.170.187.204', int(0x02, 3)],
+  ['1.0.8802.1.1.2.1.4.1.1.9.0.3.1', S('core-sw')], ['1.0.8802.1.1.2.1.4.1.1.7.0.3.1', S('Gi1/0/24')], ['1.0.8802.1.1.2.1.3.7.1.4.3', S('Gi0/3')],
 ].sort((a, b) => cmpOid(a[0], b[0]));
 let snmpRequests = 0;
 function snmpReply(msg) {
@@ -179,6 +183,45 @@ test('scan now: the scanner finds the printer (SNMP) and the PC (NetBIOS)', asyn
   assert.equal(pc.known, true, 'baseline devices are known');
   assert.ok(pc.inLastScan);
   assert.equal(await device('127.0.0.5'), undefined, 'silent addresses are not devices');
+});
+
+test('topology map: gateway, and the PC on the switch port its MAC was learned on', async () => {
+  const { sites } = (await admin.get(`/api/t/${acme}/network/topology`)).data;
+  assert.equal(sites.length, 1);
+  const s = sites[0];
+  assert.equal(s.switchData, true);
+  const printer = await device(PRINTER), pc = await device(PC);
+  const byId = new Map(s.nodes.map((n) => [n.id, n]));
+  assert.equal(byId.get(printer.id).kind, 'infra');
+  assert.equal(byId.get(pc.id).kind, 'device');
+  const toPc = s.edges.find((e) => e.to === pc.id);
+  assert.deepEqual([toPc.from, toPc.port], [printer.id, 'Gi0/1']);
+  // Every node but the Internet has exactly one parent, and everything leads back to the Internet.
+  for (const n of s.nodes) if (n.id !== 'internet') assert.equal(s.edges.filter((e) => e.to === n.id).length, 1, n.name);
+  const up = (id, hops = 0) => (id === 'internet' ? hops : up(s.edges.find((e) => e.to === id).from, hops + 1));
+  assert.ok(up(pc.id) >= 2);
+  assert.ok([403, 404].includes((await member.get(`/api/t/${acme}/network/topology`)).status), 'admins only');
+  assert.ok([403, 404].includes((await other.get(`/api/t/${acme}/network/topology`)).status), 'other organizations');
+});
+
+test('topology map: core and access switches, devices on access ports', async () => {
+  // Rows as a scan would leave them: core switch (MAC aa) and access switch (MAC bb), two PCs behind the access switch.
+  const mk = (ip, mac, label, type) => { const id = `ndv-topo-${label}`; app.db.run(`INSERT INTO net_devices (id, tenant_id, scanner_id, ip, mac, label, type_override, known, first_seen, last_seen) VALUES (?,?,?,?,?,?,?,1,?,?)`, id, acme, scanner.id, ip, mac, label, type, Date.now(), Date.now()); return id; };
+  const core = mk('10.9.0.2', '00:00:00:00:00:aa', 'core', 'network'), access = mk('10.9.0.3', '00:00:00:00:00:bb', 'access', 'network');
+  const d1 = mk('10.9.0.11', '00:00:00:00:01:01', 'pc1', 'windows'), d2 = mk('10.9.0.12', '00:00:00:00:01:02', 'pc2', 'windows');
+  const fdb = (sw, port, mac) => app.db.run("INSERT INTO net_links (device_id, scanner_id, kind, port, mac) VALUES (?,?,'fdb',?,?)", sw, scanner.id, port, mac);
+  for (const m of ['00:00:00:00:00:bb', '00:00:00:00:01:01', '00:00:00:00:01:02']) fdb(core, 'Gi1/0/1', m);
+  // Other devices on the core's other ports; the access switch sees all of them (and the core) up its uplink.
+  for (let i = 1; i <= 5; i++) { fdb(core, `Gi1/0/${i + 1}`, `00:00:00:00:09:0${i}`); fdb(access, 'Gi0/24', `00:00:00:00:09:0${i}`); }
+  fdb(access, 'Gi0/24', '00:00:00:00:00:aa');
+  fdb(access, 'Gi0/2', '00:00:00:00:01:01'); fdb(access, 'Gi0/3', '00:00:00:00:01:02');
+  const s = (await admin.get(`/api/t/${acme}/network/topology`)).data.sites[0];
+  const edge = (id) => s.edges.find((e) => e.to === id);
+  assert.equal(edge(core).assumed, true, 'the core switch hangs off the gateway');
+  assert.deepEqual([edge(access).from, edge(access).port], [core, 'Gi1/0/1']);
+  assert.deepEqual([edge(d1).from, edge(d1).port], [access, 'Gi0/2']);
+  assert.deepEqual([edge(d2).from, edge(d2).port], [access, 'Gi0/3']);
+  app.db.run("DELETE FROM net_devices WHERE id LIKE 'ndv-topo-%'");
 });
 
 test('a second scan merges devices and flags new ones', async () => {
