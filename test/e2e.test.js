@@ -235,3 +235,13 @@ test('audit log records admin actions', async () => {
   for (const a of ['policy.update', 'machine.register', 'authkey.create', 'member.add', 'machine.update']) assert.ok(actions.includes(a), a);
   assert.equal((await bob.get(`/api/t/${acme}/audit`)).status, 404);
 });
+
+test('sign-in limit: only wrong passwords count, and a successful sign-in clears them', async () => {
+  const b = browser();
+  for (let i = 0; i < 9; i++) assert.equal((await b.post('/api/auth/login', { email: 'alice@acme.com', password: 'wrong-password' })).status, 401);
+  assert.equal((await b.post('/api/auth/login', { email: 'alice@acme.com', password: 'correct-horse-1' })).status, 200);
+  for (let i = 0; i < 9; i++) assert.equal((await b.post('/api/auth/login', { email: 'alice@acme.com', password: 'wrong-password' })).status, 401, 'cleared by the good sign-in');
+  for (let i = 0; i < 15; i++) assert.equal((await browser().post('/api/auth/login', { email: 'alice@acme.com', password: 'correct-horse-1' })).status, 200, 'good sign-ins never lock you out');
+  for (let i = 0; i < 12; i++) await browser().post('/api/auth/login', { email: 'nobody@acme.com', password: 'x' });
+  assert.equal((await browser().post('/api/auth/login', { email: 'nobody@acme.com', password: 'x' })).status, 429);
+});

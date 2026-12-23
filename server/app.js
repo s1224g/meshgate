@@ -417,9 +417,12 @@ function createApp(opts = {}) {
   });
 
   route('POST', '/api/auth/login', ({ body, req, res }) => {
-    rateLimit(`${clientIp(req)}|${String(body.email).toLowerCase()}`);
+    // Only wrong passwords count toward the limit (10 in 15 minutes); a successful sign-in clears it.
+    const key = `${clientIp(req)}|${String(body.email).toLowerCase()}`;
+    if ((loginAttempts.get(key) || []).filter((x) => U.now() - x < 15 * 60_000).length >= 10) throw new HttpError(429, 'too many attempts, try again later');
     const u = db.get('SELECT * FROM users WHERE email = ?', String(body.email || '').trim());
-    if (!u || !U.verifyPassword(String(body.password || ''), u.password_hash)) throw new HttpError(401, 'wrong email or password');
+    if (!u || !U.verifyPassword(String(body.password || ''), u.password_hash)) { rateLimit(key); throw new HttpError(401, 'wrong email or password'); }
+    loginAttempts.delete(key);
     startSession(res, u.id);
     return { ok: true };
   });

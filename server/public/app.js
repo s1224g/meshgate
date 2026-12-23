@@ -3625,8 +3625,8 @@ async function helpdeskPage(main, t) {
       h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Customer (organization)'), cust), h('div', { class: 'field' }, h('label', {}, 'Note'), note)),
       h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'primary', onclick: action(async () => {
         const s = await api('POST', '/api/support/sessions', { customerName: name.value, tenantId: cust.value || null, note: note.value });
+        closeModal(); await render();
         supportCodeModal(s, d.supportUrl || `${location.origin}/support`);
-        render();
       }, err) }, 'Create session')));
     setTimeout(() => name.focus(), 0);
   };

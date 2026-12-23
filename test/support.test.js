@@ -58,7 +58,7 @@ test('technicians create a session with a 9-digit code; customers\' logins canno
   assert.equal((await acmeAdmin.post('/api/support/sessions', {})).status, 403);
   assert.equal((await acmeAdmin.get('/api/support/sessions')).status, 403);
   const list = (await owner.get('/api/support/sessions')).data;
-  assert.ok(list.sessions.some((x) => x.id === s.id) && /\/support$/.test(list.supportUrl));
+  assert.ok(list.sessions.some((x) => x.id === s.id));
   // The public page is there without signing in.
   const page = await fetch(`${base}/support`);
   assert.equal(page.status, 200);

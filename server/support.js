@@ -80,7 +80,7 @@ function install(deps) {
     requireTech(req);
     expire();
     const rows = db.all('SELECT * FROM support_sessions WHERE ended_at IS NULL OR created_at > ? ORDER BY ended_at IS NOT NULL, created_at DESC LIMIT 100', U.now() - 7 * 86400_000);
-    return { sessions: rows.map(publicSession), supportUrl: `${cfg.publicUrl || ''}/support` };
+    return { sessions: rows.map(publicSession), supportUrl: cfg.publicUrl ? `${cfg.publicUrl}/support` : null };
   });
   route('POST', '/api/support/sessions', ({ req, body }) => {
     const u = requireTech(req);
