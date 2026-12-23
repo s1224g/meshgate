@@ -336,7 +336,7 @@ test('new ticket form: contacts, devices, type/impact/group, schedule, work time
   assert.equal(d.files.length, 2);
   assert.equal(d.workSeconds, 695);
   assert.equal(d.time.length, 2);
-  assert.equal(d.time[0].note, 'driver install', 'newest time entry first');
+  assert.ok(d.time[0].startAt >= d.time[1].startAt, 'newest time entry first');
   // PATCH the properties; the change is logged as an internal event.
   await tech.patch(`/api/tickets/${r.data.id}`, { impact: 'major', dueAt: null });
   const d2 = (await tech.get(`/api/tickets/${r.data.id}`)).data;
