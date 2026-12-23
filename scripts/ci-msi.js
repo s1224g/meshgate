@@ -66,6 +66,33 @@ async function main() {
       await new Promise((res) => setTimeout(res, 10_000));
     }
   }
+  if (cmd === 'device-live') { // the device page's tabs on a real Windows PC: software, services, a service change, PowerShell and CMD
+    const { cookie, call } = await login();
+    const pc = (await call('/api/automation', null, cookie)).data.devices.find((d) => d.windows);
+    if (!pc) throw new Error('no Windows device');
+    const run = async (path, body = {}) => { // always a POST (no body means GET)
+      const r = await call(path, body, cookie);
+      if (!r.r.ok) throw new Error(`${path} not started: ${JSON.stringify(r.data)}`);
+      const t0 = Date.now();
+      for (;;) {
+        const x = (await call(`/api/devices/${pc.id}/runs/${r.data.runId}`, null, cookie)).data;
+        if (x.finishedAt) { if (x.status !== 'success') throw new Error(`${path} ${JSON.stringify(body || {})}: ${x.status} ${x.message} ${x.output}`); return x; }
+        if (Date.now() - t0 > 5 * 60_000) throw new Error(`${path} did not finish (${x.status} ${x.message})`);
+        await new Promise((res) => setTimeout(res, 2000));
+      }
+    };
+    await run(`/api/devices/${pc.id}/live/software`);
+    const software = (await call(`/api/devices/${pc.id}/live/software`, null, cookie)).data.rows;
+    await run(`/api/devices/${pc.id}/live/services`);
+    const services = (await call(`/api/devices/${pc.id}/live/services`, null, cookie)).data.rows;
+    const svc = await run(`/api/devices/${pc.id}/service`, { name: 'EventLog', op: 'start' }); // already running: a no-op that must succeed
+    const ps1 = await run(`/api/devices/${pc.id}/console`, { shell: 'powershell', command: 'Set-Location C:\\Windows; "ps ok café"' });
+    const ps2 = await run(`/api/devices/${pc.id}/console`, { shell: 'powershell', cwd: ps1.cwd, command: 'Get-Item win.ini | Select-Object -ExpandProperty Name' });
+    const cmd1 = await run(`/api/devices/${pc.id}/console`, { shell: 'cmd', command: 'cd /d C:\\Windows\\System32\r\necho cmd ok' });
+    console.log(JSON.stringify({ software: software?.length, hasNode: !!software?.some((x) => /node/i.test(x.name)), services: services?.length,
+      eventlog: services?.find((x) => x.name === 'EventLog'), svc: svc.output, ps1, ps2, cmd1 }));
+    return;
+  }
   if (cmd === 'power') { // schedule a real restart 10 minutes out, then cancel it; save the Safe Mode script for a syntax check
     const { cookie, call } = await login();
     const pc = (await call('/api/automation', null, cookie)).data.devices.find((d) => d.windows);

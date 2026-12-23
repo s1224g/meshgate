@@ -109,6 +109,33 @@ test('power actions: Safe Mode is Windows only; cancel runs; scripts are built p
   assert.equal(powerScript('restart', true, 99999).body.includes('/t 3600'), true, 'delay capped at an hour');
 });
 
+test('device page: console keeps the folder; software and services lists; technicians only', async () => {
+  const wait = (id) => waitFor(async () => { const r = (await owner.get(`/api/devices/${pc.id}/runs/${id}`)).data; return r.finishedAt && r; });
+  assert.equal((await acmeAdmin.post(`/api/devices/${pc.id}/console`, { shell: 'bash', command: 'id' })).status, 403);
+  assert.equal((await owner.post(`/api/devices/${pc.id}/console`, { shell: 'powershell', command: 'dir' })).status, 400, 'PowerShell is for Windows');
+  assert.equal((await owner.post(`/api/devices/${pc.id}/console`, { shell: 'bash', command: '  ' })).status, 400);
+  let r = await wait((await owner.post(`/api/devices/${pc.id}/console`, { shell: 'bash', command: 'cd /tmp && echo hi' })).data.runId);
+  assert.equal(r.status, 'success');
+  assert.equal(r.output, 'hi');
+  assert.equal(r.cwd, '/tmp');
+  r = await wait((await owner.post(`/api/devices/${pc.id}/console`, { shell: 'bash', cwd: r.cwd, command: 'pwd; ls /nope' })).data.runId);
+  assert.match(r.output, /^\/tmp\n/);
+  assert.match(r.output, /No such file/, 'errors show');
+  assert.equal(r.cwd, '/tmp');
+  assert.equal((await owner.get(`/api/devices/${pc.id}/live/software`)).data.rows, null, 'nothing read yet');
+  const sw = await wait((await owner.post(`/api/devices/${pc.id}/live/software`)).data.runId);
+  assert.equal(sw.status, 'success', sw.output);
+  const inv = (await owner.get(`/api/devices/${pc.id}/live/software`)).data;
+  assert.ok(Array.isArray(inv.rows));
+  if (require('node:child_process').spawnSync('dpkg-query', ['--version']).status === 0) assert.ok(inv.rows.some((x) => x.name === 'bash' && x.version), 'dpkg packages listed');
+  const sv = await wait((await owner.post(`/api/devices/${pc.id}/live/services`)).data.runId);
+  assert.ok(sv.finishedAt);
+  assert.ok(Array.isArray((await owner.get(`/api/devices/${pc.id}/live/services`)).data.rows));
+  assert.equal((await owner.post(`/api/devices/${pc.id}/service`, { name: 'x; rm -rf /', op: 'stop' })).status, 400, 'service names are checked');
+  assert.equal((await owner.post(`/api/devices/${pc.id}/service`, { name: 'cron.service', op: 'manual' })).status, 400, 'no Manual on Linux');
+  assert.ok(app.db.all("SELECT target FROM audit WHERE tenant_id = ? AND action = 'device.console'", acme).some((e) => /cd \/tmp/.test(e.target)), 'console commands are audited');
+});
+
 test('SBS scripts are in the library under SBS; arguments reach the script', async () => {
   const d = (await owner.get('/api/automation')).data;
   for (const n of ['Computer-Rename', 'Get Windows 11 Upgrade Date', 'Enable RDP', 'Get-Printers', 'Delete Temporary Files for All Users', 'Sync Workstation Time With External NTP Server',

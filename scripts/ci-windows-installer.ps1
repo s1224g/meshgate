@@ -77,6 +77,17 @@ try {
   if (-not (($rs[0].output) -match 'system')) { throw 'the PowerShell script did not run as SYSTEM' }
   if (-not (($rs[1].output) -match 'batch ok')) { throw 'the Batch script output is missing' }
 
+  Write-Output '==> Device page: software inventory, services, a service change, PowerShell and CMD consoles'
+  $dl = node scripts/ci-msi.js device-live
+  if ($LASTEXITCODE -ne 0) { $dl | Write-Output; throw 'the device page tabs did not work' }
+  $dl | Write-Output
+  $d = ($dl -join "`n") | ConvertFrom-Json
+  if ($d.software -lt 3 -or -not $d.hasNode) { throw "software inventory looks wrong: $($d.software) items, Node.js listed: $($d.hasNode)" }
+  if ($d.services -lt 50 -or $d.eventlog.state -ne 'running') { throw "services list looks wrong: $($d.services) services" }
+  if ($d.ps1.cwd -ne 'C:\Windows' -or $d.ps1.output -notmatch 'ps ok caf') { throw "PowerShell console: $($d.ps1 | ConvertTo-Json -Compress)" }
+  if ($d.ps2.output.Trim() -ne 'win.ini') { throw "PowerShell console did not keep the folder: $($d.ps2 | ConvertTo-Json -Compress)" }
+  if ($d.cmd1.cwd -ne 'C:\Windows\System32' -or $d.cmd1.output -notmatch 'cmd ok') { throw "CMD console: $($d.cmd1 | ConvertTo-Json -Compress)" }
+
   Write-Output '==> Power actions (a real restart scheduled 10 minutes out, then canceled; Safe Mode script syntax)'
   $safeFile = Join-Path $env:TEMP 'sbs-ci-safemode.ps1'
   $pw = node scripts/ci-msi.js power $safeFile
