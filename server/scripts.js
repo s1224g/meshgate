@@ -15,6 +15,55 @@ const newer = (a, b) => {
   return true;
 };
 const isWindows = (os) => /windows/i.test(os || '');
+
+// ---------- power actions (Devices → Actions) ----------
+// Each is an ordinary script run, so it shows in the device's script history.
+// "Now" still waits a few seconds so the agent can report back before the device goes down.
+const POWER = {
+  restart: 'Restart', shutdown: 'Shut down', safemode: 'Restart in Safe Mode with Networking', cancel: 'Cancel pending restart or shutdown',
+};
+const SAFE_ENTRY = 'Safe Mode with Networking (SBS)';
+const psq = (s) => `'${String(s).replace(/'/g, "''")}'`;
+function powerScript(action, windows, delaySec, message) {
+  const d = Math.max(windows ? 15 : 10, Math.min(3600, Math.round(+delaySec || 0)));
+  if (action === 'cancel') {
+    return windows ? { shell: 'cmd', body: 'shutdown.exe /a\r\nif errorlevel 1 (echo Nothing was waiting to restart or shut down.) else (echo Canceled.)\r\nexit /b 0' }
+      : { shell: 'bash', body: 'if shutdown -c 2>/dev/null || pkill -x shutdown 2>/dev/null; then echo Canceled.; else echo Nothing was waiting to restart or shut down.; fi' };
+  }
+  if (!windows) {
+    if (action === 'safemode') return null;
+    const flag = action === 'restart' ? '-r' : '-h';
+    // shutdown +M can be canceled; under a minute, a detached sleep does it.
+    const body = d >= 60 ? `shutdown ${flag} +${Math.round(d / 60)} >/dev/null 2>&1 && echo "${POWER[action]} in ${Math.round(d / 60)} minute(s)."`
+      : `nohup sh -c 'sleep ${d}; shutdown ${flag} now' >/dev/null 2>&1 &\necho "${POWER[action]} in ${d} seconds."`;
+    return { shell: 'bash', body };
+  }
+  const msg = String(message || '').replace(/[\r\n"]+/g, ' ').trim().slice(0, 400) || (action === 'shutdown' ? 'Your IT provider is shutting down this computer.' : 'Your IT provider is restarting this computer.');
+  const down = `shutdown.exe ${action === 'shutdown' ? '/s' : '/r'} /t ${d} /c ${psq(msg)}\nif ($LASTEXITCODE) { throw "Windows refused: shutdown.exe exit code $LASTEXITCODE (a restart may already be pending)" }`;
+  if (action !== 'safemode') return { shell: 'powershell', body: `$ErrorActionPreference = 'Stop'\n${down}\nWrite-Output ${psq(`${POWER[action]} in ${d} seconds.`)}` };
+  // Safe Mode is booted ONCE (bcdedit /bootsequence on a copy of the boot entry), so any
+  // later restart returns to normal Windows even if the device never comes online in Safe Mode.
+  return { shell: 'powershell', body: `$ErrorActionPreference = 'Stop'
+# Let Task Scheduler, which starts the agent, run in Safe Mode with Networking.
+$k = 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Network\\Schedule'
+if (-not (Test-Path $k)) { New-Item -Path $k -Force | Out-Null }
+Set-Item -Path $k -Value 'Service'
+# A one-time boot entry in Safe Mode with Networking.
+$out = bcdedit.exe /copy '{current}' /d ${psq(SAFE_ENTRY)} | Out-String
+$id = [regex]::Match($out, '\\{[0-9a-fA-F-]{36}\\}').Value
+if (-not $id) { throw "bcdedit could not copy the boot entry: $out" }
+bcdedit.exe /set $id safeboot network | Out-Null
+if ($LASTEXITCODE) { bcdedit.exe /delete $id | Out-Null; throw 'bcdedit could not set Safe Mode on the new entry' }
+bcdedit.exe /bootsequence $id | Out-Null
+if ($LASTEXITCODE) { bcdedit.exe /delete $id | Out-Null; throw 'bcdedit could not schedule the Safe Mode boot' }
+# Back in normal Windows, remove the extra boot entry (and this task).
+$task = 'SBS Safe Mode cleanup'
+$cmd = "if ((Get-CimInstance Win32_ComputerSystem).BootupState -eq 'Normal boot') { bcdedit.exe /delete '$id' | Out-Null; Unregister-ScheduledTask -TaskName '$task' -Confirm:${'`'}$false }"
+$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -Command \`"$cmd\`""
+Register-ScheduledTask -TaskName $task -Action $a -Trigger (New-ScheduledTaskTrigger -AtStartup) -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+${down}
+Write-Output ${psq(`Restarting in Safe Mode with Networking in ${d} seconds. Only the next start is in Safe Mode: restart again to go back to normal Windows.`)}` };
+}
 const fits = (shell, os) => (shell === 'bash' ? !isWindows(os) : isWindows(os));
 // Arguments as typed ("two words" stay together) → a list for the script.
 const splitArgs = (str) => [...String(str || '').matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]).slice(0, 30);
@@ -250,6 +299,26 @@ function install(deps) {
     audit(providerId() || '', u.email, 'script.run', script.name, { devices: out.runs });
     return out;
   }, { maxBody: 300_000 });
+  // Restart, shut down, Safe Mode with Networking, or cancel, on chosen devices.
+  route('POST', '/api/automation/power', ({ req, body }) => {
+    const u = requireAutomator(req);
+    const act = String(body.action || '');
+    if (!POWER[act]) throw bad('unknown action');
+    const targets = readTargets({ nodeIds: body.nodeIds });
+    const list = resolve(targets);
+    let runs = 0; const skipped = [], batchIds = [];
+    for (const win of [true, false]) {
+      const ids = list.filter((d) => d.windows === win).map((d) => d.id);
+      if (!ids.length) continue;
+      const s = powerScript(act, win, body.delay, body.message);
+      if (!s) { for (const d of list.filter((x) => x.windows === win)) skipped.push({ machine: d.name, why: 'Safe Mode is for Windows only' }); continue; }
+      const out = queue({ id: null, name: POWER[act], shell: s.shell, body: s.body, timeout_min: 5 }, { nodeIds: ids }, who(u), null);
+      runs += out.runs; skipped.push(...out.skipped); if (out.runs) batchIds.push(out.batchId);
+    }
+    if (!runs) throw bad(skipped.length ? `nothing to do: ${skipped[0].why}` : 'no devices with the agent there');
+    audit(providerId() || '', u.email, `device.${act}`, list.map((d) => d.name).join(', ').slice(0, 300), { devices: runs });
+    return { runs, skipped, batchIds };
+  });
   route('POST', '/api/automation/runs/:id/cancel', ({ req, p }) => {
     const u = requireAutomator(req);
     const r = db.get('SELECT * FROM script_runs WHERE id = ?', p.id);
@@ -461,4 +530,4 @@ function install(deps) {
   return { tick, queue, SHELLS, resolve, readTargets, devices };
 }
 
-module.exports = { install, SHELLS, MIN_AGENT };
+module.exports = { install, SHELLS, MIN_AGENT, powerScript, POWER };

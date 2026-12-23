@@ -83,6 +83,32 @@ test('run now: output and exit code come back; the wrong kind of device is skipp
   assert.match(ps.data.error, /Windows only/);
 });
 
+test('power actions: Safe Mode is Windows only; cancel runs; scripts are built per system', async () => {
+  const { powerScript } = require('../server/scripts');
+  assert.equal((await acmeAdmin.post('/api/automation/power', { action: 'restart', nodeIds: [pc.id] })).status, 403);
+  assert.equal((await owner.post('/api/automation/power', { action: 'explode', nodeIds: [pc.id] })).status, 400);
+  const sm = await owner.post('/api/automation/power', { action: 'safemode', nodeIds: [pc.id] });
+  assert.equal(sm.status, 400);
+  assert.match(sm.data.error, /Windows only/);
+  // Cancel is harmless to run for real here (nothing is pending).
+  const c = await owner.post('/api/automation/power', { action: 'cancel', nodeIds: [pc.id] });
+  assert.equal(c.status, 200, JSON.stringify(c.data));
+  const run = await waitFor(async () => (await owner.get(`/api/automation/runs?batchId=${c.data.batchIds[0]}`)).data.find((x) => x.finishedAt));
+  assert.equal(run.script, 'Cancel pending restart or shutdown');
+  assert.equal(run.status, 'success');
+  // What each system gets (not run: these would really restart the test machine).
+  assert.match(powerScript('restart', true, 0, "Bob's PC").body, /shutdown\.exe \/r \/t 15 \/c 'Bob''s PC'/);
+  assert.match(powerScript('shutdown', true, 300).body, /shutdown\.exe \/s \/t 300/);
+  assert.match(powerScript('restart', false, 0).body, /sleep 10; shutdown -r now/);
+  assert.match(powerScript('shutdown', false, 900).body, /shutdown -h \+15/);
+  const safe = powerScript('safemode', true, 60).body;
+  assert.match(safe, /bcdedit\.exe \/bootsequence \$id/, 'one-time boot, so a later restart is normal');
+  assert.match(safe, /SafeBoot\\Network\\Schedule/);
+  assert.match(safe, /shutdown\.exe \/r \/t 60/);
+  assert.equal(powerScript('safemode', false, 0), null);
+  assert.equal(powerScript('restart', true, 99999).body.includes('/t 3600'), true, 'delay capped at an hour');
+});
+
 test('SBS scripts are in the library under SBS; arguments reach the script', async () => {
   const d = (await owner.get('/api/automation')).data;
   for (const n of ['Computer-Rename', 'Get Windows 11 Upgrade Date', 'Enable RDP', 'Get-Printers', 'Delete Temporary Files for All Users', 'Sync Workstation Time With External NTP Server',

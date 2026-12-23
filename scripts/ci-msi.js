@@ -66,6 +66,26 @@ async function main() {
       await new Promise((res) => setTimeout(res, 10_000));
     }
   }
+  if (cmd === 'power') { // schedule a real restart 10 minutes out, then cancel it; save the Safe Mode script for a syntax check
+    const { cookie, call } = await login();
+    const pc = (await call('/api/automation', null, cookie)).data.devices.find((d) => d.windows);
+    if (!pc) throw new Error('no Windows device');
+    require('node:fs').writeFileSync(process.argv[3], require('../server/scripts').powerScript('safemode', true, 0, '').body);
+    const out = [];
+    for (const body of [{ action: 'restart', delay: 600, message: "CI test: canceled in a moment, it's fine" }, { action: 'cancel' }]) {
+      const r = await call('/api/automation/power', { ...body, nodeIds: [pc.id] }, cookie);
+      if (!r.r.ok) throw new Error(`${body.action} not started: ${JSON.stringify(r.data)}`);
+      const t0 = Date.now();
+      for (;;) {
+        const run = (await call(`/api/automation/runs?batchId=${r.data.batchIds[0]}`, null, cookie)).data[0];
+        if (run?.finishedAt) { out.push((await call(`/api/automation/runs/${run.id}`, null, cookie)).data); break; }
+        if (Date.now() - t0 > 5 * 60_000) throw new Error(`${body.action} did not finish (${run?.status} ${run?.message})`);
+        await new Promise((res) => setTimeout(res, 3000));
+      }
+    }
+    console.log(JSON.stringify(out));
+    return;
+  }
   if (cmd === 'run-scripts') { // run a PowerShell and a Batch script on the PC (as SYSTEM) and print the results
     const { cookie, call } = await login();
     const auto = (await call('/api/automation', null, cookie)).data;

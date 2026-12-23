@@ -77,6 +77,18 @@ try {
   if (-not (($rs[0].output) -match 'system')) { throw 'the PowerShell script did not run as SYSTEM' }
   if (-not (($rs[1].output) -match 'batch ok')) { throw 'the Batch script output is missing' }
 
+  Write-Output '==> Power actions (a real restart scheduled 10 minutes out, then canceled; Safe Mode script syntax)'
+  $safeFile = Join-Path $env:TEMP 'sbs-ci-safemode.ps1'
+  $pw = node scripts/ci-msi.js power $safeFile
+  if ($LASTEXITCODE -ne 0) { shutdown.exe /a 2>$null; $pw | Write-Output; throw 'the power actions did not run' }
+  $pw | Write-Output
+  $pr = ($pw -join "`n") | ConvertFrom-Json
+  foreach ($r in $pr) { if ($r.status -ne 'success') { shutdown.exe /a 2>$null; throw "$($r.script) ended with $($r.status): $($r.output)" } }
+  if (-not (($pr[1].output) -match 'Canceled')) { shutdown.exe /a 2>$null; throw 'the restart was not canceled' }
+  $perr = $null
+  [System.Management.Automation.Language.Parser]::ParseFile($safeFile, [ref]$null, [ref]$perr) | Out-Null
+  if ($perr) { throw "Safe Mode script does not parse: $($perr | Out-String)" }
+
   Write-Output '==> Software repository (a .ps1 and a .zip installer, downloaded and installed by the agent)'
   $zipDir = Join-Path $env:TEMP 'sbs-ci-zip'
   New-Item -ItemType Directory -Force -Path $zipDir | Out-Null
