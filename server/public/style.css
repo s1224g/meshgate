@@ -931,3 +931,4 @@ select.asset-status.warn { background-color: var(--warn-soft); border-color: #fd
 .topo-legend .lg.box { width: 14px; height: 10px; border: 2px solid; border-radius: 3px; }
 .topo-legend .lg.box.ok { border-color: #16a34a; } .topo-legend .lg.box.bad { border-color: #dc2626; } .topo-legend .lg.box.agent { border-color: #2563eb; }
 @media (max-width: 1100px) { .nmap { grid-template-columns: 1fr; } }
+.te-paused { background: var(--accent-soft); border: 1px solid #bcd8ef; color: #23508a; border-radius: 8px; padding: 9px 12px; margin-bottom: 14px; font-size: 13.5px; }

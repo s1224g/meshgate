@@ -3093,7 +3093,11 @@ async function ticketPage(main, t) {
   let timerGot = Date.now();
   async function refresh() { d = await api('GET', `/api/tickets/${id}`); timerGot = Date.now(); draw(); }
   if (d.tech) { const adopted = await adoptLocalTimer(id); if (adopted) { d.timer = adopted; timerGot = Date.now(); } }
-  const timerDo = (act) => action(async () => { d.timer = await api('PUT', `/api/tickets/${id}/timer`, { action: act }); timerGot = Date.now(); draw(); refreshTimers(); }, err);
+  const timerDo = (act) => action(async () => {
+    d.timer = await api('PUT', `/api/tickets/${id}/timer`, { action: act }); timerGot = Date.now(); draw(); refreshTimers();
+    // Pausing: offer the punched time as a time entry right away (cancel keeps the timer paused).
+    if (act === 'pause' && d.timer?.seconds > 0) timeEntryModal(id, d, null, d.timer.seconds, { fromPause: true });
+  }, err);
   const update = (patch, msg) => action(async () => { await api('PATCH', `/api/tickets/${id}`, patch); if (msg) toast(msg); await refresh(); }, err);
   const nodes = d.tech ? await api('GET', `/api/t/${d.ticket.tenantId}/nodes`).catch(() => []) : [];
 
@@ -3242,7 +3246,7 @@ async function ticketPage(main, t) {
 
 // "Add time entry" (Atera-style): a duration, or a start and end; billable at a rate; for a technician.
 const parseDur = (v) => { const m = /^\s*(\d{1,2}):([0-5]?\d)(?::([0-5]?\d))?\s*$/.exec(v); return m ? (+m[1]) * 3600 + (+m[2]) * 60 + (+(m[3] || 0)) : null; };
-function timeEntryModal(ticketId, d, entry = null, presetSec = null) {
+function timeEntryModal(ticketId, d, entry = null, presetSec = null, opts = {}) {
   const err = h('div');
   const clock = { h12: localStorage.getItem('clock24') !== '1' };
   const now = Date.now();
@@ -3300,7 +3304,8 @@ function timeEntryModal(ticketId, d, entry = null, presetSec = null) {
     if (presetSec) { await api('PUT', `/api/tickets/${ticketId}/timer`, { action: 'reset' }).catch(() => {}); refreshTimers(); } // the timer became this entry
     closeModal(); if (state.ticketRefresh) await state.ticketRefresh(); else ticketModal(ticketId);
   }, err);
-  openModal(entry ? 'Edit time entry' : 'Add time entry', err,
+  openModal(entry ? 'Edit time entry' : opts.fromPause ? 'Timer paused — add a time entry' : 'Add time entry', err,
+    opts.fromPause ? h('div', { class: 'te-paused' }, `⏸ You worked ${fmtDur(presetSec)} on ticket #${d.ticket.number}. Describe what you did and save it — or choose “Not now” to keep the timer paused.`) : null,
     h('div', { class: 'field' }, h('label', {}, 'Duration ', h('span', { class: 'te-help', title: 'How long you worked. Changing it moves the end time; changing the start or end changes it.' }, '?')), dur, h('div', { class: 'hint' }, 'hh:mm:ss')),
     h('div', { class: 'field' }, h('label', {}, 'Description'), note, count),
     h('label', { class: 'check' }, billable, h('span', {}, 'Billable')),
@@ -3308,9 +3313,9 @@ function timeEntryModal(ticketId, d, entry = null, presetSec = null) {
     h('div', { class: 'te-sep' }, toggle),
     more,
     h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:18px' },
-      h('button', { onclick: () => closeModal() }, 'Cancel'),
+      h('button', { onclick: () => closeModal() }, opts.fromPause ? 'Not now' : 'Cancel'),
       h('button', { class: 'primary', onclick: save }, entry ? 'Save' : 'Add time entry')));
-  dur.focus(); dur.select();
+  if (opts.fromPause) note.focus(); else { dur.focus(); dur.select(); }
 }
 
 // ---------- Automation: script library, schedules, run history (provider admins) ----------
