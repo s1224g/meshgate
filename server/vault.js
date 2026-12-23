@@ -11,6 +11,7 @@
 const crypto = require('node:crypto');
 const { loadKey, box } = require('./lib/secrets');
 
+const VALID_KINDS = ['login', 'note', 'wifi', 'server', 'license'];
 const UNLOCK_MS = 30 * 60_000;
 const HISTORY_KEEP = 10;
 
@@ -73,6 +74,7 @@ function install(deps) {
   const unlockTries = new Map();
 
   const isTech = (u) => !!u.is_superadmin || !!providerRole(u);
+  const isOwner = (u) => !!u.is_superadmin || providerRole(u) === 'owner';
   function requireTech(req) {
     const u = requireUser(req);
     if (!isTech(u)) throw new HttpError(403, 'only technicians can use the password vault');
@@ -119,7 +121,7 @@ function install(deps) {
   route('GET', '/api/vault/status', ({ req }) => {
     requireTech(req);
     const until = unlockedUntil(req);
-    return { unlocked: !!until, until: until || null, lockAfterMs: UNLOCK_MS };
+    return { unlocked: !!until, until: until || null, lockAfterMs: UNLOCK_MS, canExport: isOwner(req.user) };
   });
   route('POST', '/api/vault/unlock', ({ req, body }) => {
     const u = requireTech(req);
@@ -284,6 +286,38 @@ function install(deps) {
     };
   });
 
+  // Export (owners only): a LastPass-format CSV with every secret in plain text, so it can be imported anywhere.
+  // Asks for the password again even though the vault is unlocked.
+  route('POST', '/api/vault/export', ({ req, res, body }) => {
+    const u = requireUnlocked(req);
+    if (!isOwner(u)) throw new HttpError(403, 'only owners can export the vault');
+    const row = db.get('SELECT password_hash FROM users WHERE id = ?', u.id);
+    if (!row?.password_hash || !U.verifyPassword(String(body.password || ''), row.password_hash)) {
+      log(req, u, null, 'export_failed');
+      throw new HttpError(400, 'wrong password');
+    }
+    const scope = String(body.scope || 'all');
+    const where = scope === 'global' ? 'WHERE tenant_id IS NULL' : scope === 'all' ? '' : 'WHERE tenant_id = ?';
+    const items = db.all(`SELECT * FROM vault_items ${where} ORDER BY tenant_id IS NOT NULL, lower(name)`, ...(where.includes('?') ? [scope] : []));
+    const cell = (v) => {
+      const x = String(v ?? ''); // exactly as stored (no formula escaping: it would change passwords that start with = or -)
+      return /[",\r\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x;
+    };
+    const lines = [['url', 'username', 'password', 'totp', 'extra', 'name', 'grouping', 'fav', 'customer', 'type'].join(',')];
+    for (const it of items) {
+      const name = tenantName(it.tenant_id);
+      lines.push([it.kind === 'note' && !it.url ? 'http://sn' : it.url, it.username, sec.open(it.secret_password), sec.open(it.secret_totp), sec.open(it.secret_notes), it.name, it.folder, 0, name || 'Global', it.kind].map(cell).join(','));
+    }
+    const label = scope === 'all' ? 'all' : scope === 'global' ? 'global' : (tenantName(scope) || 'customer').replace(/[^\w-]+/g, '-');
+    log(req, u, { id: null, name: `${items.length} items (${scope === 'all' ? 'everything' : scope === 'global' ? 'global' : tenantName(scope)})`, tenant_id: ['all', 'global'].includes(scope) ? null : scope }, 'export');
+    audit(['all', 'global'].includes(scope) ? providerId() || null : scope, u.email, 'vault.export', `${items.length} items`);
+    const csv = Buffer.from(`\ufeff${lines.join('\r\n')}\r\n`, 'utf8');
+    res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-length': csv.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+      'content-disposition': `attachment; filename="vault-${label}-${new Date().toISOString().slice(0, 10)}.csv"` });
+    res.end(csv);
+    return undefined;
+  });
+
   // Import from LastPass (or any CSV with url, username, password, totp, extra, name, grouping columns), parsed in the browser.
   route('POST', '/api/vault/import', ({ req, body }) => {
     const u = requireUnlocked(req);
@@ -300,7 +334,7 @@ function install(deps) {
         let t = String(r.totp || '').trim();
         if (t) { try { totp(t); } catch { t = ''; skipped.push(`${name}: one-time code key not understood (left out)`); } }
         let v;
-        try { v = readItem({ name, tenantId, url: url === 'http://sn' ? '' : url, username: r.username, password: r.password, notes: r.notes, folder: r.folder, kind: url === 'http://sn' ? 'note' : 'login', totp: t }); } catch (e) { skipped.push(`${name}: ${e.message}`); continue; }
+        try { v = readItem({ name, tenantId, url: url === 'http://sn' ? '' : url, username: r.username, password: r.password, notes: r.notes, folder: r.folder, kind: VALID_KINDS.includes(r.kind) ? r.kind : url === 'http://sn' ? 'note' : 'login', totp: t }); } catch (e) { skipped.push(`${name}: ${e.message}`); continue; }
         const id = U.id('vlt'), now = U.now();
         db.run(`INSERT INTO vault_items (id, tenant_id, kind, name, folder, url, username, tags, secret_password, secret_notes, secret_totp, pw_score, pw_fp, pw_changed_at, created_by, updated_by, created_at, updated_at)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, v.tenantId, v.kind, v.name, v.folder, v.url, v.username, '',

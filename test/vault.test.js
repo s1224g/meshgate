@@ -37,10 +37,10 @@ test('one-time codes match RFC 6238 and strength is scored', () => {
   assert.equal(strength('correct-Horse-battery-9'), 4);
 });
 
-let owner, acme, acmeAdmin, item, gItem;
+let owner, sbs, acme, acmeAdmin, item, gItem;
 test('setup', async () => {
   owner = browser();
-  const sbs = (await owner.post('/api/auth/signup', { email: 'scott@sbsva.com', password: 'password-123', orgName: 'SBS' })).data.tenantId;
+  sbs = (await owner.post('/api/auth/signup', { email: 'scott@sbsva.com', password: 'password-123', orgName: 'SBS' })).data.tenantId;
   await owner.put('/api/platform/provider', { tenantId: sbs });
   acme = (await owner.post('/api/tenants', { name: 'Acme' })).data.id;
   acmeAdmin = await login('office@acme.com', (await owner.post(`/api/t/${acme}/members`, { email: 'office@acme.com', role: 'admin', sendEmail: false })).data.tempPassword);
@@ -107,6 +107,31 @@ test('changing a password keeps the old one in history; everything is logged', a
   for (const a of ['create', 'reveal:password', 'copy:notes', 'reveal:totp', 'change:password', 'reveal:old password']) assert.ok(actions.includes(a), a);
   assert.ok(log.every((l) => l.actor === 'scott@sbsva.com'));
   assert.ok((await owner.get('/api/vault/log')).data.log.some((l) => l.action === 'unlock_failed'));
+});
+
+test('owners export a LastPass-format CSV after re-entering their password; admins cannot', async () => {
+  const temp = (await owner.post(`/api/t/${sbs}/members`, { email: 'anthony@sbsva.com', role: 'admin', sendEmail: false })).data.tempPassword;
+  const tech = await login('anthony@sbsva.com', temp);
+  assert.equal((await tech.post('/api/vault/unlock', { password: temp })).status, 200); // admins use the vault…
+  assert.equal((await tech.post('/api/vault/export', { scope: 'all', password: temp })).status, 403); // …but cannot export
+  assert.equal((await owner.get('/api/vault/status')).data.canExport, true);
+  assert.equal((await tech.get('/api/vault/status')).data.canExport, false);
+  assert.equal((await owner.post('/api/vault/export', { scope: 'all', password: 'wrong' })).status, 400);
+  await owner.patch(`/api/vault/${item.id}`, { notes: 'line 1\nline "2", with comma' });
+  const r = await owner.post('/api/vault/export', { scope: acme, password: 'password-123' });
+  assert.equal(r.status, 200);
+  const csv = String(r.data).replace(/^\ufeff/, '');
+  const lines = csv.trim().split('\r\n');
+  assert.equal(lines[0], 'url,username,password,totp,extra,name,grouping,fav,customer,type');
+  assert.ok(csv.includes('New-Firewall-Pass-2027'));
+  assert.ok(csv.includes('"line 1\nline ""2"", with comma"'));
+  assert.ok(csv.includes(',Acme,server') || csv.includes(',Acme,login'));
+  assert.ok(!csv.includes('Microsoft 365 partner')); // global item not in a customer export
+  const all = String((await owner.post('/api/vault/export', { scope: 'all', password: 'password-123' })).data);
+  assert.ok(all.includes('Microsoft 365 partner') && all.includes(',Global,'));
+  const log = (await owner.get('/api/vault/log')).data.log;
+  assert.ok(log.some((l) => l.action === 'export_failed'));
+  assert.equal(log.filter((l) => l.action === 'export').length, 2);
 });
 
 test('LastPass import, delete, lock', async () => {
