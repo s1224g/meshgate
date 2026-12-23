@@ -192,6 +192,18 @@ rt.listenOrExplain(server, port, undefined, async () => {
   await vi({ tenantId: globex, name: 'Office Wi-Fi', kind: 'wifi', username: 'GLOBEX-STAFF', password: 'Summer2019', folder: 'Network' });
   await vi({ tenantId: globex, name: 'QuickBooks admin', url: 'https://qbo.intuit.com', username: 'books@globex.example', password: 'Demo-QB-9m#Vt2pZr!', folder: 'Apps', totp: 'JBSWY3DPEHPK3PXP' });
   await vi({ tenantId: globex, name: 'Alarm panel code', kind: 'note', folder: 'Building', notes: 'Disarm: 4-4-5-5 (demo)' });
+  // Assets: stock in the provider's own organization, hardware at Globex.
+  await call('PUT', '/api/assets/settings', { fields: [{ name: 'PO number', type: 'text' }, { name: 'Location', type: 'text' }] });
+  const asset = (x) => call('POST', '/api/assets', x);
+  for (const [nm, q, c, p] of [["CAT6 - 12' - Cable", 14, 2.1, 7.99], ["CAT6 - 25' - Cable", 6, 3.4, 11.99], ["HDMI - 12' - Cable", 5, 4.25, 14.99], ["DisplayPort - 6' - Cable", 8, 3.9, 12.99], ["USB extension - 16' - Cable", 2, 5.5, 16.99]])
+    await asset({ tenantId: acme, name: nm, type: 'Cable', quantity: q, cost: c, price: p, folder: 'Cables' });
+  await asset({ tenantId: acme, name: 'Dell 24" monitor P2425H', type: 'Monitor', quantity: 3, cost: 159, price: 229, folder: 'Monitors', purchaseDate: '2026-10-02' });
+  await asset({ tenantId: acme, name: 'Ubiquiti U7 Pro access point', type: 'Network', quantity: 1, cost: 189, price: 279, status: 'ordered', folder: 'Network' });
+  const gn = Object.fromEntries((await call('GET', `/api/t/${globex}/nodes`)).map((n) => [n.name, n.id]));
+  await asset({ tenantId: globex, name: 'POS register 1', type: 'Computer', status: 'in_use', serial: 'HP-8CG2231XYZ', purchaseDate: '2023-04-10', warrantyDate: '2026-04-10', nodeId: gn['globex-pos-01'], contactName: 'Maria (store manager)', folder: 'Store' });
+  await asset({ tenantId: globex, name: 'Epson TM-T88VI receipt printer', type: 'Printer', status: 'in_use', serial: 'X4RT012345', purchaseDate: '2024-01-20', warrantyDate: new Date(Date.now() + 20 * 86400_000).toISOString().slice(0, 10), folder: 'Store' });
+  await asset({ tenantId: globex, name: 'Back office laptop', type: 'Laptop', status: 'in_repair', serial: 'PF4ABC12', purchaseDate: '2025-06-01', warrantyDate: '2028-06-01', contactName: 'Tom', folder: 'Office' });
+  await asset({ tenantId: globex, name: 'Microsoft 365 Business Premium', type: 'Software license', status: 'assigned', quantity: 12, cost: 22, price: 26, folder: 'Licenses' });
   // Prices, with DriveStrike as one of your own add-ons.
   const pr = await call('PUT', '/api/billing/prices', { prices: { vpn: 2, remote: 3, backup: 4, storage: 0.05, network: 3 }, addons: [{ name: 'DriveStrike', price: 2.5, unit: 'device' }] });
   await call('PUT', `/api/billing/customers/${globex}`, { overrides: { remote: { price: 2.5 } } });
