@@ -60,6 +60,23 @@ test('setup', async () => {
   laptop = await enroll((await member.post(`/api/t/${acme}/keys`, {})).data.key, 'sam-laptop');
 });
 
+test('the signed-in user is kept and shown on the Devices page', async () => {
+  const devs = async () => (await admin.get('/api/provider/devices')).data.devices;
+  await laptop.report(healthy());
+  assert.equal((await devs()).find((d) => d.name === 'sam-laptop').lastUser, null, 'not reported yet');
+  await laptop.report(healthy({ user: 'ACME\\sam\n' }));
+  let d = (await devs()).find((d) => d.name === 'sam-laptop');
+  assert.equal(d.lastUser.user, 'ACME\\sam', 'control characters stripped');
+  assert.equal(d.lastUser.signedIn, true);
+  await laptop.report(healthy({ user: '' }));
+  d = (await devs()).find((d) => d.name === 'sam-laptop');
+  assert.equal(d.lastUser.user, 'ACME\\sam', 'signing out keeps the last user');
+  assert.equal(d.lastUser.signedIn, false);
+  assert.equal(d.patches, null, 'never scanned');
+  assert.equal(d.rebootPending, false);
+  assert.equal((await member.get('/api/provider/devices')).status, 403);
+});
+
 test('health reports are stored and shown', async () => {
   await srv.report(healthy());
   const m = (await admin.get(`/api/t/${acme}/monitoring`)).data;

@@ -943,3 +943,6 @@ select.asset-status.warn { background-color: var(--warn-soft); border-color: #fd
 .dev-stats { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 .dev-stat-top { display: flex; align-items: center; gap: 8px; }
 .dev-stat-ico { pointer-events: none; }
+.tablewrap:has(.devtable) { overflow-x: auto; }
+.devtable th, .devtable td { white-space: nowrap; }
+.devtable .svcs { flex-wrap: nowrap; }

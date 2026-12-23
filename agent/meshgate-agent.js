@@ -27,7 +27,7 @@ const crypto = require('node:crypto');
 const { execFileSync, spawn } = require('node:child_process');
 // (screen sharing also uses node:net and node:crypto, required above)
 
-const VERSION = '1.3.2';
+const VERSION = '1.3.3';
 
 // ---------- args ----------
 function parseArgs(argv) {
@@ -157,7 +157,38 @@ function windowsServiceState(svc) {
   return (m && WIN_STATES[m[1]]) || 'unknown';
 }
 
+// ---------- signed-in user ----------
+// Checked in the background every 2 minutes so health reports never wait.
+// Windows: the active session from quser (console or RDP); macOS: the console
+// owner; Linux: the first user in `who`. '' means nobody is signed in.
+let signedInUser = null, userCheckedAt = 0;
+function parseQuser(out) {
+  const rows = String(out || '').split(/\r?\n/).slice(1).map((l) => l.replace(/^[ >]/, '')).filter((l) => l.trim());
+  const pick = rows.find((l) => /\sActive\s/i.test(l)) || '';
+  return pick.trim().split(/\s+/)[0] || '';
+}
+function refreshSignedInUser() {
+  if (Date.now() - userCheckedAt < 120_000) return;
+  userCheckedAt = Date.now();
+  const { execFile } = require('node:child_process');
+  const done = (fn, orElse) => (err, stdout) => {
+    if (err && err.code === 'ENOENT') return orElse?.(); // tool not on this machine
+    if (err && err.killed) return; // timed out: keep the last answer
+    const u = fn(err ? String(err.stdout || '') : stdout);
+    if (typeof u === 'string') signedInUser = u.slice(0, 100);
+  };
+  const opt = { encoding: 'utf8', timeout: 15_000, windowsHide: true };
+  // Windows Home has no quser: ask WMI for the console user instead.
+  const wmi = () => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-CimInstance Win32_ComputerSystem).UserName'], opt, done((o) => String(o || '').trim()));
+  try {
+    if (WIN) execFile('quser.exe', [], opt, done(parseQuser, wmi));
+    else if (process.platform === 'darwin') execFile('stat', ['-f', '%Su', '/dev/console'], opt, done((o) => { const u = String(o || '').trim(); return u === 'root' ? '' : u; }));
+    else execFile('who', [], opt, done((o) => String(o || '').trim().split(/\s+/)[0] || ''));
+  } catch { /* tool missing: leave unknown */ }
+}
+
 function collectMetrics() {
+  refreshSignedInUser();
   const m = { at: Date.now(), uptime: Math.round(os.uptime()), load1: +os.loadavg()[0].toFixed(2), cores: os.cpus().length };
   const now = cpuTimes();
   if (lastCpu && now.total > lastCpu.total) m.cpu = +(100 * (1 - (now.idle - lastCpu.idle) / (now.total - lastCpu.total))).toFixed(1);
@@ -194,6 +225,7 @@ function collectMetrics() {
     for (const svc of SERVICES) m.services[svc] = WIN ? windowsServiceState(svc) : linuxServiceState(svc);
   }
   if (protection) m.protection = protection;
+  if (signedInUser !== null) m.user = signedInUser;
   return m;
 }
 

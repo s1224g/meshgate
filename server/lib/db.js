@@ -791,6 +791,14 @@ CREATE TABLE IF NOT EXISTS contact_info (
 );
 
 -- Patch Management: what each Windows device is missing (Windows Update and winget apps), jobs, policies.
+-- The last user seen signed in on each machine (from agent health reports).
+CREATE TABLE IF NOT EXISTS node_logins (
+  node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user TEXT NOT NULL,
+  first_at INTEGER NOT NULL,
+  last_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS patch_state (
   node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
   tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
