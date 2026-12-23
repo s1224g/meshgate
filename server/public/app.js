@@ -2141,12 +2141,21 @@ async function customerOverviewPage(main, t, admin) {
 
 // ---------- every customer's devices (provider staff) ----------
 const devUI = { q: '', customer: '', status: '' };
+// Patches column: how many updates are waiting, red when security or critical ones are among them.
+function devPatchCell(x) {
+  if (!x.patches) return h('span', { class: 'sub', title: 'Not scanned (Windows devices with the agent are scanned by Patch Management)' }, '—');
+  const n = x.patches.os + x.patches.apps;
+  if (!n) return h('span', { class: 'sub' }, 'Up to date');
+  const parts = [x.patches.os && `${x.patches.os} Windows`, x.patches.apps && `${x.patches.apps} app`].filter(Boolean).join(', ');
+  return h('a', { href: `#/t/${x.tenantId}/patches`, onclick: (e) => e.stopPropagation(), title: `${parts} update${n === 1 ? '' : 's'}${x.patches.urgent ? `, ${x.patches.urgent} security/critical` : ''} · scanned ${ago(x.patches.scannedAt)}` },
+    h('span', { class: `chip ${x.patches.urgent ? 'bad' : 'warn'}` }, String(n)));
+}
 async function allDevicesPage(main, t) {
   const d = await api('GET', '/api/provider/devices');
   const customers = [...new Map(d.devices.map((x) => [x.tenantId, x.customer])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const q = h('input', { type: 'search', placeholder: 'Search name, IP, OS…', value: devUI.q, style: 'max-width:260px' });
   const cust = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'All customers'), customers.map(([id, name]) => h('option', { value: id, selected: id === devUI.customer }, name)));
-  const st = h('select', { style: 'width:auto' }, [['', 'Any status'], ['online', 'Online'], ['offline', 'Offline'], ['alerts', 'With alerts'], ['nogent', 'No agent']].map(([v, l]) => h('option', { value: v, selected: v === devUI.status }, l)));
+  const st = h('select', { style: 'width:auto' }, [['', 'Any status'], ['online', 'Online'], ['offline', 'Offline'], ['alerts', 'With alerts'], ['patches', 'Patches available'], ['reboot', 'Reboot pending'], ['nogent', 'No agent']].map(([v, l]) => h('option', { value: v, selected: v === devUI.status }, l)));
   const wrap = h('div', { class: 'tablewrap' });
   const online = d.devices.filter((x) => x.online).length;
   // Totals: devices, then how many have each service (for the chosen customer, or everyone).
@@ -2167,17 +2176,22 @@ async function allDevicesPage(main, t) {
     drawTotals();
     const s = q.value.trim().toLowerCase();
     const list = d.devices.filter((x) => (!cust.value || x.tenantId === cust.value)
-      && (!st.value || (st.value === 'online' ? x.online : st.value === 'offline' ? !x.online && x.managed : st.value === 'alerts' ? x.alerts > 0 : !x.managed))
-      && (!s || [x.name, x.hostname, x.ip, x.os, x.customer].join(' ').toLowerCase().includes(s)));
-    wrap.replaceChildren(list.length ? h('table', {},
-      h('thead', {}, h('tr', {}, ['Device', 'Customer', 'Services', 'IP', 'Agent', 'Alerts', 'Last seen', ''].map((x) => h('th', {}, x)))),
+      && (!st.value || (st.value === 'online' ? x.online : st.value === 'offline' ? !x.online && x.managed : st.value === 'alerts' ? x.alerts > 0
+        : st.value === 'patches' ? x.patches && x.patches.os + x.patches.apps > 0 : st.value === 'reboot' ? x.rebootPending : !x.managed))
+      && (!s || [x.name, x.hostname, x.ip, x.os, x.customer, x.lastUser?.user].join(' ').toLowerCase().includes(s)));
+    wrap.replaceChildren(list.length ? h('table', { class: 'devtable' },
+      h('thead', {}, h('tr', {}, ['Device', 'Customer', 'Services', 'IP', 'Agent', 'Last logged in', 'Alerts', 'Patches', 'Reboot', 'Last seen', ''].map((x) => h('th', {}, x)))),
       h('tbody', {}, list.map((x) => h('tr', { class: 'click', onclick: () => { state.openNode = x.id; go(`#/t/${x.tenantId}/machines`); } },
         h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${x.online ? 'on' : ''}` }), x.name), h('div', { class: 'sub' }, [x.os, x.disabled && 'disabled'].filter(Boolean).join(' · '))),
         h('td', {}, h('a', { href: `#/t/${x.tenantId}/overview`, onclick: (e) => e.stopPropagation() }, x.customer)),
         h('td', {}, h('span', { class: 'svcs' }, d.services.filter((sv) => x.features[sv.key]).map((sv) => h('span', { class: 'svci on', title: sv.label }, serviceIcon(sv))))),
         h('td', { class: 'mono sub' }, x.ip || ''),
         h('td', { class: 'sub' }, x.managed ? x.agentVersion || '?' : 'no agent'),
+        h('td', {}, x.lastUser ? [h('div', {}, x.lastUser.user), h('div', { class: 'sub' }, x.lastUser.signedIn ? 'signed in now' : ago(x.lastUser.at))]
+          : h('span', { class: 'sub', title: x.managed ? 'Not reported yet (needs agent 1.3.3)' : 'No agent' }, '—')),
         h('td', {}, x.alerts ? h('span', { class: `chip ${x.critical ? 'bad' : 'warn'}` }, String(x.alerts)) : h('span', { class: 'sub' }, '—')),
+        h('td', {}, devPatchCell(x)),
+        h('td', {}, x.rebootPending ? h('span', { class: 'chip warn', title: 'Windows is waiting for a restart to finish installing updates' }, 'Pending') : h('span', { class: 'sub' }, '—')),
         h('td', { class: 'sub' }, x.online ? 'Online' : x.lastSeen ? ago(x.lastSeen) : 'never'),
         h('td', { style: 'text-align:right' }, x.managed && !x.disabled ? h('button', { class: 'sm', title: 'Run a script on this device', onclick: (e) => { e.stopPropagation(); runScriptOn([x.id], x.name)(); } }, 'Run script') : null)))))
       : h('div', { class: 'empty' }, d.devices.length ? 'No devices match.' : 'No devices yet. Download a customer\'s installer from Customers.'));

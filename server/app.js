@@ -559,6 +559,11 @@ function createApp(opts = {}) {
     if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'provider staff only');
     const now = U.now();
     const alerts = new Map(db.all("SELECT node_id, COUNT(*) AS c, MAX(severity = 'critical') AS crit FROM mon_alerts WHERE resolved_at IS NULL GROUP BY node_id").map((r) => [r.node_id, r]));
+    const logins = new Map(db.all('SELECT node_id, user, first_at, last_at FROM node_logins').map((r) => [r.node_id, r]));
+    const current = new Map(db.all('SELECT node_id, latest FROM mon_nodes WHERE latest IS NOT NULL').map((r) => { try { return [r.node_id, JSON.parse(r.latest).user]; } catch { return [r.node_id, undefined]; } }));
+    const patchCounts = new Map(db.all(`SELECT node_id, SUM(kind = 'os') AS os, SUM(kind = 'app') AS apps,
+      SUM(kind = 'os' AND category IN ('security','critical')) AS urgent FROM patch_items GROUP BY node_id`).map((r) => [r.node_id, r]));
+    const patchState = new Map(db.all('SELECT node_id, scanned_at, reboot_pending FROM patch_state').map((r) => [r.node_id, r]));
     const devices = db.all(`SELECT n.id, n.name, n.hostname, n.os, n.ip, n.managed, n.disabled, n.agent_version, n.last_seen, n.created_at, n.tenant_id, t.name AS customer
       FROM nodes n JOIN tenants t ON t.id = n.tenant_id
       WHERE n.id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY t.name, n.name`).map((n) => ({
@@ -566,8 +571,18 @@ function createApp(opts = {}) {
       lastSeen: n.last_seen, online: !!n.last_seen && now - n.last_seen < ONLINE_MS, createdAt: n.created_at,
       tenantId: n.tenant_id, customer: n.customer, provider: n.tenant_id === prov,
       alerts: alerts.get(n.id)?.c || 0, critical: !!alerts.get(n.id)?.crit, features: deviceFeatures(n.id),
+      ...deviceExtras(n.id, now - (n.last_seen || 0) < ONLINE_MS),
     }));
     return { devices, services: services() };
+    // Last signed-in user, patch counts and reboot status for one row.
+    function deviceExtras(id, online) {
+      const l = logins.get(id), cur = current.get(id), p = patchCounts.get(id), ps = patchState.get(id);
+      return {
+        lastUser: l ? { user: l.user, since: l.first_at, at: l.last_at, signedIn: online && cur === l.user } : null,
+        patches: ps?.scanned_at ? { os: p?.os || 0, apps: p?.apps || 0, urgent: p?.urgent || 0, scannedAt: ps.scanned_at } : null,
+        rebootPending: !!ps?.reboot_pending,
+      };
+    }
   });
   // Every open alert of every organization (provider staff), for the Alerts page.
   route('GET', '/api/provider/alerts', ({ req }) => {

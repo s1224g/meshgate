@@ -108,4 +108,8 @@ test('automatic schedule: policy reaches the agent, which installs in its own lo
   assert.equal(job.status, 'success');
   const all = (await admin.get('/api/provider/patches'));
   assert.equal(all.status, 200);
+  const row = (await admin.get('/api/provider/devices')).data.devices.find((d) => d.name === 'front-desk');
+  assert.equal(typeof row.patches.os, 'number', 'Devices page shows patch counts');
+  assert.ok(row.patches.scannedAt);
+  assert.equal(typeof row.rebootPending, 'boolean');
 });

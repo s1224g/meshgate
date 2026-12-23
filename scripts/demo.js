@@ -296,6 +296,15 @@ rt.listenOrExplain(server, port, undefined, async () => {
       VALUES ('pjb_demo1', ?, ?, ?, 'auto', 'success', ?, ?, '3 installed; restarting in 5 minutes', 'schedule', ?, ?, ?)`, bn.tenant_id, bn.id, bn.name,
     JSON.stringify({ os: ['a', 'b', 'c'], apps: [], reboot: 'if_needed', titles: { os: ['KB5050001', 'KB2267602', 'KB5049999'], apps: [] } }), JSON.stringify({ installed: ['KB5050001', 'KB2267602', 'KB5049999'], failed: [], rebootRequired: true, rebooting: true }), now - 20 * H, now - 20 * H, now - 19 * H);
     db.run(`INSERT OR REPLACE INTO patch_policies (tenant_id, enabled, days, at, categories, apps, reboot, updated_by, updated_at) VALUES (?, 1, '[3,6]', '02:00', '["security","critical","definitions"]', 1, 'if_needed', 'admin@acme.com', ?)`, acme, now);
+    // Who last signed in to each workstation.
+    const users = { 'nyc-frontdesk': ['ACME\\reception', 0], 'dana-thinkpad': ['ACME\\dana', 0], 'dana-macbook': ['dana', 3 * H], 'dana-linux-ws': ['dana', 26 * H], 'build-runner': ['ACME\\svc-build', 5 * 24 * H], 'globex-pos-01': ['GLOBEX\\pos', 0] };
+    for (const n of db.all('SELECT id, name, tenant_id FROM nodes')) {
+      const u = users[n.name];
+      if (!u) continue;
+      db.run('INSERT OR REPLACE INTO node_logins (node_id, tenant_id, user, first_at, last_at) VALUES (?,?,?,?,?)', n.id, n.tenant_id, u[0], now - u[1] - 4 * H, now - u[1]);
+      if (!u[1]) db.run(`INSERT INTO mon_nodes (node_id, tenant_id, latest, reported_at) VALUES (?, ?, ?, ?) ON CONFLICT (node_id) DO UPDATE SET latest = json_set(COALESCE(mon_nodes.latest, '{}'), '$.user', ?)`,
+        n.id, n.tenant_id, JSON.stringify({ disks: [], services: {}, user: u[0] }), now, u[0]);
+    }
   }
   db.run(`INSERT OR REPLACE INTO customer_profiles (tenant_id, address, city, state, zip, country, phone, fax, website, domain, business_number, notes, updated_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, globex, '1200 Main Street, Suite 300', 'Richmond', 'VA', '23219', 'USA', '(804) 555-0142 x12', '(804) 555-0143', 'www.globex.example', 'globex.example', '',

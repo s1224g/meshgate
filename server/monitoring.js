@@ -63,6 +63,8 @@ function sanitize(m) {
   }
   const pr = protect.sanitize(m.protection);
   if (pr) out.protection = pr;
+  // Signed-in user: '' means nobody; absent means the agent doesn't report it.
+  if (typeof m.user === 'string') out.user = m.user.replace(/[\x00-\x1f]/g, '').trim().slice(0, 100);
   if (m.services && typeof m.services === 'object') {
     for (const [k, v] of Object.entries(m.services).slice(0, 20)) {
       if (/^[\w@.-]{1,100}$/.test(k)) out.services[k] = String(v).slice(0, 30);
@@ -154,6 +156,11 @@ function install(deps) {
     const prev = db.get('SELECT latest FROM mon_nodes WHERE node_id = ?', n.id)?.latest;
     db.run(`INSERT INTO mon_nodes (node_id, tenant_id, latest, reported_at) VALUES (?,?,?,?)
       ON CONFLICT (node_id) DO UPDATE SET latest = excluded.latest, reported_at = excluded.reported_at`, n.id, n.tenant_id, JSON.stringify(m), t);
+    if (m.user) {
+      db.run(`INSERT INTO node_logins (node_id, tenant_id, user, first_at, last_at) VALUES (?,?,?,?,?)
+        ON CONFLICT (node_id) DO UPDATE SET first_at = CASE WHEN node_logins.user = excluded.user THEN node_logins.first_at ELSE excluded.first_at END,
+        user = excluded.user, last_at = excluded.last_at`, n.id, n.tenant_id, m.user, t, t);
+    }
     const last = db.get('SELECT MAX(at) AS at FROM mon_samples WHERE node_id = ?', n.id).at;
     if (!last || t - last >= SAMPLE_EVERY_MS) {
       const sum = summary(m);
