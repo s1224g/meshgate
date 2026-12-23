@@ -65,6 +65,7 @@ async function api(method, path, body) {
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && !path.startsWith('/api/auth')) { state.me = null; go('#/login'); throw new Error('signed out'); }
+  if (res.status === 423 && path.startsWith('/api/vault')) { if (modal.open) closeModal(); setTimeout(render, 0); } // locked: show the unlock screen
   if (!res.ok) throw new Error(data.error || `request failed (${res.status})`);
   return data;
 }
@@ -125,7 +126,7 @@ async function render() {
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)(?:\/([\w-]+))?/.exec(hash))) {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -214,7 +215,7 @@ async function refreshTimers() {
 // ---------- shell ----------
 // Provider staff work from one menu (Dashboard … Reports); a customer opens in its own frame with tabs.
 const isStaff = () => !!state.me.provider && (!!state.me.provider.staff || !!state.me.user.superadmin);
-const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -225,6 +226,7 @@ function customerTabs(t, admin) {
     ['vpn', 'VPN', 'vpn', ['vpn', 'sites', 'access'], true, t.stats.pendingRoutes],
     ['remote', 'Remote', 'remote'],
     ['knowledge', 'Knowledge', 'kb'],
+    ['passwords', 'Passwords', 'key', null, isStaff()],
     ['backup', 'Backup', 'backup', null, admin],
     ['patches', 'Patches', 'patch', null, admin],
     ['network', 'Network', 'network', null, admin],
@@ -325,6 +327,7 @@ function staffNav(t, tid, page, framed) {
       item('patches', 'Patch Management', 'patch'),
       item('automation', 'Automation', 'automation'),
       item('kb', 'Knowledge Base', 'kb'),
+      item('vault', 'Password Vault', 'key'),
       item('reports', 'Reports', 'reports')),
     h('div', { class: 'navbottom' }, item('billing', 'Billing', 'billing'), h('div', { class: 'flywrap' }, adminHead, adminSub)));
 }
@@ -367,6 +370,7 @@ const ICON = {
   billing: () => [svg('rect', { x: 3, y: 6, width: 18, height: 13, rx: 2 }), svg('path', { d: 'M3 10h18M16 14.5h2' }), svg('path', { d: 'M6 6V5a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 18 5v1' })],
   patch: () => [svg('rect', { x: 4, y: 4, width: 16, height: 16, rx: 2.5 }), svg('path', { d: 'M12 8v6M9 11.5l3 3 3-3M8 17.5h8' })],
   reports: () => [svg('path', { d: 'M5 20V10M10 20V4M15 20v-7M20 20v-4' })],
+  key: () => [svg('circle', { cx: 8, cy: 15, r: 4.5 }), svg('path', { d: 'M11.2 11.8 20 3M16.5 6.5l2.5 2.5M14.5 8.5l2 2' })],
   kb: () => [svg('path', { d: 'M4.5 5.5c2.6-1 5.1-.8 7.5.8 2.4-1.6 4.9-1.8 7.5-.8v13c-2.6-1-5.1-.8-7.5.8-2.4-1.6-4.9-1.8-7.5-.8z' }), svg('path', { d: 'M12 6.3v13' })],
   automation: () => [svg('path', { d: 'M13 3L5 13.5h6L10 21l8-10.5h-6z' })],
   helpdesk: () => [svg('path', { d: 'M4 14v-2a8 8 0 0 1 16 0v2' }), svg('rect', { x: 3, y: 13.5, width: 4, height: 6, rx: 1.5 }), svg('rect', { x: 17, y: 13.5, width: 4, height: 6, rx: 1.5 }), svg('path', { d: 'M19 19.5c0 1.2-1.5 2-4 2h-2' })],
@@ -4452,5 +4456,289 @@ async function kbEditor(main, ctx, a) {
       h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { class: 'primary', onclick: save }, 'Save article'))));
   setTimeout(() => (a ? ed.ed : title).focus(), 0);
 }
+
+// ---------- password vault ----------
+// Technicians only. Unlock with your own password; secrets come from the server one at a time and every reveal is logged.
+const vaultUI = { q: '', scope: 'all', folder: '', flag: '', onlyThis: false, show: {} };
+const VAULT_KINDS = { login: ['Login', '🔑'], server: ['Server / device', '🖥️'], wifi: ['Wi-Fi', '📶'], license: ['License key', '🎫'], note: ['Secure note', '📝'] };
+const STRENGTH = [['Very weak', 'bad'], ['Weak', 'bad'], ['Fair', 'warn'], ['Good', 'ok'], ['Strong', 'ok']];
+function vaultMainPage(main, t) { return vaultPage(main, t, { main: true }); }
+function vaultCustomerPage(main, t) { return vaultPage(main, t, { main: false, tenant: t }); }
+
+async function vaultPage(main, t, ctx) {
+  const st = await api('GET', '/api/vault/status');
+  if (!st.unlocked) return vaultUnlock(main, ctx);
+  const params = new URLSearchParams();
+  if (ctx.main) params.set('scope', vaultUI.scope);
+  else { params.set('scope', ctx.tenant.id); if (!vaultUI.onlyThis) params.set('include', 'global'); }
+  for (const k of ['q', 'folder', 'flag']) if (vaultUI[k]) params.set(k, vaultUI[k]);
+  const d = await api('GET', `/api/vault?${params}`);
+  const defScope = ctx.main ? (!['all', 'global'].includes(vaultUI.scope) ? vaultUI.scope : '') : ctx.tenant.id;
+  main.append(header(ctx.main ? 'Password Vault' : 'Passwords',
+    ctx.main ? 'Encrypted credentials for every customer and for SBS. Every view and copy is logged.' : `${ctx.tenant.name}’s credentials, plus the global ones. Technicians only.`,
+    h('button', { onclick: () => vaultLogModal(ctx) }, 'Access log'),
+    h('button', { onclick: () => vaultImportModal(defScope) }, 'Import'),
+    h('button', { title: 'Lock the vault now', onclick: action(async () => { await api('POST', '/api/vault/lock'); render(); }) }, '🔒 Lock'),
+    h('button', { class: 'primary', onclick: () => vaultEditModal(null, defScope, d.folders) }, '+ Add item')));
+  const q = h('input', { type: 'search', placeholder: 'Search names, usernames, addresses, folders', value: vaultUI.q, style: 'max-width:320px' });
+  let timer;
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { vaultUI.q = q.value.trim(); render(); }, 300); });
+  const sel = (key, opts) => h('select', { style: 'width:auto', onchange: (e) => { vaultUI[key] = e.target.value; render(); } }, opts.map(([v, l]) => h('option', { value: v, selected: vaultUI[key] === v }, l)));
+  main.append(h('div', { class: 'row kb-filters' }, q,
+    ctx.main ? sel('scope', [['all', 'Global and all customers'], ['global', 'Global only'], ...kbCustomers().map((c) => [c.id, c.name])]) : null,
+    sel('folder', [['', 'All folders'], ...[...new Set([...d.folders, vaultUI.folder].filter(Boolean))].map((f) => [f, f])]),
+    sel('flag', [['', 'All items'], ['weak', 'Weak passwords'], ['reused', 'Reused passwords'], ['old', 'Not changed in a year']]),
+    !ctx.main ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: vaultUI.onlyThis, onchange: (e) => { vaultUI.onlyThis = e.target.checked; render(); } }), ` Only ${ctx.tenant.name}`) : null));
+  if (vaultUI.q) setTimeout(() => { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 0);
+  if (!d.items.length) {
+    main.append(h('div', { class: 'card empty' }, vaultUI.q || vaultUI.folder || vaultUI.flag ? 'Nothing matches.' : 'The vault is empty. Add an item, or import a LastPass export (CSV).'));
+    return;
+  }
+  main.append(h('div', { class: 'tablewrap' }, h('table', { class: 'vault-table' },
+    h('thead', {}, h('tr', {}, ['Name', ctx.main ? 'Customer' : null, 'Username', 'Password', '2FA', 'Folder', ''].filter((x) => x !== null).map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.items.map((it) => vaultRow(it, ctx, d.folders))))));
+}
+
+function vaultUnlock(main, ctx) {
+  const err = h('div');
+  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Your Command Center password' });
+  const go2 = action(async () => { await api('POST', '/api/vault/unlock', { password: pw.value }); render(); }, err);
+  pw.addEventListener('keydown', (e) => { if (e.key === 'Enter') go2(); });
+  main.append(header(ctx.main ? 'Password Vault' : 'Passwords'),
+    h('div', { class: 'card vault-lock' },
+      h('div', { class: 'vault-lock-ico' }, '🔒'),
+      h('h2', {}, 'The vault is locked'),
+      h('p', { class: 'sub' }, `Enter your password (${state.me.user.email}) to unlock it. It locks again after 30 minutes without use.`),
+      err, h('div', { class: 'row', style: 'justify-content:center' }, pw, h('button', { class: 'primary', onclick: go2 }, 'Unlock'))));
+  setTimeout(() => pw.focus(), 0);
+}
+
+async function vaultSecret(it, field, why = 'reveal') { return api('POST', `/api/vault/${it.id}/secret`, { field, why }); }
+async function vaultCopy(text, what) {
+  try { await navigator.clipboard.writeText(text); toast(`${what} copied`); } catch { toast('Could not copy — your browser blocked the clipboard'); }
+}
+const copyBtn = (title, fn) => h('button', { class: 'vbtn', title, onclick: action(fn) }, '⧉');
+function hostOf(url) { try { return new URL(/^\w+:\/\//.test(url) ? url : `https://${url}`).host; } catch { return url; } }
+function safeHref(url) { if (!url) return null; const u = /^\w+:\/\//.test(url) ? url : `https://${url}`; return /^(https?|ftp|ssh|rdp):/i.test(u) ? u : null; }
+
+function vaultRow(it, ctx, folders) {
+  const [kindLabel, kindIco] = VAULT_KINDS[it.kind] || VAULT_KINDS.login;
+  const pwCell = h('span', { class: 'mono vault-pw' }, it.hasPassword ? '••••••••••' : h('span', { class: 'sub' }, '—'));
+  let shown = false;
+  const eye = it.hasPassword ? h('button', { class: 'vbtn', title: 'Show password', onclick: action(async () => {
+    if (shown) { pwCell.textContent = '••••••••••'; shown = false; eye.textContent = '👁'; return; }
+    const { value } = await vaultSecret(it, 'password');
+    pwCell.textContent = value; shown = true; eye.textContent = '🙈';
+    setTimeout(() => { if (shown) { pwCell.textContent = '••••••••••'; shown = false; eye.textContent = '👁'; } }, 30_000);
+  }) }, '👁') : null;
+  const codeCell = h('span');
+  if (it.hasTotp) codeCell.append(h('button', { class: 'sm', title: 'Show the current one-time code', onclick: action(() => vaultShowCode(it, codeCell)) }, 'Code'));
+  const health = [
+    it.strength != null && it.strength <= 1 ? h('span', { class: 'chip bad', title: 'Weak password' }, 'weak') : null,
+    it.reused ? h('span', { class: 'chip warn', title: 'The same password is used on another item' }, 'reused') : null,
+    it.old ? h('span', { class: 'chip warn', title: 'Not changed in over a year' }, 'old') : null,
+  ];
+  const href = safeHref(it.url);
+  return h('tr', {},
+    h('td', {}, h('div', { class: 'vault-name' }, h('span', { class: 'vault-kind', title: kindLabel }, kindIco),
+      h('div', {}, h('a', { href: '#', class: 'name', onclick: (e) => { e.preventDefault(); vaultViewModal(it, ctx, folders); } }, it.name),
+        it.url ? h('div', { class: 'sub' }, href ? h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, hostOf(it.url)) : it.url) : null,
+        h('div', {}, !ctx.main && !it.tenantId ? h('span', { class: 'chip' }, 'Global') : null, health)))),
+    ctx.main ? h('td', {}, it.tenantId ? it.customer : h('span', { class: 'chip' }, 'Global')) : null,
+    h('td', {}, it.username ? h('span', { class: 'vault-user' }, h('span', { class: 'mono' }, it.username), copyBtn('Copy username', () => vaultCopy(it.username, 'Username'))) : h('span', { class: 'sub' }, '—')),
+    h('td', {}, h('span', { class: 'vault-user' }, pwCell, eye, it.hasPassword ? copyBtn('Copy password', async () => vaultCopy((await vaultSecret(it, 'password', 'copy')).value, 'Password')) : null)),
+    h('td', {}, codeCell),
+    h('td', { class: 'sub' }, it.folder || '—'),
+    h('td', { style: 'text-align:right;white-space:nowrap' }, h('button', { class: 'sm', onclick: () => vaultViewModal(it, ctx, folders) }, 'Open'), ' ', h('button', { class: 'sm', onclick: () => vaultEditModal(it, null, folders) }, 'Edit')));
+}
+
+async function vaultShowCode(it, cell) {
+  const c = await vaultSecret(it, 'totp');
+  const code = h('b', { class: 'mono vault-code', title: 'Click to copy', onclick: () => vaultCopy(c.code, 'Code') }, `${c.code.slice(0, Math.ceil(c.code.length / 2))} ${c.code.slice(Math.ceil(c.code.length / 2))}`);
+  const left = h('span', { class: 'sub' });
+  cell.replaceChildren(code, ' ', left);
+  let r = c.remaining;
+  const tick = () => { left.textContent = `${r}s`; };
+  tick();
+  const iv = setInterval(() => { if (!cell.isConnected) return clearInterval(iv); r--; if (r <= 0) { clearInterval(iv); vaultShowCode(it, cell).catch(() => cell.replaceChildren()); } else tick(); }, 1000);
+}
+
+// One item: every field, with reveal / copy, its password history and who looked at it.
+async function vaultViewModal(it, ctx, folders) {
+  const [kindLabel] = VAULT_KINDS[it.kind] || VAULT_KINDS.login;
+  const secretRow = (label, field, multiline) => {
+    const box = h(multiline ? 'pre' : 'span', { class: `mono ${multiline ? 'vault-notes' : ''}` }, '••••••••');
+    let open = false;
+    return h('div', { class: 'vault-field' }, h('label', {}, label), h('div', { class: 'vault-user' }, box,
+      h('button', { class: 'vbtn', title: 'Show', onclick: action(async (e) => { if (open) { box.textContent = '••••••••'; open = false; return; } box.textContent = (await vaultSecret(it, field)).value; open = true; }) }, '👁'),
+      copyBtn(`Copy ${label.toLowerCase()}`, async () => vaultCopy((await vaultSecret(it, field, 'copy')).value, label))));
+  };
+  const plainRow = (label, v, copy) => v ? h('div', { class: 'vault-field' }, h('label', {}, label), h('div', { class: 'vault-user' }, h('span', { class: 'mono' }, v), copy ? copyBtn(`Copy ${label.toLowerCase()}`, () => vaultCopy(v, label)) : null)) : null;
+  const codeCell = h('span');
+  const hist = h('div');
+  const logBox = h('div');
+  const href = safeHref(it.url);
+  openModal(it.name,
+    h('div', { class: 'kb-meta', style: 'margin-bottom:12px' }, h('span', { class: 'chip' }, kindLabel), it.tenantId ? h('span', { class: 'chip accent' }, it.customer) : h('span', { class: 'chip' }, 'Global'),
+      it.folder ? h('span', { class: 'chip' }, it.folder) : null, it.tags.map((x) => h('span', { class: 'chip tag' }, x)),
+      it.strength != null ? h('span', { class: `chip ${STRENGTH[it.strength][1]}` }, `${STRENGTH[it.strength][0]} password`) : null,
+      it.reused ? h('span', { class: 'chip warn' }, 'reused') : null, it.old ? h('span', { class: 'chip warn' }, 'not changed in a year') : null),
+    it.url ? h('div', { class: 'vault-field' }, h('label', {}, 'Address'), h('div', { class: 'vault-user' }, href ? h('a', { href, target: '_blank', rel: 'noopener noreferrer', class: 'mono' }, it.url) : h('span', { class: 'mono' }, it.url), copyBtn('Copy address', () => vaultCopy(it.url, 'Address')))) : null,
+    plainRow('Username', it.username, true),
+    it.hasPassword ? secretRow('Password', 'password') : null,
+    it.hasTotp ? h('div', { class: 'vault-field' }, h('label', {}, 'One-time code'), codeCell) : null,
+    it.hasNotes ? secretRow('Notes', 'notes', true) : null,
+    h('div', { class: 'sub', style: 'margin-top:10px' }, `Added by ${it.createdBy} ${fmtDate(it.createdAt)} · updated by ${it.updatedBy} ${ago(it.updatedAt)}`, it.hasPassword ? ` · password changed ${ago(it.pwChangedAt)}` : ''),
+    hist, logBox,
+    h('div', { class: 'row', style: 'margin-top:14px' },
+      h('button', { class: 'primary', onclick: () => vaultEditModal(it, null, folders) }, 'Edit'),
+      h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete “${it.name}” from the vault? This can’t be undone.`)) return; await api('DELETE', `/api/vault/${it.id}`); closeModal(); toast('Deleted'); render(); }) }, 'Delete')));
+  if (it.hasTotp) codeCell.append(h('button', { class: 'sm', onclick: action(() => vaultShowCode(it, codeCell)) }, 'Show code'));
+  if (it.history) {
+    const { history } = await api('GET', `/api/vault/${it.id}/history`);
+    hist.append(h('h3', { style: 'margin-top:16px' }, 'Previous passwords'), h('div', { class: 'vault-hist' }, history.map((x) => {
+      const box = h('span', { class: 'mono' }, '••••••••');
+      return h('div', { class: 'vault-user' }, h('span', { class: 'sub', style: 'min-width:190px' }, `Replaced ${fmtDate(x.at)} by ${x.by}`), box,
+        h('button', { class: 'vbtn', title: 'Show', onclick: action(async () => { box.textContent = (await api('POST', `/api/vault/${it.id}/history/${x.id}`)).value; }) }, '👁'));
+    })));
+  }
+  const { log } = await api('GET', `/api/vault/log?item=${it.id}`);
+  logBox.append(h('h3', { style: 'margin-top:16px' }, 'Recent activity'), h('div', { class: 'vault-hist' }, log.slice(0, 8).map((l) => h('div', { class: 'sub' }, `${fmtDate(l.at)} · ${l.actor} · ${vaultAction(l)}`))));
+}
+const vaultAction = (l) => ({ reveal: `viewed ${l.field}`, copy: `copied ${l.field}`, change: `changed ${l.field}`, edit: 'edited', create: 'added', delete: 'deleted', import: 'imported', unlock: 'unlocked the vault', unlock_failed: 'wrong vault password' }[l.action] || l.action);
+
+function genPassword({ length = 20, upper = true, lower = true, digits = true, symbols = true, simple = true }) {
+  const sets = [lower && 'abcdefghijkmnpqrstuvwxyz' + (simple ? '' : 'lo'), upper && 'ABCDEFGHJKLMNPQRSTUVWXYZ' + (simple ? '' : 'IO'), digits && '23456789' + (simple ? '' : '01'), symbols && '!@#$%^&*-_=+?'].filter(Boolean);
+  if (!sets.length) return '';
+  const all = sets.join(''), rnd = (n) => { const a = new Uint32Array(1); for (;;) { crypto.getRandomValues(a); if (a[0] < Math.floor(2 ** 32 / n) * n) return a[0] % n; } };
+  const out = sets.map((s) => s[rnd(s.length)]); // at least one of each kind
+  while (out.length < length) out.push(all[rnd(all.length)]);
+  for (let i = out.length - 1; i > 0; i--) { const j = rnd(i + 1); [out[i], out[j]] = [out[j], out[i]]; }
+  return out.join('');
+}
+function pwScore(pw) { // same rules as the server, for the meter while typing
+  if (!pw) return null;
+  const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(pw)).length;
+  let s = pw.length >= 16 ? 3 : pw.length >= 12 ? 2 : pw.length >= 9 ? 1 : 0;
+  if (classes >= 3) s++;
+  if (classes <= 1 && pw.length < 20) s--;
+  if (/^(password|passw0rd|letmein|welcome|admin|qwerty|abc123|iloveyou|monkey|dragon|123456|111111|changeme|summer|winter|spring|fall)/i.test(pw) || /^(.)\1+$/.test(pw) || /^\d+$/.test(pw)) s = 0;
+  return Math.max(0, Math.min(4, s));
+}
+
+function vaultEditModal(it, defScope, folders = []) {
+  const err = h('div');
+  const dirty = new Set();
+  const track = (el, key) => { el.addEventListener('input', () => dirty.add(key)); return el; };
+  const kind = h('select', {}, Object.entries(VAULT_KINDS).map(([k, [l, i]]) => h('option', { value: k, selected: (it?.kind || 'login') === k }, `${i} ${l}`)));
+  const name = h('input', { type: 'text', value: it?.name || '', placeholder: 'e.g. Acme firewall admin', maxlength: 200 });
+  const scopeSel = h('select', {}, h('option', { value: '' }, 'Global (SBS)'), kbCustomers().map((c) => h('option', { value: c.id, selected: (it ? it.tenantId || '' : defScope) === c.id }, c.name)));
+  const folder = h('input', { type: 'text', value: it?.folder || '', list: 'vault-folders', placeholder: 'e.g. Network', maxlength: 80 });
+  const url = h('input', { type: 'text', value: it?.url || '', placeholder: 'https://… or an IP address' });
+  const username = h('input', { type: 'text', value: it?.username || '', autocomplete: 'off' });
+  const pw = track(h('input', { type: 'password', autocomplete: 'new-password', placeholder: it?.hasPassword ? '(unchanged — type to replace)' : '' }), 'password');
+  const meter = h('div', { class: 'pw-meter' }, h('i'), h('span', { class: 'sub' }));
+  const drawMeter = () => { const s = pwScore(pw.value); meter.firstChild.style.width = s == null ? '0' : `${(s + 1) * 32}px`; meter.firstChild.className = s == null ? '' : STRENGTH[s][1]; meter.lastChild.textContent = s == null ? '' : STRENGTH[s][0]; };
+  pw.addEventListener('input', drawMeter);
+  const eye = h('button', { type: 'button', class: 'vbtn', title: 'Show / hide', onclick: () => { pw.type = pw.type === 'password' ? 'text' : 'password'; } }, '👁');
+  const loadBtn = (label, field, el) => it && it[{ password: 'hasPassword', notes: 'hasNotes', totpKey: 'hasTotp' }[field]]
+    ? h('button', { type: 'button', class: 'linkbtn', onclick: action(async () => { el.value = (await vaultSecret(it, field)).value; if (el.type === 'password') el.type = 'text'; dirty.add(field === 'totpKey' ? 'totp' : field); drawMeter(); }) }, label) : null;
+  const gen = { length: 20, upper: true, lower: true, digits: true, symbols: true, simple: true };
+  const genBox = h('div', { class: 'vault-gen', style: 'display:none' });
+  const drawGen = () => {
+    const len = h('input', { type: 'range', min: 8, max: 64, value: gen.length });
+    const lenLab = h('b', {}, String(gen.length));
+    len.addEventListener('input', () => { gen.length = +len.value; lenLab.textContent = len.value; make(); });
+    const cb = (k, l) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: gen[k], onchange: (e) => { gen[k] = e.target.checked; make(); } }), ` ${l}`);
+    genBox.replaceChildren(h('div', { class: 'row' }, 'Length ', len, lenLab), h('div', { class: 'row' }, cb('upper', 'A–Z'), cb('lower', 'a–z'), cb('digits', '0–9'), cb('symbols', '!@#$'), cb('simple', 'No look-alikes (0/O, 1/l)')));
+  };
+  const make = () => { pw.value = genPassword(gen); pw.type = 'text'; dirty.add('password'); drawMeter(); };
+  const genBtn = h('button', { type: 'button', class: 'sm', onclick: () => { if (genBox.style.display === 'none') { drawGen(); genBox.style.display = ''; } make(); } }, '⚄ Generate');
+  const totpIn = track(h('input', { type: 'text', autocomplete: 'off', placeholder: it?.hasTotp ? '(unchanged — paste a new key to replace)' : 'Key or otpauth:// link from the site’s 2FA setup' }), 'totp');
+  const notes = track(h('textarea', { rows: 4, placeholder: it?.hasNotes ? '(unchanged — type to replace)' : 'Serial numbers, recovery codes, PINs… (encrypted)' }), 'notes');
+  const tags = h('input', { type: 'text', value: it?.tags.join(', ') || '', placeholder: 'comma separated' });
+  const save = action(async () => {
+    const body = { kind: kind.value, name: name.value, tenantId: scopeSel.value || null, folder: folder.value, url: url.value, username: username.value, tags: tags.value };
+    if (dirty.has('password')) body.password = pw.value;
+    if (dirty.has('totp')) body.totp = totpIn.value;
+    if (dirty.has('notes')) body.notes = notes.value;
+    if (it) await api('PATCH', `/api/vault/${it.id}`, body); else await api('POST', '/api/vault', body);
+    closeModal(); toast('Saved'); render();
+  }, err);
+  openModal(it ? `Edit ${it.name}` : 'Add to the vault', err,
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Name'), name), h('div', { class: 'field' }, h('label', {}, 'Type'), kind)),
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Vault'), scopeSel), h('div', { class: 'field' }, h('label', {}, 'Folder'), folder, h('datalist', { id: 'vault-folders' }, folders.map((f) => h('option', { value: f }))))),
+    h('div', { class: 'field' }, h('label', {}, 'Address (URL or IP)'), url),
+    h('div', { class: 'field' }, h('label', {}, 'Username'), username),
+    h('div', { class: 'field' }, h('label', {}, 'Password ', loadBtn('show current', 'password', pw)), h('div', { class: 'row', style: 'flex-wrap:nowrap' }, pw, eye, genBtn), meter, genBox),
+    h('div', { class: 'field' }, h('label', {}, 'One-time code (2FA) key ', loadBtn('show current', 'totpKey', totpIn)), totpIn),
+    h('div', { class: 'field' }, h('label', {}, 'Secure notes ', loadBtn('show current', 'notes', notes)), notes),
+    h('div', { class: 'field' }, h('label', {}, 'Tags'), tags),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: save }, 'Save'), h('button', { onclick: closeModal }, 'Cancel')));
+  setTimeout(() => name.focus(), 0);
+}
+
+async function vaultLogModal(ctx) {
+  const scope = ctx.main ? vaultUI.scope : ctx.tenant.id;
+  const { log } = await api('GET', `/api/vault/log?scope=${encodeURIComponent(scope)}`);
+  openModal('Vault access log',
+    h('p', { class: 'sub' }, 'Every unlock, view, copy, change and delete. Kept even after an item is deleted.'),
+    log.length ? h('div', { class: 'tablewrap', style: 'max-height:60vh;overflow:auto' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['When', 'Who', 'What', 'Item', 'From'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, log.map((l) => h('tr', {}, h('td', { class: 'sub', style: 'white-space:nowrap' }, fmtDate(l.at)), h('td', {}, l.actor),
+        h('td', {}, l.action === 'unlock_failed' ? h('span', { class: 'chip bad' }, vaultAction(l)) : vaultAction(l)),
+        h('td', {}, l.item || '—', l.customer ? h('div', { class: 'sub' }, l.customer) : null), h('td', { class: 'sub mono' }, l.ip)))))) : h('div', { class: 'empty' }, 'Nothing yet.'));
+  modal.classList.add('wide');
+  modal.addEventListener('close', () => modal.classList.remove('wide'), { once: true });
+}
+
+// LastPass: Account settings → Advanced → Export → LastPass CSV file. Parsed here; only the rows are sent.
+function parseCsv(text) {
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((x) => x !== ''));
+}
+function vaultImportModal(defScope) {
+  const err = h('div');
+  const file = h('input', { type: 'file', accept: '.csv,text/csv' });
+  const scopeSel = h('select', {}, h('option', { value: '' }, 'Global (SBS)'), kbCustomers().map((c) => h('option', { value: c.id, selected: defScope === c.id }, c.name)));
+  const info = h('div', { class: 'sub' });
+  let items = [];
+  file.addEventListener('change', action(async () => {
+    items = [];
+    const f = file.files[0];
+    if (!f) return;
+    const rows = parseCsv(await f.text());
+    const head = (rows.shift() || []).map((x) => x.trim().toLowerCase());
+    const col = (...names) => names.map((n) => head.indexOf(n)).find((i) => i >= 0);
+    const c = { url: col('url', 'website', 'login_uri'), username: col('username', 'login_username', 'user name', 'login'), password: col('password', 'login_password'), totp: col('totp', 'login_totp', 'otpauth'),
+      notes: col('extra', 'notes', 'note'), name: col('name', 'title'), folder: col('grouping', 'folder', 'group') };
+    if (c.name == null && c.url == null) { info.textContent = 'That file has no name or url column — is it a LastPass CSV export?'; return; }
+    const get = (r, k) => (c[k] == null ? '' : r[c[k]] || '');
+    items = rows.map((r) => ({ url: get(r, 'url'), username: get(r, 'username'), password: get(r, 'password'), totp: get(r, 'totp'), notes: get(r, 'notes'), name: get(r, 'name'), folder: get(r, 'folder') }));
+    info.textContent = `${items.length} item${items.length === 1 ? '' : 's'} found. Folders: ${[...new Set(items.map((x) => x.folder).filter(Boolean))].slice(0, 8).join(', ') || 'none'}.`;
+  }, err));
+  openModal('Import passwords', err,
+    h('p', {}, 'In LastPass: ', h('b', {}, 'Account Options → Advanced → Export → LastPass CSV File'), '. Other managers’ CSV exports with url, username, password and name columns work too.'),
+    h('div', { class: 'field' }, h('label', {}, 'CSV file'), file, info),
+    h('div', { class: 'field' }, h('label', {}, 'Import into'), scopeSel),
+    h('div', { class: 'secret' }, 'Delete the CSV file after importing — it holds every password in plain text.'),
+    h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'primary', onclick: action(async () => {
+      if (!items.length) throw new Error('choose a CSV file first');
+      const r = await api('POST', '/api/vault/import', { tenantId: scopeSel.value || null, items });
+      closeModal(); toast(`Imported ${r.added} item${r.added === 1 ? '' : 's'}${r.skipped.length ? ` (${r.skipped.length} with problems)` : ''}`);
+      if (r.skipped.length) setTimeout(() => alertList('Some items need a look', r.skipped), 50);
+      render();
+    }, err) }, 'Import')));
+}
+function alertList(title, lines) { openModal(title, h('ul', {}, lines.slice(0, 100).map((l) => h('li', {}, l)))); }
 
 render();

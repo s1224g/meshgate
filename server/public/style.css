@@ -770,3 +770,33 @@ main.tkp-main { max-width: none; padding: 18px 22px 30px; }
 .kb-img figcaption { display: flex; align-items: center; gap: 2px; padding: 6px 4px 6px 10px; font-size: 12.5px; min-width: 0; }
 .kb-img figcaption a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kb-img figcaption .att-x { margin-left: auto; }
+
+/* password vault */
+.vault-lock { max-width: 520px; margin: 30px auto; text-align: center; padding: 34px 30px; }
+.vault-lock-ico { font-size: 40px; margin-bottom: 6px; }
+.vault-lock h2 { margin: 0 0 6px; }
+.vault-lock input { max-width: 280px; }
+.vault-table td { vertical-align: top; }
+.vault-name { display: flex; gap: 10px; align-items: flex-start; }
+.vault-kind { font-size: 18px; line-height: 1.2; }
+.vault-name .chip { margin-top: 4px; }
+.vault-user { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; max-width: 100%; }
+.vault-user .mono { overflow-wrap: anywhere; }
+.vault-pw { letter-spacing: .5px; }
+.vbtn { border: 1px solid transparent; background: none; padding: 1px 6px; border-radius: 6px; font-size: 14px; color: var(--muted); cursor: pointer; line-height: 1.4; }
+.vbtn:hover { border-color: var(--line); background: var(--soft); color: var(--ink); }
+.vault-code { font-size: 16px; letter-spacing: 1px; color: var(--accent); cursor: pointer; }
+.vault-field { margin-bottom: 10px; }
+.vault-field > label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 2px; }
+.vault-notes { white-space: pre-wrap; margin: 0; font-size: 13px; background: var(--soft); padding: 6px 8px; border-radius: 6px; max-height: 220px; overflow: auto; }
+.vault-hist { display: flex; flex-direction: column; gap: 4px; }
+.pw-meter { height: 18px; display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.pw-meter i { display: block; height: 5px; width: 0; border-radius: 3px; background: var(--line); transition: width .15s; max-width: 160px; flex: none; }
+.pw-meter i.bad { background: var(--bad); } .pw-meter i.warn { background: #d97706; } .pw-meter i.ok { background: #16a34a; }
+.vault-gen { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-top: 6px; background: var(--soft); }
+.vault-gen .row { gap: 10px; flex-wrap: wrap; align-items: center; }
+.vault-gen .check { margin: 0; align-items: center; }
+.vault-gen input[type=range] { width: 200px; }
+.head .row > button, .head .row > a.button { white-space: nowrap; }
+.field > label .linkbtn { font-weight: 500; font-size: 12px; margin-left: 6px; }
+.vault-gen + *, .field .row > button.sm { white-space: nowrap; }
