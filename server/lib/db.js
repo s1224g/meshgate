@@ -697,6 +697,61 @@ CREATE TABLE IF NOT EXISTS software_tokens (
   max_uses INTEGER NOT NULL,
   uses INTEGER NOT NULL DEFAULT 0
 );
+-- IT documentation (IT Glue-style): templates with fields, documents per customer, links, revisions, attachments.
+CREATE TABLE IF NOT EXISTS doc_types (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'Other',
+  icon TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  fields TEXT NOT NULL,              -- JSON [{key, label, type, required, options, expires, target, multi}]
+  builtin_key TEXT,
+  sort INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS doc_items (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  type_id TEXT NOT NULL REFERENCES doc_types(id),
+  name TEXT NOT NULL,
+  data TEXT NOT NULL DEFAULT '{}',   -- plain field values
+  secrets TEXT NOT NULL DEFAULT '{}',-- sealed secret field values
+  expires_on TEXT,                   -- earliest "expires" date
+  archived INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL DEFAULT '',
+  updated_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS doc_items_tenant ON doc_items(tenant_id, type_id);
+CREATE TABLE IF NOT EXISTS doc_relations (
+  item_id TEXT NOT NULL REFERENCES doc_items(id) ON DELETE CASCADE,
+  target TEXT NOT NULL,              -- device | asset | password | contact | article | doc
+  target_id TEXT NOT NULL,
+  field TEXT NOT NULL DEFAULT ''     -- the link field, or '' for "related items"
+);
+CREATE INDEX IF NOT EXISTS doc_relations_item ON doc_relations(item_id);
+CREATE INDEX IF NOT EXISTS doc_relations_target ON doc_relations(target, target_id);
+CREATE TABLE IF NOT EXISTS doc_revisions (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES doc_items(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  data TEXT NOT NULL,
+  changed_by TEXT NOT NULL DEFAULT '',
+  changed_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS doc_revisions_item ON doc_revisions(item_id, changed_at);
+CREATE TABLE IF NOT EXISTS doc_files (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES doc_items(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  uploaded_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ticket_files (
   id TEXT PRIMARY KEY,
   ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,

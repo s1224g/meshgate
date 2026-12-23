@@ -126,7 +126,7 @@ async function render() {
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)(?:\/([\w-]+))?/.exec(hash))) {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -215,7 +215,7 @@ async function refreshTimers() {
 // ---------- shell ----------
 // Provider staff work from one menu (Dashboard … Reports); a customer opens in its own frame with tabs.
 const isStaff = () => !!state.me.provider && (!!state.me.provider.staff || !!state.me.user.superadmin);
-const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'software', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -227,6 +227,7 @@ function customerTabs(t, admin) {
     ['vpn', 'VPN', 'vpn', ['vpn', 'sites', 'access'], true, t.stats.pendingRoutes],
     ['remote', 'Remote', 'remote'],
     ['software', 'Software', 'download', null, isStaff()],
+    ['docs', 'Documentation', 'doc', null, isStaff()],
     ['knowledge', 'Knowledge', 'kb'],
     ['passwords', 'Passwords', 'key', null, isStaff()],
     ['backup', 'Backup', 'backup', null, admin],
@@ -249,7 +250,7 @@ async function shell(tid, page, fn) {
   const admin = t && (t.role === 'admin' || t.role === 'owner');
   const staff = isStaff(), prov = state.me.provider?.id;
   // Staff: provider-wide pages only in the provider organization; everything else is a customer frame.
-  if (staff && t && tid !== prov && MAIN_PAGES.has(page) && !['tickets', 'newticket', 'ticket', 'patches', 'assets', 'software'].includes(page)) return go(`#/t/${tid}/overview`);
+  if (staff && t && tid !== prov && MAIN_PAGES.has(page) && !['tickets', 'newticket', 'ticket', 'patches', 'assets', 'software', 'docs'].includes(page)) return go(`#/t/${tid}/overview`);
   if (!staff && t && page === 'dashboard') return go(`#/t/${tid}/overview`);
   const framed = staff && t && !(tid === prov && MAIN_PAGES.has(page));
   const many = !staff && state.me.tenants.length > 1;
@@ -330,6 +331,7 @@ function staffNav(t, tid, page, framed) {
       item('patches', 'Patch Management', 'patch'),
       item('automation', 'Automation', 'automation'),
       item('software', 'Software', 'download'),
+      item('docs', 'IT Documentation', 'doc'),
       item('kb', 'Knowledge Base', 'kb'),
       item('vault', 'Password Vault', 'key'),
       item('reports', 'Reports', 'reports')),
@@ -374,6 +376,7 @@ const ICON = {
   billing: () => [svg('rect', { x: 3, y: 6, width: 18, height: 13, rx: 2 }), svg('path', { d: 'M3 10h18M16 14.5h2' }), svg('path', { d: 'M6 6V5a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 18 5v1' })],
   patch: () => [svg('rect', { x: 4, y: 4, width: 16, height: 16, rx: 2.5 }), svg('path', { d: 'M12 8v6M9 11.5l3 3 3-3M8 17.5h8' })],
   reports: () => [svg('path', { d: 'M5 20V10M10 20V4M15 20v-7M20 20v-4' })],
+  doc: () => [svg('path', { d: 'M6.5 3.5h7.5l4 4v13h-11.5z' }), svg('path', { d: 'M13.5 3.5v4.5h4.5M9.5 12h5M9.5 15.5h5' })],
   download: () => [svg('path', { d: 'M12 3.5v11M7.5 10l4.5 4.5 4.5-4.5' }), svg('path', { d: 'M4 15.5v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3' })],
   box: () => [svg('path', { d: 'M3.5 7.5 12 3.5l8.5 4v9L12 20.5l-8.5-4z' }), svg('path', { d: 'M3.5 7.5 12 11.5l8.5-4M12 11.5v9' })],
   key: () => [svg('circle', { cx: 8, cy: 15, r: 4.5 }), svg('path', { d: 'M11.2 11.8 20 3M16.5 6.5l2.5 2.5M14.5 8.5l2 2' })],
@@ -541,6 +544,7 @@ function machineModal(t, n, admin, refresh) {
       h('div', { class: 'hint', style: 'margin-top:6px' }, 'VPN: joins the private network. Remote: screen sharing and remote desktop. Backup: file backups run. Network scan: this device scans its site\'s network. Each service that is on is billed from your price list.')),
     admin && n.managed && deviceBackup(t, n),
     isStaff() && n.managed && deviceScripts(n),
+    isStaff() && deviceDocs(n),
     h('div', { class: 'grid2' },
       h('div', {}, h('h3', {}, 'VPN address'), h('p', { class: 'mono' }, n.active?.vpn ? n.ip : 'VPN off')),
       h('div', {}, h('h3', {}, 'Status'), h('p', {}, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.managed ? (n.online ? 'Connected' : `Last seen ${ago(n.lastSeen)}`) : 'Static WireGuard config'))),
@@ -5476,6 +5480,333 @@ async function installOnDevice(n) {
   search.addEventListener('input', () => { q = search.value; fill(); });
   fill();
   openModal(`Install software on ${n.name}`, err, d.packages.length ? [search, list] : h('div', { class: 'empty' }, 'The repository has nothing for this computer yet. Add software from the Software page.'));
+}
+
+// ---------- IT documentation (IT Glue-style) ----------
+// Templates with fields; documents per customer; links to devices, assets, passwords, contacts, articles and other documents.
+const docUI = { tab: 'all', q: '', tenant: '', type: '', ctype: '', cq: '', archived: false };
+const DOC_TARGET = { device: ['Device', '🖥️'], asset: ['Asset', '📦'], password: ['Password', '🔑'], contact: ['Contact', '👤'], article: ['Article', '📖'], doc: ['Document', '📄'] };
+const DOC_FTYPE = { text: 'Text', textarea: 'Long text', number: 'Number', date: 'Date', select: 'Choice list', checkbox: 'Yes / no', url: 'Web address', email: 'Email', phone: 'Phone', secret: 'Secret (encrypted)', link: 'Link to…' };
+let docTypesCache = null;
+const docTypes = async (fresh) => { if (fresh || !docTypesCache) docTypesCache = await api('GET', '/api/docs/types'); return docTypesCache; };
+const docHref = (tid, id) => `#/t/${tid}/docs/${id}`;
+function expiryChip(dateStr) {
+  if (!dateStr) return null;
+  const today = new Date().toISOString().slice(0, 10), soon = new Date(Date.now() + 30 * 86400_000).toISOString().slice(0, 10);
+  return h('span', { class: `chip ${dateStr < today ? 'bad' : dateStr <= soon ? 'warn' : ''}`, title: dateStr < today ? 'Expired' : dateStr <= soon ? 'Within 30 days' : '' }, fmtDay(dateStr));
+}
+function linkHref(target, tid, id) {
+  return { device: `#/t/${tid}/machines`, asset: `#/t/${tid}/assets/${id}`, password: `#/t/${tid}/passwords`, contact: `#/t/${tid}/users`, article: `#/t/${tid}/knowledge/${id}`, doc: docHref(tid, id) }[target];
+}
+
+async function docsPage(main, t) {
+  const isMain = t.id === state.me.provider?.id;
+  const arg = state.routeArg;
+  if (arg && arg.startsWith('new-')) return docEditor(main, t, null, arg.slice(4));
+  if (arg) return docView(main, t, arg);
+  return isMain ? docsMain(main, t) : docsCustomer(main, t);
+}
+
+// Everything, across customers; and the expirations list.
+async function docsMain(main, t) {
+  const [{ types }] = await Promise.all([docTypes(true)]);
+  main.append(header('IT Documentation', 'Structured documentation for every customer: internet, firewalls, Wi-Fi, Microsoft 365, Active Directory, servers, apps and vendors — linked to devices, assets and passwords.',
+    h('button', { onclick: () => docTemplatesModal() }, 'Templates')));
+  main.append(h('div', { class: 'bk-tabs', style: 'margin-bottom:14px' }, [['all', 'All documents'], ['exp', 'Expirations']].map(([k, l]) => h('button', { class: `bk-tab ${docUI.tab === k ? 'on' : ''}`, onclick: () => { docUI.tab = k; render(); } }, l))));
+  if (docUI.tab === 'exp') return docExpirations(main, null);
+  const q = h('input', { type: 'search', placeholder: 'Search every document…', value: docUI.q, style: 'max-width:300px' });
+  let timer; q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { docUI.q = q.value.trim(); render(); }, 300); });
+  const custs = kbCustomers();
+  main.append(h('div', { class: 'row kb-filters' }, q,
+    h('select', { style: 'width:auto', onchange: (e) => { docUI.tenant = e.target.value; render(); } }, h('option', { value: '' }, 'All customers'), custs.map((c) => h('option', { value: c.id, selected: docUI.tenant === c.id }, c.name))),
+    h('select', { style: 'width:auto', onchange: (e) => { docUI.type = e.target.value; render(); } }, h('option', { value: '' }, 'All templates'), types.map((x) => h('option', { value: x.id, selected: docUI.type === x.id }, `${x.icon} ${x.name}`))),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: docUI.archived, onchange: (e) => { docUI.archived = e.target.checked; render(); } }), ' Archived')));
+  if (docUI.q) setTimeout(() => { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 0);
+  const params = new URLSearchParams({ ...(docUI.q ? { q: docUI.q } : {}), ...(docUI.tenant ? { tenantId: docUI.tenant } : {}), ...(docUI.type ? { typeId: docUI.type } : {}), ...(docUI.archived ? { archived: '1' } : {}) });
+  const { docs } = await api('GET', `/api/docs?${params}`);
+  if (!docs.length) { main.append(h('div', { class: 'card empty' }, docUI.q || docUI.tenant || docUI.type ? 'Nothing matches.' : 'No documentation yet. Open a customer and use its Documentation tab to start — Internet, firewall, Wi-Fi, Microsoft 365…')); return; }
+  main.append(docTable(docs, true));
+}
+function docTable(docs, showCustomer) {
+  return h('div', { class: 'tablewrap' }, h('table', {},
+    h('thead', {}, h('tr', {}, ['Document', 'Template', showCustomer ? 'Customer' : null, 'Expires', 'Updated'].filter(Boolean).map((x) => h('th', {}, x)))),
+    h('tbody', {}, docs.map((d) => h('tr', { class: 'click', onclick: () => go(docHref(d.tenantId, d.id)) },
+      h('td', {}, h('div', { class: 'name' }, d.icon, ' ', d.name, d.archived ? h('span', { class: 'chip', style: 'margin-left:6px' }, 'archived') : null), d.summary ? h('div', { class: 'sub' }, d.summary) : null),
+      h('td', { class: 'sub' }, d.type), showCustomer ? h('td', {}, d.customer) : null,
+      h('td', {}, expiryChip(d.expires) || h('span', { class: 'sub' }, '—')), h('td', { class: 'sub' }, ago(d.updatedAt), h('div', {}, d.updatedBy)))))));
+}
+async function docExpirations(main, tid) {
+  const days = docUI.days || 90;
+  const r = await api('GET', `/api/docs/expirations?days=${days}${tid ? `&tenantId=${tid}` : ''}`);
+  main.append(h('div', { class: 'row', style: 'margin-bottom:10px' }, h('span', { class: 'sub' }, 'Renewals, contracts, licenses, domains, SSL certificates and asset warranties in the next'),
+    h('select', { style: 'width:auto', onchange: (e) => { docUI.days = +e.target.value; render(); } }, [30, 60, 90, 180, 365].map((n) => h('option', { value: n, selected: n === days }, `${n} days`))),
+    h('span', { class: 'sub' }, '(and up to 30 days overdue).')));
+  if (!r.items.length) { main.append(h('div', { class: 'card empty' }, 'Nothing expires in that time.')); return; }
+  main.append(h('div', { class: 'tablewrap' }, h('table', {},
+    h('thead', {}, h('tr', {}, ['Date', 'What', 'Item', tid ? null : 'Customer'].filter(Boolean).map((x) => h('th', {}, x)))),
+    h('tbody', {}, r.items.map((x) => h('tr', { class: 'click', onclick: () => go(x.kind === 'doc' ? docHref(x.tenantId, x.id) : `#/t/${x.tenantId}/assets/${x.id}`) },
+      h('td', {}, expiryChip(x.date)), h('td', {}, x.what), h('td', {}, h('span', { class: 'name' }, x.icon, ' ', x.name), h('div', { class: 'sub' }, x.type)), tid ? null : h('td', {}, x.customer)))))));
+}
+
+// A customer's documentation: templates down the side (IT Glue's sidebar), overview or one template's documents.
+async function docsCustomer(main, t) {
+  const [{ types }, ov] = await Promise.all([docTypes(true), api('GET', `/api/docs/overview/${t.id}`)]);
+  const cats = [...new Set(types.map((x) => x.category))];
+  const side = h('aside', { class: 'doc-side' },
+    h('button', { class: `rb-item ${!docUI.ctype ? 'on' : ''}`, onclick: () => { docUI.ctype = ''; render(); } }, h('span', {}, '🏠 Overview')),
+    h('button', { class: `rb-item ${docUI.ctype === 'exp' ? 'on' : ''}`, onclick: () => { docUI.ctype = 'exp'; render(); } }, h('span', {}, '⏰ Expirations')),
+    cats.map((c) => [h('h3', {}, c), types.filter((x) => x.category === c).map((x) => h('button', { class: `rb-item doc-type ${docUI.ctype === x.id ? 'on' : ''}`, onclick: () => { docUI.ctype = x.id; render(); } },
+      h('span', {}, `${x.icon} ${x.name}`), ov.counts[x.id] ? h('span', { class: 'count' }, String(ov.counts[x.id])) : null))]),
+    h('div', { class: 'doc-side-links' }, h('h3', {}, 'Also for this customer'),
+      h('a', { href: `#/t/${t.id}/passwords` }, '🔑 Passwords'), h('a', { href: `#/t/${t.id}/assets` }, '📦 Assets'), h('a', { href: `#/t/${t.id}/knowledge` }, '📖 Knowledge'), h('a', { href: `#/t/${t.id}/machines` }, '🖥️ Devices')),
+    h('button', { class: 'linkbtn', style: 'margin-top:10px', onclick: () => docTemplatesModal() }, 'Manage templates'));
+  const body = h('div', { class: 'doc-main' });
+  main.append(h('div', { class: 'doc-layout' }, side, body));
+  if (docUI.ctype === 'exp') { body.append(header('Expirations')); return docExpirations(body, t.id); }
+  const type = types.find((x) => x.id === docUI.ctype);
+  if (!type) {
+    body.append(header('Documentation', `${t.name}’s IT documentation.`));
+    body.append(h('div', { class: 'doc-cards' }, cats.map((c) => h('div', { class: 'card doc-card' }, h('h3', {}, c),
+      types.filter((x) => x.category === c).map((x) => h('div', { class: 'doc-card-row' },
+        h('a', { href: '#', onclick: (e) => { e.preventDefault(); docUI.ctype = x.id; render(); } }, `${x.icon} ${x.name}`),
+        ov.counts[x.id] ? h('b', {}, String(ov.counts[x.id])) : h('a', { href: `#/t/${t.id}/docs/new-${x.id}`, class: 'sub' }, '+ add')))))));
+    if (ov.recent.length) body.append(h('h2', { style: 'margin:18px 0 8px' }, 'Recently updated'), docTable(ov.recent, false));
+    return;
+  }
+  body.append(header(`${type.icon} ${type.name}`, null, h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/docs/new-${type.id}`) }, `+ New ${type.name}`)));
+  const q = h('input', { type: 'search', placeholder: `Search ${type.name}…`, value: docUI.cq, style: 'max-width:300px' });
+  let timer; q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { docUI.cq = q.value.trim(); render(); }, 300); });
+  body.append(h('div', { class: 'row kb-filters' }, q, h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: docUI.archived, onchange: (e) => { docUI.archived = e.target.checked; render(); } }), ' Archived')));
+  if (docUI.cq) setTimeout(() => { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 0);
+  const { docs } = await api('GET', `/api/docs?tenantId=${t.id}&typeId=${type.id}${docUI.cq ? `&q=${encodeURIComponent(docUI.cq)}` : ''}${docUI.archived ? '&archived=1' : ''}`);
+  body.append(docs.length ? docTable(docs, false) : h('div', { class: 'card empty' }, docUI.cq ? 'Nothing matches.' : `No ${type.name} documented yet.`));
+}
+
+// Ask for the vault password, then retry (secrets in documents need the vault unlocked, like passwords do).
+function vaultUnlockPrompt(retry) {
+  const err = h('div');
+  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Your Command Center password' });
+  const go2 = action(async () => { await api('POST', '/api/vault/unlock', { password: pw.value }); closeModal(); await retry(); }, err);
+  pw.addEventListener('keydown', (e) => { if (e.key === 'Enter') go2(); });
+  openModal('Unlock the password vault', err, h('p', { class: 'sub' }, 'Secrets in documentation are protected like vault passwords. Unlocking keeps the vault open for 30 minutes.'),
+    h('div', { class: 'row' }, pw, h('button', { class: 'primary', onclick: go2 }, 'Unlock')));
+  setTimeout(() => pw.focus(), 0);
+}
+async function docSecret(d, field, why) {
+  const res = await fetch(`/api/docs/item/${d.id}/secret`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-meshgate': '1' }, body: JSON.stringify({ field, why }) });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 423) return new Promise((resolve) => vaultUnlockPrompt(async () => resolve(await docSecret(d, field, why))));
+  if (!res.ok) throw new Error(data.error || 'failed');
+  return data.value;
+}
+
+async function docView(main, t, id) {
+  const d = await api('GET', `/api/docs/item/${id}`);
+  const tid = d.tenantId;
+  const linkChip = (target, x) => h('a', { class: 'doc-link', href: linkHref(target, tid, x.id) }, DOC_TARGET[target][1], ' ', x.name, x.sub ? h('span', { class: 'sub' }, ` · ${x.sub}`) : null);
+  const value = (f) => {
+    const v = d.data[f.key];
+    switch (f.type) {
+      case 'secret': {
+        if (!d.secretsSet.includes(f.key)) return null;
+        const box = h('span', { class: 'mono' }, '••••••••');
+        let shown = false;
+        return h('span', { class: 'vault-user' }, box,
+          h('button', { class: 'vbtn', title: 'Show', onclick: action(async () => { if (shown) { box.textContent = '••••••••'; shown = false; return; } box.textContent = await docSecret(d, f.key, 'reveal'); shown = true; }) }, '👁'),
+          h('button', { class: 'vbtn', title: 'Copy', onclick: action(async () => vaultCopy(await docSecret(d, f.key, 'copy'), f.label)) }, '⧉'));
+      }
+      case 'link': return d.links[f.key]?.length ? h('div', { class: 'doc-links' }, d.links[f.key].map((x) => linkChip(f.target, x))) : null;
+      case 'checkbox': return v === undefined ? null : v ? '✓ Yes' : 'No';
+      case 'date': return v ? (f.expires ? expiryChip(v) : fmtDay(v)) : null;
+      case 'url': { const href = safeHref(v); return v ? (href ? h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, v) : v) : null; }
+      case 'email': return v ? h('a', { href: `mailto:${v}` }, v) : null;
+      case 'phone': return v ? phoneLink(v) : null;
+      case 'textarea': return v ? h('div', { class: 'doc-pre' }, v) : null;
+      case 'number': return v === undefined ? null : Number(v).toLocaleString();
+      default: return v === undefined || v === '' ? null : String(v);
+    }
+  };
+  const rows = d.fields.map((f) => [f, value(f)]);
+  const filled = rows.filter(([, v]) => v != null), empty = rows.filter(([, v]) => v == null);
+  const upload = h('input', { type: 'file', multiple: true, style: 'display:none' });
+  upload.addEventListener('change', action(async () => {
+    for (const f of upload.files) { if (f.size > 25 * 1024 * 1024) { toast(`${f.name} is over 25 MB`); continue; } await api('POST', `/api/docs/item/${d.id}/files`, { name: f.name, type: f.type, data: await readB64(f) }); }
+    upload.value = ''; render();
+  }));
+  main.append(
+    h('div', { class: 'cf-crumb' }, h('a', { href: `#/t/${tid}/docs`, onclick: () => { docUI.ctype = d.typeId; } }, d.type), ' › ', d.name),
+    header(`${d.icon} ${d.name}`, null,
+      h('button', { class: 'primary', onclick: () => docEditor(main, t, d, d.typeId) }, 'Edit'),
+      h('button', { onclick: () => docRevisions(d) }, `History${d.revisions ? ` (${d.revisions})` : ''}`),
+      h('button', { onclick: action(async () => { await api('PATCH', `/api/docs/item/${d.id}`, { archived: !d.archived }); toast(d.archived ? 'Restored' : 'Archived'); render(); }) }, d.archived ? 'Restore' : 'Archive'),
+      h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete “${d.name}”? Its history and attachments are deleted too.`)) return; await api('DELETE', `/api/docs/item/${d.id}`); toast('Deleted'); go(`#/t/${tid}/docs`); }) }, 'Delete')),
+    h('div', { class: 'kb-meta', style: 'margin:-8px 0 14px' }, h('span', { class: 'chip' }, d.type), h('span', { class: 'chip accent' }, d.customer), d.archived ? h('span', { class: 'chip warn' }, 'archived') : null,
+      h('span', { class: 'sub' }, `Updated ${ago(d.updatedAt)} by ${d.updatedBy}`)),
+    h('div', { class: 'doc-view' },
+      h('div', { class: 'card' },
+        filled.length ? h('table', { class: 'doc-fields' }, h('tbody', {}, filled.map(([f, v]) => h('tr', {}, h('th', {}, f.label), h('td', {}, v))))) : h('div', { class: 'sub' }, 'Nothing filled in yet.'),
+        empty.length ? h('details', { class: 'sub', style: 'margin-top:10px' }, h('summary', {}, `${empty.length} empty field${empty.length === 1 ? '' : 's'}`), empty.map(([f]) => f.label).join(', ')) : null),
+      h('div', {},
+        h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('h3', { style: 'margin:0' }, 'Related items'), h('button', { class: 'sm', onclick: () => docRelatedModal(d) }, '+ Add')),
+          d.related.length ? h('div', { class: 'doc-links', style: 'margin-top:8px' }, d.related.map((x) => h('span', { class: 'doc-rel' }, linkChip(x.target, x),
+            h('button', { class: 'att-x', title: 'Remove', onclick: action(async () => { await api('PATCH', `/api/docs/item/${d.id}`, { related: d.related.filter((y) => !(y.target === x.target && y.id === x.id)).map((y) => ({ target: y.target, id: y.id })) }); render(); }) }, '×'))))
+            : h('div', { class: 'sub', style: 'margin-top:6px' }, 'Link anything else that belongs with this.'),
+          d.backlinks.length ? [h('h3', { style: 'margin:14px 0 6px' }, 'Referenced by'), h('div', { class: 'doc-links' }, d.backlinks.map((x) => h('a', { class: 'doc-link', href: docHref(tid, x.id) }, x.icon, ' ', x.name, h('span', { class: 'sub' }, ` · ${x.type}`))))] : null),
+        h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('h3', { style: 'margin:0' }, `Attachments${d.files.length ? ` (${d.files.length})` : ''}`), upload, h('button', { class: 'sm', onclick: () => upload.click() }, '📎 Add files')),
+          d.files.length ? h('div', { class: 'att-list', style: 'margin-top:8px' }, d.files.map((f) => h('span', { class: 'att' }, h('a', { href: `/api/docs/files/${f.id}`, style: 'color:inherit;text-decoration:none' }, `${kbFileIcon(f.name)} ${f.name}`),
+            h('span', { class: 'sub' }, fmtBytes(f.size)), h('button', { class: 'att-x', title: 'Remove', onclick: action(async () => { if (!confirm(`Remove ${f.name}?`)) return; await api('DELETE', `/api/docs/files/${f.id}`); render(); }) }, '×'))))
+            : h('div', { class: 'sub', style: 'margin-top:6px' }, 'Diagrams, configs, PDFs, screenshots — up to 25 MB each.')))));
+}
+
+async function docEditor(main, t, d, typeId) {
+  const { types } = await docTypes();
+  const type = types.find((x) => x.id === typeId);
+  if (!type) { main.append(h('div', { class: 'err' }, 'That template no longer exists.')); return; }
+  const tid = d ? d.tenantId : t.id;
+  const opts = await api('GET', `/api/docs/options/${tid}`);
+  const err = h('div');
+  const name = h('input', { type: 'text', value: d?.name || '', placeholder: 'Leave blank to use the first field' });
+  const inputs = {};
+  const control = (f) => {
+    const v = d ? d.data[f.key] : undefined;
+    switch (f.type) {
+      case 'textarea': return h('textarea', { rows: 4 }, v || '');
+      case 'number': return h('input', { type: 'number', step: 'any', value: v ?? '' });
+      case 'date': return h('input', { type: 'date', value: v || '' });
+      case 'select': return h('select', {}, h('option', { value: '' }, '—'), f.options.map((o) => h('option', { value: o, selected: v === o }, o)));
+      case 'checkbox': return h('input', { type: 'checkbox', checked: !!v });
+      case 'url': return h('input', { type: 'text', value: v || '', placeholder: 'https://…' });
+      case 'email': return h('input', { type: 'email', value: v || '' });
+      case 'phone': return h('input', { type: 'text', value: v || '' });
+      case 'secret': { const i = h('input', { type: 'password', autocomplete: 'new-password', placeholder: d?.secretsSet.includes(f.key) ? '(unchanged — type to replace)' : '' }); i.dataset.secret = '1'; i.addEventListener('input', () => { i.dataset.dirty = '1'; }); return i; }
+      case 'link': {
+        const list = opts[f.target] || [];
+        const cur = new Set(v === undefined ? [] : f.multi ? v : [v]);
+        if (!f.multi) return h('select', {}, h('option', { value: '' }, list.length ? '— none —' : `No ${DOC_TARGET[f.target][0].toLowerCase()}s for this customer yet`), list.map((x) => h('option', { value: x.id, selected: cur.has(x.id) }, `${x.name}${x.sub ? ` · ${x.sub}` : ''}`)));
+        const box = h('div', { class: 'tp-list doc-multi' }, list.length ? list.map((x) => h('label', { class: 'tp-row' }, h('input', { type: 'checkbox', value: x.id, checked: cur.has(x.id) }), h('span', {}, x.name, x.sub ? h('span', { class: 'sub' }, ` · ${x.sub}`) : null)))
+          : h('div', { class: 'sub', style: 'padding:6px' }, `No ${DOC_TARGET[f.target][0].toLowerCase()}s for this customer yet.`));
+        box.dataset.multi = '1';
+        return box;
+      }
+      default: return h('input', { type: 'text', value: v ?? '' });
+    }
+  };
+  const fieldsEl = type.fields.map((f) => {
+    const c = control(f); inputs[f.key] = c;
+    return f.type === 'checkbox' ? h('label', { class: 'check doc-field' }, c, ` ${f.label}`)
+      : h('div', { class: `field doc-field ${['textarea', 'link'].includes(f.type) && (f.type === 'textarea' || f.multi) ? 'wide' : ''}` }, h('label', {}, f.label, f.required ? h('span', { class: 'req' }, ' *') : null, f.expires ? h('span', { class: 'sub' }, ' (tracked in Expirations)') : null, f.type === 'secret' ? h('span', { class: 'sub' }, ' 🔒 encrypted') : null), c, f.help ? h('div', { class: 'hint' }, f.help) : null);
+  });
+  const save = action(async () => {
+    const values = {};
+    for (const f of type.fields) {
+      const c = inputs[f.key];
+      if (f.type === 'secret') { if (c.dataset.dirty) values[f.key] = c.value; continue; }
+      if (f.type === 'checkbox') values[f.key] = c.checked;
+      else if (f.type === 'link' && f.multi) values[f.key] = [...c.querySelectorAll('input:checked')].map((x) => x.value);
+      else values[f.key] = c.value;
+    }
+    const out = d ? await api('PATCH', `/api/docs/item/${d.id}`, { name: name.value || d.name, values }) : await api('POST', '/api/docs', { tenantId: tid, typeId: type.id, name: name.value, values });
+    toast('Saved');
+    if (d && state.routeArg === d.id) render(); else go(docHref(tid, out.id));
+  }, err);
+  main.replaceChildren(
+    h('div', { class: 'cf-crumb' }, h('a', { href: `#/t/${tid}/docs`, onclick: () => { docUI.ctype = type.id; } }, type.name), ' › ', d ? d.name : 'New'),
+    header(d ? `Edit ${d.name}` : `New ${type.name}`, null, h('button', { onclick: () => (d ? render() : history.back()) }, 'Cancel'), h('button', { class: 'primary', onclick: save }, 'Save')),
+    err,
+    h('div', { class: 'card doc-form' }, h('div', { class: 'field' }, h('label', {}, 'Document name'), name), h('div', { class: 'doc-grid' }, fieldsEl)),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: save }, 'Save')));
+  setTimeout(() => (inputs[type.fields[0].key]?.focus?.()), 0);
+}
+
+async function docRelatedModal(d) {
+  const opts = await api('GET', `/api/docs/options/${d.tenantId}`);
+  const err = h('div');
+  const target = h('select', { style: 'width:auto' }, Object.entries(DOC_TARGET).map(([k, [l, i]]) => h('option', { value: k }, `${i} ${l}`)));
+  const item = h('select', {});
+  const fill = () => item.replaceChildren(...(opts[target.value] || []).filter((x) => !(target.value === 'doc' && x.id === d.id)).map((x) => h('option', { value: x.id }, `${x.name}${x.sub ? ` · ${x.sub}` : ''}`)));
+  target.addEventListener('change', fill); fill();
+  openModal('Add a related item', err, h('div', { class: 'row', style: 'flex-wrap:nowrap' }, target, item),
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary', onclick: action(async () => {
+      if (!item.value) throw new Error('nothing to link');
+      await api('PATCH', `/api/docs/item/${d.id}`, { related: [...d.related.map((y) => ({ target: y.target, id: y.id })), { target: target.value, id: item.value }] });
+      closeModal(); render();
+    }, err) }, 'Add'), h('button', { onclick: closeModal }, 'Cancel')));
+}
+
+async function docRevisions(d) {
+  const { revisions } = await api('GET', `/api/docs/item/${d.id}/revisions`);
+  const show = (data) => h('table', { class: 'doc-fields' }, h('tbody', {}, d.fields.filter((f) => f.type !== 'secret' && data[f.key] !== undefined && data[f.key] !== '').map((f) => {
+    const v = data[f.key], cur = d.data[f.key];
+    const same = JSON.stringify(v) === JSON.stringify(cur);
+    return h('tr', { class: same ? '' : 'doc-changed' }, h('th', {}, f.label), h('td', {}, f.type === 'link' ? `${(Array.isArray(v) ? v : [v]).length} linked` : f.type === 'checkbox' ? (v ? 'Yes' : 'No') : String(v)));
+  })));
+  openModal(`${d.name} — history`, revisions.length ? h('div', { style: 'max-height:65vh;overflow:auto' }, h('p', { class: 'sub' }, 'Earlier versions, newest first. Highlighted fields differ from now. Secrets are not kept in the history.'),
+    revisions.map((r) => h('details', { class: 'doc-rev' }, h('summary', {}, `${fmtDate(r.at)} · ${r.by}${r.name !== d.name ? ` · was “${r.name}”` : ''}`), show(r.data))))
+    : h('div', { class: 'empty' }, 'No earlier versions yet.'));
+}
+
+function deviceDocs(n) {
+  const box = h('div', { style: 'margin-bottom:14px' });
+  api('GET', `/api/docs/linked/device/${n.id}`).then(({ docs }) => {
+    if (!docs.length) return;
+    box.append(h('h3', {}, 'Documentation'), h('div', { class: 'doc-links' }, docs.map((d) => h('a', { class: 'doc-link', href: docHref(d.tenantId, d.id), onclick: () => closeModal() }, d.icon, ' ', d.name, h('span', { class: 'sub' }, ` · ${d.type}`)))));
+  }).catch(() => {});
+  return box;
+}
+
+// Templates: the built-in ones (editable) and your own.
+async function docTemplatesModal() {
+  const { types } = await docTypes(true);
+  const cats = [...new Set(types.map((x) => x.category))];
+  openModal('Documentation templates',
+    h('p', { class: 'sub' }, 'Each template is a form for one kind of documentation. Edit the built-in ones to fit how you work, or create your own.'),
+    h('div', { style: 'max-height:60vh;overflow:auto' }, cats.map((c) => [h('h3', { style: 'margin-top:12px' }, c), types.filter((x) => x.category === c).map((x) => h('div', { class: 'row doc-tpl-row' },
+      h('span', { style: 'flex:1' }, `${x.icon} ${x.name}`, h('span', { class: 'sub' }, ` · ${x.fields.length} fields${x.count ? ` · ${x.count} documents` : ''}`)),
+      h('button', { class: 'sm', onclick: () => docTemplateEditor(x, cats) }, 'Edit')))])),
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary', onclick: () => docTemplateEditor(null, cats) }, '+ New template')));
+}
+function docTemplateEditor(x, cats) {
+  const err = h('div');
+  const name = h('input', { type: 'text', value: x?.name || '', placeholder: 'e.g. Alarm system' });
+  const category = h('input', { type: 'text', value: x?.category || '', list: 'doc-cats', placeholder: 'e.g. Building' });
+  const icon = h('input', { type: 'text', value: x?.icon || '📄', style: 'width:70px', maxlength: 4 });
+  const rows = h('div', { class: 'doc-tpl-fields' });
+  const addRow = (f = { label: '', type: 'text' }) => {
+    const label = h('input', { type: 'text', value: f.label, placeholder: 'Field name' });
+    const type = h('select', { style: 'width:auto' }, Object.entries(DOC_FTYPE).map(([k, l]) => h('option', { value: k, selected: f.type === k }, l)));
+    const extra = h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' });
+    const required = h('input', { type: 'checkbox', checked: !!f.required });
+    const state2 = { options: (f.options || []).join('\n'), expires: !!f.expires, target: f.target || 'device', multi: !!f.multi };
+    const drawExtra = () => {
+      extra.replaceChildren();
+      if (type.value === 'select') { const o = h('textarea', { rows: 2, placeholder: 'One choice per line', oninput: (e) => { state2.options = e.target.value; } }, state2.options); extra.append(o); }
+      if (type.value === 'date') extra.append(h('label', { class: 'check', style: 'margin:0' }, h('input', { type: 'checkbox', checked: state2.expires, onchange: (e) => { state2.expires = e.target.checked; } }), ' Track in Expirations'));
+      if (type.value === 'link') extra.append(h('select', { style: 'width:auto', onchange: (e) => { state2.target = e.target.value; } }, Object.entries(DOC_TARGET).map(([k, [l]]) => h('option', { value: k, selected: state2.target === k }, l))),
+        h('label', { class: 'check', style: 'margin:0' }, h('input', { type: 'checkbox', checked: state2.multi, onchange: (e) => { state2.multi = e.target.checked; } }), ' Several'));
+    };
+    type.addEventListener('change', drawExtra); drawExtra();
+    const r = h('div', { class: 'doc-tpl-field' },
+      h('div', { class: 'row', style: 'flex-wrap:nowrap;gap:6px' }, label, type, h('label', { class: 'check', style: 'margin:0;white-space:nowrap' }, required, ' Required'),
+        h('button', { type: 'button', class: 'rb-x', title: 'Move up', onclick: () => r.previousElementSibling && rows.insertBefore(r, r.previousElementSibling) }, '↑'),
+        h('button', { type: 'button', class: 'rb-x', title: 'Remove (its values are hidden)', onclick: () => r.remove() }, '×')), extra);
+    r.get = () => ({ key: f.key, label: label.value, type: type.value, required: required.checked, options: state2.options, expires: state2.expires, target: state2.target, multi: state2.multi });
+    rows.append(r);
+  };
+  (x?.fields || [{ label: 'Name', type: 'text', required: true }, { label: 'Notes', type: 'textarea' }]).forEach(addRow);
+  openModal(x ? `Edit template: ${x.name}` : 'New template', err,
+    h('div', { class: 'row', style: 'flex-wrap:nowrap;gap:8px' }, h('div', { class: 'field', style: 'flex:2' }, h('label', {}, 'Name'), name), h('div', { class: 'field', style: 'flex:2' }, h('label', {}, 'Category'), category, h('datalist', { id: 'doc-cats' }, cats.map((c) => h('option', { value: c })))), h('div', { class: 'field' }, h('label', {}, 'Icon'), icon)),
+    h('label', {}, h('b', {}, 'Fields')), h('div', { style: 'max-height:48vh;overflow:auto' }, rows), h('button', { type: 'button', class: 'linkbtn', onclick: () => addRow() }, '+ Add field'),
+    h('div', { class: 'row', style: 'margin-top:12px' },
+      h('button', { class: 'primary', onclick: action(async () => {
+        const body = { name: name.value, category: category.value, icon: icon.value, fields: [...rows.children].map((r) => r.get()) };
+        if (x) await api('PUT', `/api/docs/types/${x.id}`, body); else await api('POST', '/api/docs/types', body);
+        docTypesCache = null; closeModal(); toast('Template saved'); render();
+      }, err) }, 'Save'),
+      x ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete the template “${x.name}”?`)) return; await api('DELETE', `/api/docs/types/${x.id}`); docTypesCache = null; closeModal(); toast('Deleted'); render(); }, err) }, 'Delete') : null,
+      h('button', { onclick: closeModal }, 'Cancel')));
+  modal.classList.add('wide');
+  const onClose = () => { if (modal.open) return; modal.removeEventListener('close', onClose); modal.classList.remove('wide'); };
+  modal.addEventListener('close', onClose);
 }
 
 render();
