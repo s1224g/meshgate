@@ -32,6 +32,7 @@ function toast(msg) {
 }
 
 function openModal(title, ...content) {
+  delete modalBody.dataset.run;
   modalBody.replaceChildren(h('div', { class: 'mhead' }, h('h2', {}, title), h('button', { class: 'ghost', onclick: closeModal, 'aria-label': 'Close' }, '✕')), ...content.flat().filter((c) => c != null && c !== false));
   if (!modal.open) modal.showModal();
 }
@@ -429,12 +430,13 @@ async function machinesPage(main, t, admin) {
       wrap.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'No machines yet.'), h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/add`) }, 'Add your first device')));
       return;
     }
-    wrap.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Device', 'Services', 'Owner / tags', 'Last seen'].map((x) => h('th', {}, x)))),
+    wrap.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Device', 'Services', 'Owner / tags', 'Last seen', ''].map((x) => h('th', {}, x)))),
       h('tbody', {}, list.map((n) => h('tr', { class: 'click', onclick: () => machineModal(t, n, admin, refresh) },
         h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.name), h('div', { class: 'sub' }, [n.os, n.disabled && 'disabled', n.ephemeral && 'ephemeral'].filter(Boolean).join(' · '))),
         h('td', {}, featurePills(t, n, admin, () => refresh())),
         h('td', {}, n.tags.length ? n.tags.map((x) => h('span', { class: 'chip tag' }, x)) : h('span', { class: 'sub' }, n.owner || '—')),
-        h('td', { class: 'sub' }, n.managed ? (n.online ? 'Connected' : ago(n.lastSeen)) : 'n/a'))))));
+        h('td', { class: 'sub' }, n.managed ? (n.online ? 'Connected' : ago(n.lastSeen)) : 'n/a'),
+        h('td', { style: 'text-align:right' }, isStaff() && n.managed && !n.disabled ? h('button', { class: 'sm', title: 'Run a script on this device', onclick: (e) => { e.stopPropagation(); runScriptOn([n.id], n.name)(); } }, 'Run script') : null))))));
   };
   const refresh = async () => { nodes = await api('GET', `/api/t/${t.id}/nodes`); draw(); };
   filter.addEventListener('input', draw);
@@ -501,6 +503,7 @@ function machineModal(t, n, admin, refresh) {
     h('div', { style: 'margin-bottom:14px' }, h('h3', {}, 'Services'), featurePills(t, n, admin, (r) => { closeModal(); refresh?.(); machineModal(t, r, admin, refresh); }),
       h('div', { class: 'hint', style: 'margin-top:6px' }, 'VPN: joins the private network. Remote: screen sharing and remote desktop. Backup: file backups run. Network scan: this device scans its site\'s network. Each service that is on is billed from your price list.')),
     admin && n.managed && deviceBackup(t, n),
+    isStaff() && n.managed && deviceScripts(n),
     h('div', { class: 'grid2' },
       h('div', {}, h('h3', {}, 'VPN address'), h('p', { class: 'mono' }, n.active?.vpn ? n.ip : 'VPN off')),
       h('div', {}, h('h3', {}, 'Status'), h('p', {}, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.managed ? (n.online ? 'Connected' : `Last seen ${ago(n.lastSeen)}`) : 'Static WireGuard config'))),
@@ -2096,7 +2099,7 @@ async function allDevicesPage(main, t) {
       && (!st.value || (st.value === 'online' ? x.online : st.value === 'offline' ? !x.online && x.managed : st.value === 'alerts' ? x.alerts > 0 : !x.managed))
       && (!s || [x.name, x.hostname, x.ip, x.os, x.customer].join(' ').toLowerCase().includes(s)));
     wrap.replaceChildren(list.length ? h('table', {},
-      h('thead', {}, h('tr', {}, ['Device', 'Customer', 'Services', 'IP', 'Agent', 'Alerts', 'Last seen'].map((x) => h('th', {}, x)))),
+      h('thead', {}, h('tr', {}, ['Device', 'Customer', 'Services', 'IP', 'Agent', 'Alerts', 'Last seen', ''].map((x) => h('th', {}, x)))),
       h('tbody', {}, list.map((x) => h('tr', { class: 'click', onclick: () => { state.openNode = x.id; go(`#/t/${x.tenantId}/machines`); } },
         h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${x.online ? 'on' : ''}` }), x.name), h('div', { class: 'sub' }, [x.os, x.disabled && 'disabled'].filter(Boolean).join(' · '))),
         h('td', {}, h('a', { href: `#/t/${x.tenantId}/overview`, onclick: (e) => e.stopPropagation() }, x.customer)),
@@ -2104,7 +2107,8 @@ async function allDevicesPage(main, t) {
         h('td', { class: 'mono sub' }, x.ip || ''),
         h('td', { class: 'sub' }, x.managed ? x.agentVersion || '?' : 'no agent'),
         h('td', {}, x.alerts ? h('span', { class: `chip ${x.critical ? 'bad' : 'warn'}` }, String(x.alerts)) : h('span', { class: 'sub' }, '—')),
-        h('td', { class: 'sub' }, x.online ? 'Online' : x.lastSeen ? ago(x.lastSeen) : 'never')))))
+        h('td', { class: 'sub' }, x.online ? 'Online' : x.lastSeen ? ago(x.lastSeen) : 'never'),
+        h('td', { style: 'text-align:right' }, x.managed && !x.disabled ? h('button', { class: 'sm', title: 'Run a script on this device', onclick: (e) => { e.stopPropagation(); runScriptOn([x.id], x.name)(); } }, 'Run script') : null)))))
       : h('div', { class: 'empty' }, d.devices.length ? 'No devices match.' : 'No devices yet. Download a customer\'s installer from Customers.'));
   };
   for (const el of [q, cust, st]) el.addEventListener(el === q ? 'input' : 'change', draw);
@@ -3243,6 +3247,7 @@ const runStatusChip = (st) => h('span', { class: `chip ${RUN_STATUS[st]?.[0] || 
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const fmtAt = (at) => { const [hh, mm] = at.split(':').map(Number); return new Date(2000, 0, 1, hh, mm).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); };
 const fmtAutoSchedule = (s, tz) => {
+  if (s.type === 'new_device') return 'When a new device first checks in';
   if (s.type === 'hours') return `Every ${s.every} hour${s.every === 1 ? '' : 's'}`;
   const when = `${fmtAt(s.at)}${tz && tz !== Intl.DateTimeFormat().resolvedOptions().timeZone ? ` (${tz.replace(/_/g, ' ')})` : ''}`;
   if (s.type === 'daily') return `Daily at ${when}`;
@@ -3349,7 +3354,14 @@ function runModal(d, s, preset) {
     h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary', onclick: action(async () => {
       const r = await api('POST', '/api/automation/run', s ? { scriptId: s.id, args: args.value, targets: picker.value() } : { shell: shell.value, body: body.value, args: args.value, targets: picker.value() });
       toast(`Running on ${r.runs} device${r.runs === 1 ? '' : 's'}${r.skipped.length ? ` · ${r.skipped.length} skipped` : ''}`);
-      autoUI.tab = 'history'; autoUI.batch = r.batchId; autoUI.status = ''; closeModal(); render();
+      autoUI.tab = 'history'; autoUI.batch = r.batchId; autoUI.status = ''; autoUI.policy = '';
+      // From a device: open its run so the output shows up as soon as it's back.
+      if (preset?.nodeIds?.length === 1 && r.runs === 1) {
+        const run = (await api('GET', `/api/automation/runs?batchId=${r.batchId}`))[0];
+        if (run) { runOutputModal(run.id); return; }
+      }
+      closeModal();
+      if (!location.hash.includes('/automation')) go(`#/t/${state.me.provider?.id || state.tenant?.id}/automation`); else render();
     }, err) }, 'Run now')));
 }
 
@@ -3358,7 +3370,7 @@ function policyModal(d, p) {
   const sc = p?.schedule || { type: 'daily', at: '02:00' };
   const name = h('input', { type: 'text', value: p?.name || '', placeholder: 'Weekly cleanup' });
   const script = h('select', {}, d.scripts.map((x) => h('option', { value: x.id, selected: x.id === p?.scriptId }, `${x.name} (${SHELL_LABEL[x.shell]})`)));
-  const kind = h('select', { style: 'width:auto' }, [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['hours', 'Every few hours']].map(([k, l]) => h('option', { value: k, selected: sc.type === k }, l)));
+  const kind = h('select', { style: 'width:auto' }, [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['hours', 'Every few hours'], ['new_device', 'When a new device first checks in']].map(([k, l]) => h('option', { value: k, selected: sc.type === k }, l)));
   const at = h('input', { type: 'time', value: sc.at || '02:00', style: 'width:auto' });
   const every = h('input', { type: 'number', min: 1, max: 168, value: sc.every || 6, style: 'width:90px' });
   const days = DOW.map((l, i) => h('label', { class: 'check dow' }, h('input', { type: 'checkbox', value: i, checked: (sc.days || [1]).includes(i) }), h('span', {}, l)));
@@ -3371,13 +3383,14 @@ function policyModal(d, p) {
   const wDay = h('div', { class: 'row', style: 'margin-top:8px' }, h('span', { class: 'sub' }, 'Day of the month'), mday);
   const wAt = h('span', { class: 'row', style: 'gap:6px' }, h('span', { class: 'sub' }, 'at'), at, tz);
   const wEvery = h('span', { class: 'row', style: 'gap:6px' }, h('span', { class: 'sub' }, 'every'), every, h('span', { class: 'sub' }, 'hours'));
-  const sync = () => { const k = kind.value; wDays.style.display = k === 'weekly' ? '' : 'none'; wDay.style.display = k === 'monthly' ? '' : 'none'; wAt.style.display = k === 'hours' ? 'none' : ''; wEvery.style.display = k === 'hours' ? '' : 'none'; };
+  const wNew = h('div', { class: 'hint', style: 'margin-top:8px' }, 'Runs once on each device that joins after you save this (for example, after installing the agent at a new customer). Use Run now for devices that are already there.');
+  const sync = () => { const k = kind.value; wDays.style.display = k === 'weekly' ? '' : 'none'; wDay.style.display = k === 'monthly' ? '' : 'none'; wAt.style.display = ['hours', 'new_device'].includes(k) ? 'none' : ''; wEvery.style.display = k === 'hours' ? '' : 'none'; wNew.style.display = k === 'new_device' ? '' : 'none'; };
   kind.addEventListener('change', sync);
   const picker = targetPicker(d, p?.targets || {}, () => d.scripts.find((x) => x.id === script.value)?.shell);
   script.addEventListener('change', () => { picker.redraw(); args.value = d.scripts.find((x) => x.id === script.value)?.defaultArgs || ''; });
   const save = action(async () => {
     const k = kind.value;
-    const schedule = k === 'hours' ? { type: 'hours', every: +every.value } : k === 'daily' ? { type: 'daily', at: at.value }
+    const schedule = k === 'new_device' ? { type: 'new_device' } : k === 'hours' ? { type: 'hours', every: +every.value } : k === 'daily' ? { type: 'daily', at: at.value }
       : k === 'weekly' ? { type: 'weekly', at: at.value, days: days.map((l) => l.querySelector('input')).filter((x) => x.checked).map((x) => +x.value) }
         : { type: 'monthly', at: at.value, day: mday.value === 'last' ? 'last' : +mday.value };
     const v = { name: name.value, scriptId: script.value, args: args.value, schedule, tz: tz.value, targets: picker.value(), enabled: enabled.checked };
@@ -3389,7 +3402,7 @@ function policyModal(d, p) {
     h('div', { class: 'field' }, h('label', {}, 'Name'), name),
     h('div', { class: 'field' }, h('label', {}, 'Script'), script),
     h('div', { class: 'field' }, h('label', {}, 'Arguments'), args),
-    h('div', { class: 'field' }, h('label', {}, 'When'), h('div', { class: 'row', style: 'gap:10px' }, kind, wAt, wEvery), wDays, wDay,
+    h('div', { class: 'field' }, h('label', {}, 'When'), h('div', { class: 'row', style: 'gap:10px' }, kind, wAt, wEvery), wDays, wDay, wNew,
       h('div', { class: 'hint' }, 'Devices that are off then run it when they come back online (within a day).')),
     h('div', { class: 'field' }, h('label', {}, 'Where'), picker.el),
     h('label', { class: 'check' }, enabled, h('span', {}, 'Automation is on')),
@@ -3398,8 +3411,45 @@ function policyModal(d, p) {
   sync();
 }
 
+// "Run script" on one or more devices: pick a script from the library (only ones that fit the device), or type a one-off.
+function runScriptOn(nodeIds, label) {
+  return action(async () => {
+    const d = await api('GET', '/api/automation');
+    const devs = d.devices.filter((x) => nodeIds.includes(x.id));
+    const fitsAll = (sh) => devs.every((x) => (sh === 'bash' ? !x.windows : x.windows));
+    let q = '';
+    const list = h('div', { class: 'tp-list', style: 'max-height:50vh' });
+    const search = h('input', { type: 'search', placeholder: 'Search scripts' });
+    const draw = () => list.replaceChildren(...d.scripts.filter((x) => fitsAll(x.shell) && (!q || `${x.name} ${x.description} ${x.category}`.toLowerCase().includes(q.toLowerCase()))).map((x) =>
+      h('button', { type: 'button', class: 'pick-row', onclick: () => runModal(d, x, { nodeIds }) },
+        h('div', { style: 'flex:1;min-width:0;text-align:left' }, h('div', { style: 'font-weight:600' }, x.name), x.description ? h('div', { class: 'sub' }, x.description) : null),
+        h('span', { class: `chip shell-${x.shell}` }, SHELL_LABEL[x.shell]))));
+    search.addEventListener('input', () => { q = search.value; draw(); });
+    draw();
+    const old = devs.filter((x) => !x.capable).length;
+    openModal(`Run a script on ${label || `${nodeIds.length} devices`}`,
+      old ? h('div', { class: 'secret' }, `The agent on ${old === 1 ? 'this device' : `${old} devices`} is older than ${d.minAgent}; the script runs once it updates itself (a few minutes).`) : null,
+      search, list,
+      h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { onclick: () => runModal(d, null, { nodeIds }) }, 'Type a one-off script instead')));
+    setTimeout(() => search.focus(), 0);
+  });
+}
+// The device window: run a script, and its latest runs.
+function deviceScripts(n) {
+  const box = h('div', { style: 'margin-bottom:14px' }, h('h3', {}, 'Scripts'), h('div', { class: 'sub' }, 'Loading…'));
+  api('GET', `/api/automation/runs?nodeId=${encodeURIComponent(n.id)}`).then((runs) => {
+    box.replaceChildren(h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:6px' }, h('h3', { style: 'margin:0' }, 'Scripts'),
+      h('button', { class: 'sm primary', onclick: runScriptOn([n.id], n.name) }, 'Run script…')),
+    runs.length ? h('div', { class: 'dlist' }, runs.slice(0, 5).map((r) => h('a', { class: 'drow', href: '#', onclick: (e) => { e.preventDefault(); runOutputModal(r.id); } },
+      runStatusChip(r.status), h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, r.script), h('div', { class: 'sub' }, `by ${r.requestedBy}`)), h('span', { class: 'sub' }, ago(r.finishedAt || r.createdAt)))))
+      : h('div', { class: 'sub' }, 'No scripts run on this device yet.'));
+  }).catch(() => box.remove()); // not allowed to run scripts: no section
+  return box;
+}
+
 async function runOutputModal(id) {
   const r = await api('GET', `/api/automation/runs/${id}`);
+  const live = ['queued', 'sent', 'running'].includes(r.status);
   const dur = r.startedAt && r.finishedAt ? Math.max(0, Math.round((r.finishedAt - r.startedAt) / 1000)) : null;
   openModal(`${r.script} on ${r.machine}`,
     h('div', { class: 'row', style: 'margin:-6px 0 12px' }, runStatusChip(r.status), r.exitCode != null ? h('span', { class: 'chip' }, `exit code ${r.exitCode}`) : null,
@@ -3409,7 +3459,10 @@ async function runOutputModal(id) {
     h('div', { class: 'small', style: 'font-weight:600;margin-bottom:4px' }, 'Output'),
     h('pre', { class: 'run-out' }, r.output || (['queued', 'sent', 'running'].includes(r.status) ? 'Not finished yet.' : '(no output)')),
     h('details', { style: 'margin-top:10px' }, h('summary', { class: 'small' }, `Script (${SHELL_LABEL[r.shell]})`), h('pre', { class: 'run-out', style: 'max-height:240px' }, r.body)),
-    h('div', { class: 'row', style: 'margin-top:12px' }, ['queued'].includes(r.status) ? h('button', { onclick: action(async () => { await api('POST', `/api/automation/runs/${r.id}/cancel`, {}); toast('Canceled'); closeModal(); render(); }) }, 'Cancel this run') : null));
+    h('div', { class: 'row', style: 'margin-top:12px' }, ['queued'].includes(r.status) ? h('button', { onclick: action(async () => { await api('POST', `/api/automation/runs/${r.id}/cancel`, {}); toast('Canceled'); closeModal(); render(); }) }, 'Cancel this run') : null,
+      live ? h('span', { class: 'sub' }, 'Updates by itself until it finishes…') : null));
+  modalBody.dataset.run = id;
+  if (live) setTimeout(() => { if (modal.open && modalBody.dataset.run === id) runOutputModal(id).catch(() => {}); }, 3000);
   modal.classList.add('wide');
   modal.addEventListener('close', () => modal.classList.remove('wide'), { once: true });
 }
