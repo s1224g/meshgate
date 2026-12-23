@@ -2193,7 +2193,7 @@ async function allDevicesPage(main, t) {
         h('td', {}, devPatchCell(x)),
         h('td', {}, x.rebootPending ? h('span', { class: 'chip warn', title: 'Windows is waiting for a restart to finish installing updates' }, 'Pending') : h('span', { class: 'sub' }, '—')),
         h('td', { class: 'sub' }, x.online ? 'Online' : x.lastSeen ? ago(x.lastSeen) : 'never'),
-        h('td', { style: 'text-align:right' }, x.managed && !x.disabled ? h('button', { class: 'sm', title: 'Run a script on this device', onclick: (e) => { e.stopPropagation(); runScriptOn([x.id], x.name)(); } }, 'Run script') : null)))))
+        h('td', { style: 'text-align:right' }, x.managed && !x.disabled ? h('button', { class: 'sm', title: 'Run a script, restart, shut down or Safe Mode', onclick: (e) => { e.stopPropagation(); deviceActions(x); } }, 'Actions ▾') : null)))))
       : h('div', { class: 'empty' }, d.devices.length ? 'No devices match.' : 'No devices yet. Download a customer\'s installer from Customers.'));
   };
   for (const el of [q, cust, st]) el.addEventListener(el === q ? 'input' : 'change', draw);
@@ -3520,6 +3520,41 @@ function policyModal(d, p) {
 }
 
 // "Run script" on one or more devices: pick a script from the library (only ones that fit the device), or type a one-off.
+// Devices → Actions: scripts and power.
+function deviceActions(x) {
+  const win = /windows/i.test(x.os || '');
+  const btn = (label, sub, fn, cls = '') => h('button', { class: `sw-menu-btn ${cls}`, onclick: () => { closeModal(); fn(); } }, h('div', {}, label), sub ? h('div', { class: 'sub' }, sub) : null);
+  openModal(x.name, h('div', { class: 'sw-menu' },
+    btn('Run a script…', 'From the script library, or a one-off', () => runScriptOn([x.id], x.name)()),
+    btn('Restart…', null, () => powerModal(x, 'restart')),
+    btn('Shut down…', 'It stays off until someone turns it on', () => powerModal(x, 'shutdown'), 'danger'),
+    win ? btn('Restart in Safe Mode with Networking…', 'For the next start only', () => powerModal(x, 'safemode')) : null,
+    btn('Cancel pending restart or shutdown', null, () => powerModal(x, 'cancel'))));
+}
+function powerModal(x, act) {
+  const win = /windows/i.test(x.os || '');
+  const T = { restart: 'Restart', shutdown: 'Shut down', safemode: 'Restart in Safe Mode with Networking', cancel: 'Cancel pending restart or shutdown' }[act];
+  const when = h('select', {}, [[0, `Now (in ${win ? 15 : 10} seconds)`], [60, 'In 1 minute'], [300, 'In 5 minutes'], [900, 'In 15 minutes'], [3600, 'In 1 hour']].map(([v, l]) => h('option', { value: v }, l)));
+  const msg = h('input', { type: 'text', maxlength: 400, placeholder: act === 'shutdown' ? 'Your IT provider is shutting down this computer.' : 'Your IT provider is restarting this computer.' });
+  const notes = {
+    restart: 'Unsaved work in open apps is lost: Windows closes them.',
+    shutdown: 'You can’t turn it back on from here. Someone has to press the power button (or use Wake-on-LAN).',
+    safemode: 'Only the next start is in Safe Mode with Networking. The agent is set to start in Safe Mode, so the device should come back online: restart it from Actions when you’re done. If it doesn’t come online, any restart at the PC goes back to normal Windows. Remote screen and the VPN may not work in Safe Mode.',
+    cancel: 'Stops a restart or shutdown that is counting down, including one started by Windows Update.',
+  };
+  const go = action(async () => {
+    const r = await api('POST', '/api/automation/power', { action: act, nodeIds: [x.id], delay: +when.value, message: msg.value });
+    closeModal();
+    toast(r.skipped?.length ? `${T}: ${r.skipped[0].why}` : `${T}: sent to ${x.name}. The result shows in the device’s Scripts.`);
+  });
+  openModal(`${T} · ${x.name}`,
+    !x.online ? h('div', { class: 'secret' }, `${x.name} is offline. This runs when it next comes online (within a day), which may be at a bad moment for whoever is using it.`) : null,
+    h('p', { class: 'sub' }, notes[act]),
+    act !== 'cancel' ? h('label', {}, 'When', when) : null,
+    act !== 'cancel' && win ? h('label', {}, 'Message shown on the screen', msg) : null,
+    h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:12px' }, h('button', { onclick: closeModal }, 'Close'),
+      h('button', { class: act === 'shutdown' ? 'danger' : 'primary', onclick: go }, act === 'cancel' ? 'Cancel it' : act === 'shutdown' ? `Shut down ${x.name}` : act === 'safemode' ? 'Restart in Safe Mode' : `Restart ${x.name}`)));
+}
 function runScriptOn(nodeIds, label) {
   return action(async () => {
     const d = await api('GET', '/api/automation');
