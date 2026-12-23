@@ -126,7 +126,7 @@ async function render() {
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)(?:\/([\w-]+))?/.exec(hash))) {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -215,7 +215,7 @@ async function refreshTimers() {
 // ---------- shell ----------
 // Provider staff work from one menu (Dashboard … Reports); a customer opens in its own frame with tabs.
 const isStaff = () => !!state.me.provider && (!!state.me.provider.staff || !!state.me.user.superadmin);
-const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'software', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -226,6 +226,7 @@ function customerTabs(t, admin) {
     ['monitoring', 'Alerts', 'alerts', null, true, t.stats.openAlerts],
     ['vpn', 'VPN', 'vpn', ['vpn', 'sites', 'access'], true, t.stats.pendingRoutes],
     ['remote', 'Remote', 'remote'],
+    ['software', 'Software', 'download', null, isStaff()],
     ['knowledge', 'Knowledge', 'kb'],
     ['passwords', 'Passwords', 'key', null, isStaff()],
     ['backup', 'Backup', 'backup', null, admin],
@@ -248,7 +249,7 @@ async function shell(tid, page, fn) {
   const admin = t && (t.role === 'admin' || t.role === 'owner');
   const staff = isStaff(), prov = state.me.provider?.id;
   // Staff: provider-wide pages only in the provider organization; everything else is a customer frame.
-  if (staff && t && tid !== prov && MAIN_PAGES.has(page) && !['tickets', 'newticket', 'ticket', 'patches', 'assets'].includes(page)) return go(`#/t/${tid}/overview`);
+  if (staff && t && tid !== prov && MAIN_PAGES.has(page) && !['tickets', 'newticket', 'ticket', 'patches', 'assets', 'software'].includes(page)) return go(`#/t/${tid}/overview`);
   if (!staff && t && page === 'dashboard') return go(`#/t/${tid}/overview`);
   const framed = staff && t && !(tid === prov && MAIN_PAGES.has(page));
   const many = !staff && state.me.tenants.length > 1;
@@ -328,6 +329,7 @@ function staffNav(t, tid, page, framed) {
       item('alerts', 'Alerts', 'alerts', s.alerts),
       item('patches', 'Patch Management', 'patch'),
       item('automation', 'Automation', 'automation'),
+      item('software', 'Software', 'download'),
       item('kb', 'Knowledge Base', 'kb'),
       item('vault', 'Password Vault', 'key'),
       item('reports', 'Reports', 'reports')),
@@ -372,6 +374,7 @@ const ICON = {
   billing: () => [svg('rect', { x: 3, y: 6, width: 18, height: 13, rx: 2 }), svg('path', { d: 'M3 10h18M16 14.5h2' }), svg('path', { d: 'M6 6V5a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 18 5v1' })],
   patch: () => [svg('rect', { x: 4, y: 4, width: 16, height: 16, rx: 2.5 }), svg('path', { d: 'M12 8v6M9 11.5l3 3 3-3M8 17.5h8' })],
   reports: () => [svg('path', { d: 'M5 20V10M10 20V4M15 20v-7M20 20v-4' })],
+  download: () => [svg('path', { d: 'M12 3.5v11M7.5 10l4.5 4.5 4.5-4.5' }), svg('path', { d: 'M4 15.5v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3' })],
   box: () => [svg('path', { d: 'M3.5 7.5 12 3.5l8.5 4v9L12 20.5l-8.5-4z' }), svg('path', { d: 'M3.5 7.5 12 11.5l8.5-4M12 11.5v9' })],
   key: () => [svg('circle', { cx: 8, cy: 15, r: 4.5 }), svg('path', { d: 'M11.2 11.8 20 3M16.5 6.5l2.5 2.5M14.5 8.5l2 2' })],
   kb: () => [svg('path', { d: 'M4.5 5.5c2.6-1 5.1-.8 7.5.8 2.4-1.6 4.9-1.8 7.5-.8v13c-2.6-1-5.1-.8-7.5.8-2.4-1.6-4.9-1.8-7.5-.8z' }), svg('path', { d: 'M12 6.3v13' })],
@@ -3506,7 +3509,7 @@ function deviceScripts(n) {
   const box = h('div', { style: 'margin-bottom:14px' }, h('h3', {}, 'Scripts'), h('div', { class: 'sub' }, 'Loading…'));
   api('GET', `/api/automation/runs?nodeId=${encodeURIComponent(n.id)}`).then((runs) => {
     box.replaceChildren(h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:6px' }, h('h3', { style: 'margin:0' }, 'Scripts'),
-      h('button', { class: 'sm primary', onclick: runScriptOn([n.id], n.name) }, 'Run script…')),
+      h('div', { class: 'row', style: 'gap:6px' }, /windows/i.test(n.os || '') ? h('button', { class: 'sm', onclick: () => installOnDevice(n) }, 'Install software…') : null, h('button', { class: 'sm primary', onclick: runScriptOn([n.id], n.name) }, 'Run script…'))),
     runs.length ? h('div', { class: 'dlist' }, runs.slice(0, 5).map((r) => h('a', { class: 'drow', href: '#', onclick: (e) => { e.preventDefault(); runOutputModal(r.id); } },
       runStatusChip(r.status), h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, r.script), h('div', { class: 'sub' }, `by ${r.requestedBy}`)), h('span', { class: 'sub' }, ago(r.finishedAt || r.createdAt)))))
       : h('div', { class: 'sub' }, 'No scripts run on this device yet.'));
@@ -5259,6 +5262,220 @@ function rbChart(r, vi, kind) {
     svg('path', { d: rows.map((x, i) => `${i ? 'L' : 'M'}${X(i)},${Y(vals[i])}`).join(''), class: 'rb-line' }),
     ...rows.map((x, i) => svg('circle', { cx: X(i), cy: Y(vals[i]), r: 4, class: 'rb-dot' }, svg('title', {}, `${lab(x)}: ${rbFormat(vals[i], vc.type)}`))),
     ...rows.map((x, i) => (n <= 12 || i % Math.ceil(n / 12) === 0 ? svg('text', { x: X(i), y: Ht - 6, 'text-anchor': 'middle', class: 'rb-ax' }, lab(x)) : null)).filter(Boolean)));
+}
+
+// ---------- software repository ----------
+// Installers for every customer (global) or one customer; install on Windows devices through the agent.
+const swUI = { q: '', scope: 'all', cat: '', onlyThis: false };
+const SW_KIND = { msi: 'MSI', exe: 'EXE', msix: 'MSIX', ps1: 'PowerShell', zip: 'ZIP', winget: 'winget' };
+const SW_ARGS_HINT = {
+  msi: 'MSI: /qn /norestart installs silently (add PROPERTY=value options here).',
+  exe: 'EXE: every vendor differs — common ones are /S, /silent, /verysilent, /quiet, /s /v"/qn". Check the vendor’s documentation.',
+  msix: 'MSIX: installed for every user on the computer; no options needed.',
+  ps1: 'PowerShell: arguments passed to the script, e.g. -Mode Full.',
+  zip: 'ZIP: the command below runs inside the unzipped folder.',
+  winget: 'winget: optional — replaces the installer’s silent options (--override).',
+};
+
+function softwarePage(main, t) {
+  const isMain = t.id === state.me.provider?.id;
+  return softwareList(main, t, isMain);
+}
+async function softwareList(main, t, isMain) {
+  const params = new URLSearchParams(isMain ? { scope: swUI.scope } : { scope: t.id, ...(swUI.onlyThis ? {} : { include: 'global' }) });
+  const d = await api('GET', `/api/software?${params}`);
+  const defScope = isMain ? (!['all', 'global'].includes(swUI.scope) ? swUI.scope : '') : t.id;
+  main.append(header('Software', isMain ? `Installers for every customer or for one. Install them on Windows computers with the agent — silently, as SYSTEM. ${d.storage.files} file${d.storage.files === 1 ? '' : 's'}, ${fmtBytes(d.storage.bytes)} stored.` : `${t.name}’s software, plus the global repository.`,
+    h('button', { class: 'primary', onclick: () => softwareModal(null, defScope, d) }, '+ Add software')));
+  const q = h('input', { type: 'search', placeholder: 'Search name, vendor, winget ID…', value: swUI.q, style: 'max-width:300px' });
+  q.addEventListener('input', () => { swUI.q = q.value; draw(); });
+  const sel = (key, opts) => h('select', { style: 'width:auto', onchange: (e) => { swUI[key] = e.target.value; render(); } }, opts.map(([v, l]) => h('option', { value: v, selected: swUI[key] === v }, l)));
+  main.append(h('div', { class: 'row kb-filters' }, q,
+    isMain ? sel('scope', [['all', 'Global and all customers'], ['global', 'Global only'], ...assetOrgs().map((o) => [o.id, o.name])]) : null,
+    h('select', { style: 'width:auto', onchange: (e) => { swUI.cat = e.target.value; draw(); } }, h('option', { value: '' }, 'All categories'), d.categories.map((c) => h('option', { value: c, selected: swUI.cat === c }, c))),
+    !isMain ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: swUI.onlyThis, onchange: (e) => { swUI.onlyThis = e.target.checked; render(); } }), ` Only ${t.name}`) : null));
+  const box = h('div');
+  main.append(box);
+  function draw() {
+    const words = swUI.q.toLowerCase().split(/\s+/).filter(Boolean);
+    const list = d.packages.filter((p) => (!swUI.cat || p.category === swUI.cat) && words.every((w) => `${p.name} ${p.vendor} ${p.version} ${p.wingetId} ${p.fileName} ${p.category} ${p.customer}`.toLowerCase().includes(w)));
+    if (!list.length) { box.replaceChildren(h('div', { class: 'card empty' }, d.packages.length ? 'Nothing matches.' : 'The repository is empty. Add an installer (MSI, EXE, MSIX, PowerShell or ZIP), a download link, or a winget package.')); return; }
+    box.replaceChildren(h('div', { class: 'tablewrap' }, h('table', { class: 'sw-table' },
+      h('thead', {}, h('tr', {}, ['Software', 'Repository', 'Installer', 'Installs', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, list.map((p) => h('tr', {},
+        h('td', {}, h('div', { class: 'sw-name' }, h('span', { class: 'sw-ico' }, p.source === 'winget' ? '📦' : p.kind === 'ps1' ? '📜' : p.kind === 'zip' ? '🗜️' : '💿'),
+          h('div', {}, h('a', { href: '#', class: 'name', onclick: (e) => { e.preventDefault(); softwareModal(p, null, d); } }, p.name, p.version ? h('span', { class: 'sub' }, ` ${p.version}`) : null),
+            h('div', { class: 'sub' }, [p.vendor, p.category].filter(Boolean).join(' · ') || ' '), !p.ready ? h('span', { class: 'chip warn' }, 'no file uploaded yet') : null))),
+        h('td', {}, p.tenantId ? h('span', { class: 'chip accent' }, p.customer) : h('span', { class: 'chip' }, 'Global')),
+        h('td', {}, h('span', { class: 'chip' }, SW_KIND[p.kind] || '—'), h('div', { class: 'sub' },
+          p.source === 'upload' ? (p.fileName ? `${p.fileName} · ${fmtBytes(p.size)}` : '') : p.source === 'url' ? `from ${hostOf(p.url)}` : p.wingetId)),
+        h('td', {}, p.installs.runs ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); softwareHistory(p); } },
+          p.installs.ok ? h('span', { class: 'chip ok' }, `${p.installs.ok} ok`) : null, p.installs.failed ? h('span', { class: 'chip bad' }, `${p.installs.failed} failed`) : null,
+          p.installs.pending ? h('span', { class: 'chip accent' }, `${p.installs.pending} pending`) : null, h('div', { class: 'sub' }, `last ${ago(p.installs.last)}`)) : h('span', { class: 'sub' }, 'Not installed yet')),
+        h('td', { style: 'text-align:right;white-space:nowrap' },
+          h('button', { class: 'sm primary', disabled: !p.ready, title: p.ready ? 'Install on devices' : 'Upload the installer first', onclick: () => softwareDeploy(p, 'install') }, 'Install…'), ' ',
+          h('button', { class: 'sm', onclick: () => softwareMenu(p, d) }, '⋯'))))))));
+  }
+  draw();
+}
+
+function softwareMenu(p, d) {
+  const btn = (label, fn, cls = '') => h('button', { class: `sw-menu-btn ${cls}`, onclick: () => { closeModal(); fn(); } }, label);
+  openModal(p.name,
+    h('div', { class: 'sw-menu' },
+      btn('Edit details and install options', () => softwareModal(p, null, d)),
+      btn('Install history', () => softwareHistory(p)),
+      p.canUninstall ? btn('Uninstall from devices…', () => softwareDeploy(p, 'uninstall')) : null,
+      p.source === 'upload' && p.ready ? h('a', { class: 'sw-menu-btn', href: `/api/software/${p.id}/file` }, `Download ${p.fileName}`) : null,
+      btn('Delete from the repository', action(async () => { if (!confirm(`Delete ${p.name} from the repository?${p.source === 'upload' ? ' The uploaded file is deleted too.' : ''} Installed copies stay on the computers.`)) return; await api('DELETE', `/api/software/${p.id}`); toast('Deleted'); render(); }), 'danger')));
+}
+
+function softwareModal(p, defScope, d) {
+  const err = h('div');
+  let source = p?.source || 'upload';
+  const v = (k, dflt = '') => (p ? p[k] ?? dflt : dflt);
+  const name = h('input', { type: 'text', value: v('name'), placeholder: 'e.g. Adobe Acrobat Reader', maxlength: 120 });
+  const version = h('input', { type: 'text', value: v('version'), placeholder: 'e.g. 24.002' });
+  const vendor = h('input', { type: 'text', value: v('vendor'), placeholder: 'e.g. Adobe' });
+  const category = h('input', { type: 'text', value: v('category'), list: 'sw-cats', placeholder: 'e.g. Productivity' });
+  const scope = h('select', {}, h('option', { value: '' }, 'Global — every customer'), assetOrgs().map((o) => h('option', { value: o.id, selected: (p ? p.tenantId || '' : defScope) === o.id }, o.name)));
+  const desc = h('input', { type: 'text', value: v('description'), placeholder: 'Notes for technicians (optional)' });
+  const file = h('input', { type: 'file', accept: '.msi,.exe,.msix,.msixbundle,.appx,.appxbundle,.ps1,.zip' });
+  const url = h('input', { type: 'text', value: v('url'), placeholder: 'https://vendor.com/downloads/setup.msi' });
+  const urlKind = h('select', {}, Object.entries(SW_KIND).filter(([k]) => k !== 'winget').map(([k, l]) => h('option', { value: k, selected: v('kind') === k }, l)));
+  const sha = h('input', { type: 'text', value: source === 'url' ? v('sha256') : '', placeholder: 'optional — checked before installing', maxlength: 64 });
+  const winget = h('input', { type: 'text', value: v('wingetId'), placeholder: 'e.g. Google.Chrome, 7zip.7zip, Adobe.Acrobat.Reader.64-bit' });
+  const args = h('input', { type: 'text', value: p ? p.installArgs : '' });
+  const argsHint = h('div', { class: 'hint' });
+  const cmd = h('input', { type: 'text', value: v('installCmd'), placeholder: 'e.g. setup.exe /quiet  or  install.cmd' });
+  const uninstall = h('input', { type: 'text', value: v('uninstallCmd'), placeholder: 'e.g. msiexec /x {PRODUCT-CODE} /qn  (optional)' });
+  const timeout = h('input', { type: 'number', min: 1, max: 240, value: v('timeout', 30), style: 'width:100px' });
+  const progress = h('div', { class: 'sw-progress', style: 'display:none' }, h('i'), h('span', { class: 'sub' }));
+  const kindNow = () => (source === 'winget' ? 'winget' : source === 'url' ? urlKind.value : (file.files[0] && ({ msi: 'msi', exe: 'exe', ps1: 'ps1', zip: 'zip' }[file.files[0].name.split('.').pop().toLowerCase()] || 'msix')) || p?.kind || '');
+  const srcBody = h('div');
+  const cmdField = h('div', { class: 'field' }, h('label', {}, 'Command to run inside the ZIP'), cmd);
+  const syncKind = () => {
+    const k = kindNow();
+    argsHint.textContent = SW_ARGS_HINT[k] || 'Silent install options for the installer.';
+    if (!p && !args.dataset.touched) args.value = { msi: '/qn /norestart' }[k] || '';
+    cmdField.style.display = k === 'zip' ? '' : 'none';
+    uninstall.placeholder = source === 'winget' ? 'not needed — winget uninstalls by ID' : 'e.g. msiexec /x {PRODUCT-CODE} /qn  (optional)';
+  };
+  args.addEventListener('input', () => { args.dataset.touched = '1'; });
+  file.addEventListener('change', () => { syncKind(); if (!name.value && file.files[0]) name.value = file.files[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '); });
+  urlKind.addEventListener('change', syncKind);
+  url.addEventListener('change', () => { const m = /\.(msi|exe|msix|ps1|zip)(\?|$)/i.exec(url.value); if (m) { urlKind.value = m[1].toLowerCase(); syncKind(); } });
+  const tabs = h('div', { class: 'rb-mode' });
+  const drawSource = () => {
+    tabs.replaceChildren(...[['upload', 'Upload a file'], ['url', 'Download link'], ['winget', 'winget package']].map(([k, l]) =>
+      h('button', { type: 'button', class: source === k ? 'on' : '', disabled: !!p && p.source !== k, onclick: () => { source = k; drawSource(); } }, l)));
+    srcBody.replaceChildren(...(source === 'upload' ? [h('div', { class: 'field' }, h('label', {}, p?.fileName ? `Installer — now ${p.fileName} (${fmtBytes(p.size)}); choose a file to replace it` : 'Installer file (MSI, EXE, MSIX, PowerShell or ZIP — up to 4 GB)'), file, progress)]
+      : source === 'url' ? [h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Download link'), url), h('div', { class: 'field' }, h('label', {}, 'Installer type'), urlKind)),
+        h('div', { class: 'field' }, h('label', {}, 'SHA-256 checksum'), sha, h('div', { class: 'hint' }, 'Each computer downloads straight from the vendor. Leave the checksum empty for links that always serve the latest version.'))]
+        : [h('div', { class: 'field' }, h('label', {}, 'winget package ID'), winget, h('div', { class: 'hint' }, 'Find IDs at winget.run or with “winget search” on a PC. Installs the latest version unless you fill in Version.'))]));
+    syncKind();
+  };
+  drawSource();
+  const save = action(async () => {
+    const body = { name: name.value, version: version.value, vendor: vendor.value, category: category.value, tenantId: scope.value || null, description: desc.value,
+      installArgs: args.value, installCmd: cmd.value, uninstallCmd: uninstall.value, timeout: Number(timeout.value) || 30 };
+    if (!p) body.source = source;
+    if (source === 'url') Object.assign(body, { url: url.value, kind: urlKind.value, sha256: sha.value });
+    if (source === 'winget') body.wingetId = winget.value;
+    if (source === 'upload' && !p && !file.files[0]) throw new Error('choose the installer file');
+    const out = p ? await api('PATCH', `/api/software/${p.id}`, body) : await api('POST', '/api/software', body);
+    if (source === 'upload' && file.files[0]) {
+      try { await softwareUpload(out.id, file.files[0], progress); } catch (e) { render(); throw new Error(`Saved, but the upload failed: ${e.message}`); }
+    }
+    closeModal(); toast('Saved'); render();
+  }, err);
+  openModal(p ? `Edit ${p.name}` : 'Add software', err,
+    tabs, srcBody,
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Name'), name), h('div', { class: 'field' }, h('label', {}, 'Version'), version)),
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Vendor'), vendor), h('div', { class: 'field' }, h('label', {}, 'Category'), category, h('datalist', { id: 'sw-cats' }, (d?.categories || []).map((c) => h('option', { value: c }))))),
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Repository'), scope), h('div', { class: 'field' }, h('label', {}, 'Notes'), desc)),
+    h('div', { class: 'field' }, h('label', {}, 'Silent install options'), args, argsHint),
+    cmdField,
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Uninstall command'), uninstall), h('div', { class: 'field' }, h('label', {}, 'Time limit (minutes)'), timeout)),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: save }, 'Save'), h('button', { onclick: closeModal }, 'Cancel')));
+  setTimeout(() => name.focus(), 0);
+}
+
+// Streams the file up (no base64), with a progress bar.
+function softwareUpload(id, f, progress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('PUT', `/api/software/${id}/file?name=${encodeURIComponent(f.name)}`);
+    x.setRequestHeader('x-meshgate', '1');
+    x.setRequestHeader('content-type', 'application/octet-stream');
+    progress.style.display = '';
+    x.upload.onprogress = (e) => { if (e.lengthComputable) { progress.firstChild.style.width = `${(e.loaded / e.total) * 100}%`; progress.lastChild.textContent = `Uploading ${fmtBytes(e.loaded)} of ${fmtBytes(e.total)}…`; } };
+    x.onload = () => { let data = {}; try { data = JSON.parse(x.responseText); } catch { /* */ } if (x.status >= 200 && x.status < 300) resolve(data); else reject(new Error(data.error || `upload failed (${x.status})`)); };
+    x.onerror = () => reject(new Error('the connection dropped during the upload'));
+    x.send(f);
+  });
+}
+
+async function softwareDeploy(p, action_ = 'install') {
+  const d = await api('GET', '/api/automation');
+  // A customer's software only goes to that customer.
+  const scoped = p.tenantId ? { ...d, tenants: d.tenants.filter((x) => x.id === p.tenantId), devices: d.devices.filter((x) => x.tenantId === p.tenantId) } : d;
+  const err = h('div');
+  const picker = targetPicker(scoped, p.tenantId ? { tenantIds: [p.tenantId] } : {}, () => 'powershell');
+  openModal(`${action_ === 'install' ? 'Install' : 'Uninstall'} ${p.name}${p.version ? ` ${p.version}` : ''}`, err,
+    h('p', { class: 'sub' }, action_ === 'install'
+      ? `Installs silently as SYSTEM on Windows computers with the agent (${SW_KIND[p.kind]}${p.installArgs ? `, options: ${p.installArgs}` : ''}). Computers that are offline install when they next connect.`
+      : `Runs ${p.source === 'winget' ? `winget uninstall ${p.wingetId}` : p.uninstallCmd} on the computers you choose.`),
+    picker.el,
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: action_ === 'install' ? 'primary' : 'danger', onclick: action(async () => {
+      const r = await api('POST', `/api/software/${p.id}/deploy`, { targets: picker.value(), action: action_ });
+      closeModal();
+      toast(`${action_ === 'install' ? 'Installing' : 'Uninstalling'} on ${r.runs} computer${r.runs === 1 ? '' : 's'}${r.skipped?.length ? ` (${r.skipped.length} skipped)` : ''}`);
+      softwareHistory(p);
+    }, err) }, action_ === 'install' ? 'Install' : 'Uninstall'), h('button', { onclick: closeModal }, 'Cancel')));
+  modal.classList.add('wide');
+  const onClose = () => { if (modal.open) return; modal.removeEventListener('close', onClose); modal.classList.remove('wide'); };
+  modal.addEventListener('close', onClose);
+}
+
+async function softwareHistory(p) {
+  const body = h('div');
+  openModal(`${p.name} — install history`, body);
+  modal.classList.add('wide');
+  // A modal closed just before this one fires its close event late: only react once this one is really closed.
+  const onClose = () => { if (modal.open) return; modal.removeEventListener('close', onClose); modal.classList.remove('wide'); render(); };
+  modal.addEventListener('close', onClose);
+  const load = async () => {
+    if (!body.isConnected) return;
+    const { runs } = await api('GET', `/api/software/${p.id}/installs`);
+    body.replaceChildren(runs.length ? h('div', { class: 'tablewrap', style: 'max-height:60vh;overflow:auto' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Computer', 'Customer', 'Action', 'Result', 'When', 'By', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, runs.map((r) => h('tr', {}, h('td', {}, r.device), h('td', { class: 'sub' }, r.customer), h('td', {}, r.action === 'install' ? 'Install' : 'Uninstall'),
+        h('td', {}, runStatusChip(r.status), r.exitCode != null && r.exitCode !== 0 ? h('span', { class: 'sub' }, ` code ${r.exitCode}`) : null, r.message ? h('div', { class: 'sub' }, r.message) : null),
+        h('td', { class: 'sub' }, ago(r.finishedAt || r.at)), h('td', { class: 'sub' }, r.by),
+        h('td', {}, h('button', { class: 'sm', onclick: () => runOutputModal(r.id) }, 'Output'))))))) : h('div', { class: 'empty' }, 'Not installed anywhere yet.'));
+    if (runs.some((r) => ['queued', 'sent', 'running'].includes(r.status))) setTimeout(() => load().catch(() => {}), 4000);
+  };
+  await load();
+}
+
+// From a device: pick a package (its customer's or global) and install it there.
+async function installOnDevice(n) {
+  const d = await api('GET', `/api/software/for-node/${n.id}`);
+  const err = h('div');
+  let q = '';
+  const list = h('div', { class: 'tp-list', style: 'max-height:50vh' });
+  const fill = () => list.replaceChildren(...(d.packages.filter((p) => !q || `${p.name} ${p.vendor} ${p.category}`.toLowerCase().includes(q.toLowerCase())).map((p) =>
+    h('div', { class: 'tp-row' }, h('span', { style: 'flex:1;min-width:0' }, h('b', {}, p.name), p.version ? h('span', { class: 'sub' }, ` ${p.version}`) : null,
+      h('div', { class: 'sub' }, `${SW_KIND[p.kind]}${p.tenantId ? ` · ${p.customer}` : ' · Global'}${p.vendor ? ` · ${p.vendor}` : ''}`)),
+    h('button', { class: 'sm primary', onclick: action(async () => {
+      const r = await api('POST', `/api/software/${p.id}/deploy`, { targets: { nodeIds: [n.id] } });
+      closeModal(); toast(`Installing ${p.name} on ${n.name}${r.runs ? '' : ' (queued)'}`); softwareHistory(p);
+    }, err) }, 'Install')))));
+  const search = h('input', { type: 'search', placeholder: 'Search the repository' });
+  search.addEventListener('input', () => { q = search.value; fill(); });
+  fill();
+  openModal(`Install software on ${n.name}`, err, d.packages.length ? [search, list] : h('div', { class: 'empty' }, 'The repository has nothing for this computer yet. Add software from the Software page.'));
 }
 
 render();

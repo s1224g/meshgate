@@ -204,6 +204,14 @@ rt.listenOrExplain(server, port, undefined, async () => {
   await asset({ tenantId: globex, name: 'Epson TM-T88VI receipt printer', type: 'Printer', status: 'in_use', serial: 'X4RT012345', purchaseDate: '2024-01-20', warrantyDate: new Date(Date.now() + 20 * 86400_000).toISOString().slice(0, 10), folder: 'Store' });
   await asset({ tenantId: globex, name: 'Back office laptop', type: 'Laptop', status: 'in_repair', serial: 'PF4ABC12', purchaseDate: '2025-06-01', warrantyDate: '2028-06-01', contactName: 'Tom', folder: 'Office' });
   await asset({ tenantId: globex, name: 'Microsoft 365 Business Premium', type: 'Software license', status: 'assigned', quantity: 12, cost: 22, price: 26, folder: 'Licenses' });
+  // Software repository: winget packages, a vendor link, an uploaded installer, and one customer's own app.
+  await call('POST', '/api/software', { name: 'Google Chrome', vendor: 'Google', category: 'Browsers', source: 'winget', wingetId: 'Google.Chrome' });
+  await call('POST', '/api/software', { name: '7-Zip', vendor: 'Igor Pavlov', category: 'Utilities', source: 'winget', wingetId: '7zip.7zip' });
+  await call('POST', '/api/software', { name: 'Adobe Acrobat Reader', vendor: 'Adobe', category: 'Productivity', source: 'winget', wingetId: 'Adobe.Acrobat.Reader.64-bit' });
+  await call('POST', '/api/software', { name: 'Zoom Workplace', vendor: 'Zoom', category: 'Meetings', source: 'url', url: 'https://zoom.us/client/latest/ZoomInstallerFull.msi?archType=x64', kind: 'msi', installArgs: '/qn /norestart ZoomAutoUpdate=1' });
+  const ps = await call('POST', '/api/software', { name: 'SBS desktop shortcuts', version: '2.1', vendor: 'SBS', category: 'SBS tools', installArgs: '-Company SBS' });
+  await fetch(`${base}/api/software/${ps.id}/file?name=sbs-shortcuts.ps1`, { method: 'PUT', headers: { 'x-meshgate': '1', cookie, 'content-type': 'application/octet-stream' }, body: 'param([string]$Company)\r\nWrite-Output "Shortcuts for $Company"\r\n' });
+  await call('POST', '/api/software', { tenantId: globex, name: 'Globex POS client', version: '8.4', vendor: 'NCR', category: 'Line of business', source: 'url', url: 'https://downloads.example.com/globex/pos-client-8.4.exe', kind: 'exe', installArgs: '/S', uninstallCmd: '"C:\\Program Files\\POS\\uninstall.exe" /S' });
   // Prices, with DriveStrike as one of your own add-ons.
   const pr = await call('PUT', '/api/billing/prices', { prices: { vpn: 2, remote: 3, backup: 4, storage: 0.05, network: 3 }, addons: [{ name: 'DriveStrike', price: 2.5, unit: 'device' }] });
   await call('PUT', `/api/billing/customers/${globex}`, { overrides: { remote: { price: 2.5 } } });

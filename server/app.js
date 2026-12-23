@@ -378,7 +378,7 @@ function createApp(opts = {}) {
   const route = (method, pattern, handler, opts = {}) => {
     const keys = [];
     const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
-    routes.push({ method, re, keys, handler, maxBody: opts.maxBody });
+    routes.push({ method, re, keys, handler, maxBody: opts.maxBody, raw: !!opts.raw }); // raw: the handler reads the request stream itself (large uploads)
   };
 
   // ---- public / auth
@@ -1166,7 +1166,7 @@ function createApp(opts = {}) {
       req.user = isAgent ? null : sessionUser(req);
       // A temporary password (new account or admin reset): nothing but choosing your own until you do.
       if (req.user?.must_change_password && !TEMP_PW_OK.has(`${req.method} ${url.pathname}`)) throw new HttpError(403, 'choose your own password first');
-      const body = req.method === 'GET' ? {} : await readBody(req, r.maxBody);
+      const body = req.method === 'GET' || r.raw ? {} : await readBody(req, r.maxBody);
       const out = await r.handler({ req, res, p, body, url });
       if (out !== undefined && !res.headersSent) send(res, 200, out);
     } catch (e) {
@@ -1215,6 +1215,7 @@ function createApp(opts = {}) {
   const patches = require('./patches').install({ route, db, requireRole, requireUser, providerId, providerRole, HttpError, bad, audit, nodeAuth, bus, U, ONLINE_MS, POLL_WAIT_MS });
   const automation = require('./scripts').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, nodeAuth, bus, U, ONLINE_MS, POLL_WAIT_MS });
   const billing = require('./billing').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, features, backup });
+  require('./software').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation });
   require('./reportbuilder').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, ONLINE_MS });
   require('./reports').install({ route, db, requireUser, requireRole, providerId, providerRole, HttpError, bad, U, ONLINE_MS, deviceFeatures, patches, backup, billing });
 
