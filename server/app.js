@@ -417,9 +417,12 @@ function createApp(opts = {}) {
   });
 
   route('POST', '/api/auth/login', ({ body, req, res }) => {
-    rateLimit(`${clientIp(req)}|${String(body.email).toLowerCase()}`);
+    // Only wrong passwords count toward the limit (10 in 15 minutes); a successful sign-in clears it.
+    const key = `${clientIp(req)}|${String(body.email).toLowerCase()}`;
+    if ((loginAttempts.get(key) || []).filter((x) => U.now() - x < 15 * 60_000).length >= 10) throw new HttpError(429, 'too many attempts, try again later');
     const u = db.get('SELECT * FROM users WHERE email = ?', String(body.email || '').trim());
-    if (!u || !U.verifyPassword(String(body.password || ''), u.password_hash)) throw new HttpError(401, 'wrong email or password');
+    if (!u || !U.verifyPassword(String(body.password || ''), u.password_hash)) { rateLimit(key); throw new HttpError(401, 'wrong email or password'); }
+    loginAttempts.delete(key);
     startSession(res, u.id);
     return { ok: true };
   });
@@ -1129,7 +1132,7 @@ function createApp(opts = {}) {
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-disposition': 'attachment; filename="meshgate-agent.js"' });
       return fs.createReadStream(AGENT).pipe(res);
     }
-    const rel = pathname === '/' ? 'index.html' : pathname.slice(1);
+    const rel = pathname === '/' ? 'index.html' : pathname === '/support' || pathname === '/support/' ? 'support.html' : pathname.slice(1);
     const file = path.join(PUBLIC, path.normalize(rel));
     if (!file.startsWith(PUBLIC) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
       res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('not found');
@@ -1181,10 +1184,11 @@ function createApp(opts = {}) {
 
   // ---- screen sharing (agent captures the signed-in user's screen)
   const screen = require('./screen').install({ features, route, db, requireRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, bus, clientIp, U });
+  const support = require('./support').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, clientIp, U });
   require('./sessionlog').install({ route, db, requireUser, requireRole, providerId, providerRole, HttpError, U });
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => socket.destroy());
-    if (!screen.onUpgrade(req, socket)) rd.onUpgrade(req, socket, head);
+    if (!screen.onUpgrade(req, socket) && !support.onUpgrade(req, socket)) rd.onUpgrade(req, socket, head);
   });
 
   // ---- file backup (restic repositories in object storage)
@@ -1238,9 +1242,9 @@ function createApp(opts = {}) {
   };
   const sweeper = setInterval(sweep, 60_000);
   sweeper.unref();
-  server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); security.shutdown(); backup.shutdown(); network.shutdown(); billing.shutdown(); });
+  server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); support.shutdown(); security.shutdown(); backup.shutdown(); network.shutdown(); billing.shutdown(); });
 
-  return { server, db, cfg, sweep, monitor, backup, network, automation };
+  return { server, db, cfg, sweep, monitor, backup, network, automation, support };
 }
 
 module.exports = { createApp };

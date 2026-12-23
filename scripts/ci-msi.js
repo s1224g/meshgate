@@ -119,6 +119,48 @@ async function main() {
     console.log(JSON.stringify(out.map((x) => ({ script: x.script, status: x.status, exitCode: x.exitCode, output: x.output, message: x.message })), null, 1));
     return;
   }
-  throw new Error('usage: ci-msi.js build OUT | seed DB | machines | patch-scan | run-scripts');
+  if (cmd === 'support-start') { // Help Desk: create a session, enter its code like a customer, save SBS Quick Support
+    const { cookie, call } = await login();
+    const s = (await call('/api/support/sessions', { customerName: 'CI customer' }, cookie)).data;
+    if (!s.code) throw new Error(`no session: ${JSON.stringify(s)}`);
+    const j = (await call('/api/support/join', { code: s.code })).data;
+    if (!j.download) throw new Error(`join failed: ${JSON.stringify(j)}`);
+    const body = await (await fetch(SERVER + j.download)).text();
+    require('node:fs').writeFileSync(arg, body);
+    return console.log(JSON.stringify({ id: s.id, code: s.code }));
+  }
+  if (cmd === 'support-check') { // Quick Support must come online; a viewer starts the screen helper (nobody clicks Allow in CI)
+    const { cookie, call } = await login();
+    const id = arg;
+    const state = async () => (await call('/api/support/sessions', null, cookie)).data.sessions.find((x) => x.id === id);
+    let t0 = Date.now(), s;
+    while (!['online', 'viewing'].includes((s = await state())?.state)) {
+      if (Date.now() - t0 > 120_000) throw new Error(`Quick Support did not connect: ${JSON.stringify(s)}`);
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    const out = { online: s.client };
+    const v = (await call(`/api/support/sessions/${id}/view`, {}, cookie)).data;
+    const seen = [];
+    await new Promise((resolve) => {
+      const w = new WebSocket(`${SERVER.replace('http', 'ws')}/api/support/viewer?token=${v.token}`);
+      w.binaryType = 'arraybuffer';
+      const done = () => { try { w.close(); } catch { /* closed */ } resolve(); };
+      const timer = setTimeout(done, 100_000);
+      w.onmessage = (e) => {
+        if (typeof e.data !== 'string') { seen.push('tile'); return; }
+        const m = JSON.parse(e.data);
+        seen.push(m.t === 'status' ? `status:${m.s}` : m.t);
+        if (['denied', 'error', 'ready'].includes(m.t)) { clearTimeout(timer); setTimeout(done, 500); }
+      };
+      w.onclose = () => { clearTimeout(timer); resolve(); };
+    });
+    out.viewer = seen;
+    t0 = Date.now();
+    while ((s = await state())?.state !== 'ended' && Date.now() - t0 < 15_000) await new Promise((r) => setTimeout(r, 1000));
+    if (s.state !== 'ended') await call(`/api/support/sessions/${id}/end`, {}, cookie);
+    out.end = (await state()).endReason;
+    return console.log(JSON.stringify(out));
+  }
+  throw new Error('usage: ci-msi.js build OUT | seed DB | machines | patch-scan | run-scripts | support-start FILE | support-check ID');
 }
 main().catch((e) => { console.error(`error: ${e.message}`); process.exit(1); });
