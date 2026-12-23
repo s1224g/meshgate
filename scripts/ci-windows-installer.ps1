@@ -77,6 +77,20 @@ try {
   if (-not (($rs[0].output) -match 'system')) { throw 'the PowerShell script did not run as SYSTEM' }
   if (-not (($rs[1].output) -match 'batch ok')) { throw 'the Batch script output is missing' }
 
+  Write-Output '==> Software repository (a .ps1 and a .zip installer, downloaded and installed by the agent)'
+  $zipDir = Join-Path $env:TEMP 'sbs-ci-zip'
+  New-Item -ItemType Directory -Force -Path $zipDir | Out-Null
+  Set-Content -Path (Join-Path $zipDir 'install.cmd') -Value "@echo off`r`necho zip ok> `"%ProgramData%\sbs-ci-software-zip.txt`"`r`necho installed from zip`r`nexit /b 0" -Encoding ASCII
+  $zipFile = Join-Path $env:TEMP 'sbs-ci-package.zip'
+  Compress-Archive -Path (Join-Path $zipDir '*') -DestinationPath $zipFile -Force
+  $sw = node scripts/ci-msi.js software-install $zipFile
+  if ($LASTEXITCODE -ne 0) { $sw | Write-Output; throw 'the software installs did not run' }
+  $sw | Write-Output
+  $swr = ($sw -join "`n") | ConvertFrom-Json
+  foreach ($r in $swr) { if ($r.status -ne 'success') { throw "$($r.script) ended with $($r.status)" } }
+  if ((Get-Content "$env:ProgramData\sbs-ci-software-ps1.txt" -Raw).Trim() -ne 'ci ps1 ok') { throw 'the .ps1 installer did not run with its arguments' }
+  if ((Get-Content "$env:ProgramData\sbs-ci-software-zip.txt" -Raw).Trim() -ne 'zip ok') { throw 'the .zip installer did not run' }
+
   Write-Output '==> Help Desk: SBS Quick Support (code entered, .cmd run as the signed-in user, viewer starts the screen helper)'
   $qsFile = Join-Path $env:TEMP 'SBS-Quick-Support.cmd'
   $started = node scripts/ci-msi.js support-start $qsFile

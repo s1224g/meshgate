@@ -458,7 +458,7 @@ function install(deps) {
     return { ok: true };
   }, { maxBody: 400_000 });
 
-  return { tick, queue, SHELLS };
+  return { tick, queue, SHELLS, resolve, readTargets, devices };
 }
 
 module.exports = { install, SHELLS, MIN_AGENT };

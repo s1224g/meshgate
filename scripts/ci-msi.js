@@ -161,6 +161,33 @@ async function main() {
     out.end = (await state()).endReason;
     return console.log(JSON.stringify(out));
   }
-  throw new Error('usage: ci-msi.js build OUT | seed DB | machines | patch-scan | run-scripts | support-start FILE | support-check ID');
+  if (cmd === 'software-install') { // Software repository: a .ps1 and a .zip installer, uploaded, installed by the agent (download link, checksum)
+    const { cookie, call } = await login();
+    const pc = (await call('/api/automation', null, cookie)).data.devices.find((d) => d.windows);
+    if (!pc) throw new Error('no Windows device');
+    const upload = async (pkg, name, bytes) => {
+      const r = await fetch(`${SERVER}/api/software/${pkg.id}/file?name=${encodeURIComponent(name)}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream', 'x-meshgate': '1', cookie }, body: bytes });
+      if (!r.ok) throw new Error(`upload failed: ${await r.text()}`);
+    };
+    const results = [];
+    const ps1 = (await call('/api/software', { name: 'CI PowerShell installer', version: '1.0', installArgs: '-Marker "ci ps1 ok"' }, cookie)).data;
+    await upload(ps1, 'ci-install.ps1', Buffer.from('param([string]$Marker)\r\nSet-Content -Path "$env:ProgramData\\sbs-ci-software-ps1.txt" -Value $Marker\r\nWrite-Output "wrote $Marker"\r\nexit 0\r\n'));
+    const zip = (await call('/api/software', { name: 'CI ZIP installer', installCmd: 'install.cmd' }, cookie)).data;
+    await upload(zip, 'ci-package.zip', require('node:fs').readFileSync(process.argv[3]));
+    for (const pkg of [ps1, zip]) {
+      const r = await call(`/api/software/${pkg.id}/deploy`, { targets: { nodeIds: [pc.id] } }, cookie);
+      if (!r.r.ok) throw new Error(`install not started: ${JSON.stringify(r.data)}`);
+      const t0 = Date.now();
+      for (;;) {
+        const run = (await call(`/api/automation/runs?batchId=${r.data.batchId}`, null, cookie)).data[0];
+        if (run?.finishedAt) { results.push((await call(`/api/automation/runs/${run.id}`, null, cookie)).data); break; }
+        if (Date.now() - t0 > 5 * 60_000) throw new Error(`${pkg.name} did not finish in 5 minutes (${run?.status} ${run?.message})`);
+        await new Promise((res) => setTimeout(res, 3000));
+      }
+    }
+    console.log(JSON.stringify(results.map((x) => ({ script: x.script || x.scriptName, status: x.status, exitCode: x.exitCode, output: String(x.output || '').slice(-1500) }))));
+    return;
+  }
+  throw new Error('usage: ci-msi.js build OUT | seed DB | machines | patch-scan | run-scripts | support-start FILE | support-check ID | software-install ZIP');
 }
 main().catch((e) => { console.error(`error: ${e.message}`); process.exit(1); });

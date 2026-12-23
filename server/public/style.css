@@ -863,3 +863,14 @@ select.asset-status.warn { background-color: var(--warn-soft); border-color: #fd
 .print-only { display: none; }
 @media print { .print-only { display: block; } .rb { display: block; } .rb-out { border: 0; padding: 0; } }
 @media (max-width: 1000px) { .rb { grid-template-columns: 1fr; } .rb-side { position: static; } }
+
+/* software repository */
+.sw-table td { vertical-align: middle; }
+.sw-name { display: flex; gap: 10px; align-items: flex-start; }
+.sw-ico { font-size: 20px; line-height: 1.2; }
+.sw-menu { display: flex; flex-direction: column; gap: 6px; min-width: 320px; }
+.sw-menu-btn { text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); text-decoration: none; font: inherit; cursor: pointer; }
+.sw-menu-btn:hover { background: var(--soft); }
+.sw-menu-btn.danger { color: var(--bad); }
+.sw-progress { margin-top: 8px; }
+.sw-progress i { display: block; height: 6px; width: 0; background: var(--accent); border-radius: 3px; transition: width .2s; margin-bottom: 4px; }

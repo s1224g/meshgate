@@ -656,6 +656,47 @@ CREATE TABLE IF NOT EXISTS custom_reports (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+-- Software repository: installers (files kept in <data>/software/<id>), links or winget packages; global or one customer's.
+CREATE TABLE IF NOT EXISTS software_packages (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT REFERENCES tenants(id) ON DELETE CASCADE,   -- NULL = global
+  name TEXT NOT NULL,
+  version TEXT NOT NULL DEFAULT '',
+  vendor TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'upload',   -- upload | url | winget
+  kind TEXT,                               -- msi | exe | msix | ps1 | zip | winget
+  file_name TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL DEFAULT 0,
+  sha256 TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL DEFAULT '',
+  winget_id TEXT NOT NULL DEFAULT '',
+  install_args TEXT NOT NULL DEFAULT '',
+  install_cmd TEXT NOT NULL DEFAULT '',
+  uninstall_cmd TEXT NOT NULL DEFAULT '',
+  timeout_min INTEGER NOT NULL DEFAULT 30,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS software_installs (
+  id TEXT PRIMARY KEY,
+  package_id TEXT NOT NULL REFERENCES software_packages(id) ON DELETE CASCADE,
+  package_name TEXT NOT NULL,
+  action TEXT NOT NULL,
+  batch_id TEXT NOT NULL,
+  requested_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS software_installs_pkg ON software_installs(package_id);
+CREATE TABLE IF NOT EXISTS software_tokens (
+  token_hash TEXT PRIMARY KEY,
+  package_id TEXT NOT NULL REFERENCES software_packages(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL,
+  max_uses INTEGER NOT NULL,
+  uses INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS ticket_files (
   id TEXT PRIMARY KEY,
   ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
