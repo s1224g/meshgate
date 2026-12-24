@@ -97,8 +97,9 @@ async function main() {
     must(croot.items.some((x) => x.n === 'Windows' && x.d), 'C:\\ has no Windows folder');
     await op('files.mkdir', { path: 'C:\\ProgramData', name: 'sbs-ci-ft' });
     const up = await fetch(`${SERVER}/api/devices/${pc.id}/files/upload?path=${encodeURIComponent('C:\\ProgramData\\sbs-ci-ft')}&name=${encodeURIComponent('ci file.txt')}`, { method: 'PUT', headers: { 'x-meshgate': '1', cookie }, body: 'uploaded from CI ✓' });
-    must(up.ok, `upload refused: ${await up.text()}`);
-    await transfer((await up.json()).transferId);
+    const upBody = await up.text();
+    must(up.ok, `upload refused: ${upBody}`);
+    await transfer(JSON.parse(upBody).transferId);
     const listed = await op('files.list', { path: 'C:\\ProgramData\\sbs-ci-ft' });
     must(listed.items.length === 1 && listed.items[0].n === 'ci file.txt', `upload not there: ${JSON.stringify(listed)}`);
     const dn = (await call(`/api/devices/${pc.id}/files/download`, { path: 'C:\\ProgramData\\sbs-ci-ft\\ci file.txt' }, cookie)).data;
