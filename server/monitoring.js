@@ -65,6 +65,7 @@ function sanitize(m) {
   if (pr) out.protection = pr;
   // Signed-in user: '' means nobody; absent means the agent doesn't report it.
   if (typeof m.user === 'string') out.user = m.user.replace(/[\x00-\x1f]/g, '').trim().slice(0, 100);
+  if (m.domain && typeof m.domain === 'object') out.domain = { name: String(m.domain.name || '').replace(/[\x00-\x1f]/g, '').trim().slice(0, 200), joined: !!m.domain.joined };
   if (m.services && typeof m.services === 'object') {
     for (const [k, v] of Object.entries(m.services).slice(0, 20)) {
       if (/^[\w@.-]{1,100}$/.test(k)) out.services[k] = String(v).slice(0, 30);
