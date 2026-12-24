@@ -7433,10 +7433,19 @@ function cmdMd(text) {
     if (last < str.length) out.push(str.slice(last));
     return out;
   };
-  let list = null, kind = null, code = null;
+  let list = null, kind = null, code = null, table = null;
+  const cells = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
   for (const line of String(text || '').split('\n')) {
     if (/^```/.test(line)) { if (code) { box.append(h('pre', {}, code.join('\n'))); code = null; } else code = []; continue; }
     if (code) { code.push(line); continue; }
+    // Tables: | a | b | rows; the |---| line after the header is skipped.
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      if (/^\s*\|[\s:|-]+\|\s*$/.test(line)) continue;
+      if (!table) { table = h('tbody'); box.append(h('div', { class: 'cmd-table' }, h('table', {}, h('thead', {}, h('tr', {}, cells(line).map((c) => h('th', {}, ...inline(c))))), table))); continue; }
+      table.append(h('tr', {}, cells(line).map((c) => h('td', {}, ...inline(c)))));
+      continue;
+    }
+    table = null;
     const li = /^\s*(-|\*|\d+\.)\s+(.*)$/.exec(line);
     if (li) { const k = /\d/.test(li[1]) ? 'ol' : 'ul'; if (!list || kind !== k) { list = h(k, {}); kind = k; box.append(list); } list.append(h('li', {}, ...inline(li[2]))); continue; }
     list = null;
