@@ -66,6 +66,88 @@ async function main() {
       await new Promise((res) => setTimeout(res, 10_000));
     }
   }
+  if (cmd === 'device-tools') { // file transfer, registry and event viewer on a real Windows PC
+    const { cookie, call } = await login();
+    const pc = (await call('/api/automation', null, cookie)).data.devices.find((d) => d.windows);
+    if (!pc) throw new Error('no Windows device');
+    const must = (ok, what) => { if (!ok) throw new Error(what); };
+    const op = async (o, args) => {
+      const r = await call(`/api/devices/${pc.id}/op`, { op: o, ...args }, cookie);
+      if (!r.r.ok) throw new Error(`${o} not started: ${JSON.stringify(r.data)}`);
+      for (const t0 = Date.now(); ;) {
+        const x = (await call(`/api/devices/${pc.id}/runs/${r.data.runId}?op=${o}`, null, cookie)).data;
+        if (x.finishedAt) { if (x.status !== 'success') throw new Error(`${o} ${JSON.stringify(args)}: ${x.status} ${x.message} ${x.output}`); return x.data; }
+        if (Date.now() - t0 > 3 * 60_000) throw new Error(`${o} did not finish`);
+        await new Promise((res) => setTimeout(res, 1500));
+      }
+    };
+    const transfer = async (id) => {
+      for (const t0 = Date.now(); ;) {
+        const x = (await call(`/api/devices/${pc.id}/transfers`, null, cookie)).data.find((y) => y.id === id);
+        if (x && x.status !== 'working') { must(x.status === 'done', `transfer failed: ${x.error}`); return x; }
+        if (Date.now() - t0 > 3 * 60_000) throw new Error('transfer did not finish');
+        await new Promise((res) => setTimeout(res, 1500));
+      }
+    };
+    const out = {};
+    // Files
+    const drives = await op('files.list', { path: '' });
+    must(drives.drives.some((d) => /^C:/i.test(d.n)), `no C: drive: ${JSON.stringify(drives)}`);
+    const croot = await op('files.list', { path: 'C:\\' });
+    must(croot.items.some((x) => x.n === 'Windows' && x.d), 'C:\\ has no Windows folder');
+    await op('files.mkdir', { path: 'C:\\ProgramData', name: 'sbs-ci-ft' });
+    const up = await fetch(`${SERVER}/api/devices/${pc.id}/files/upload?path=${encodeURIComponent('C:\\ProgramData\\sbs-ci-ft')}&name=${encodeURIComponent('ci file.txt')}`, { method: 'PUT', headers: { 'x-meshgate': '1', cookie }, body: 'uploaded from CI ✓' });
+    const upBody = await up.text();
+    must(up.ok, `upload refused: ${upBody}`);
+    await transfer(JSON.parse(upBody).transferId);
+    const listed = await op('files.list', { path: 'C:\\ProgramData\\sbs-ci-ft' });
+    must(listed.items.length === 1 && listed.items[0].n === 'ci file.txt', `upload not there: ${JSON.stringify(listed)}`);
+    const dn = (await call(`/api/devices/${pc.id}/files/download`, { path: 'C:\\ProgramData\\sbs-ci-ft\\ci file.txt' }, cookie)).data;
+    const t = await transfer(dn.transferId);
+    const back = await (await fetch(`${SERVER}/api/devices/${pc.id}/transfers/${t.id}/file`, { headers: { cookie } })).text();
+    must(back === 'uploaded from CI ✓', `downloaded ${JSON.stringify(back)}`);
+    const dz = (await call(`/api/devices/${pc.id}/files/download`, { path: 'C:\\ProgramData\\sbs-ci-ft' }, cookie)).data;
+    const tz = await transfer(dz.transferId);
+    must(tz.name === 'sbs-ci-ft.zip' && tz.size > 100, `folder zip: ${JSON.stringify(tz)}`);
+    await op('files.rename', { path: 'C:\\ProgramData\\sbs-ci-ft\\ci file.txt', name: 'renamed.txt' });
+    await op('files.delete', { path: 'C:\\ProgramData\\sbs-ci-ft' });
+    out.files = 'ok';
+    // Registry
+    const K = 'HKEY_LOCAL_MACHINE\\SOFTWARE\\SBS-CI';
+    await op('reg.newKey', { path: 'HKLM\\SOFTWARE', name: 'SBS-CI' });
+    await op('reg.newKey', { path: K, name: 'Child' });
+    for (const [name, kind, value] of [['Str', 'String', "it's text"], ['Exp', 'ExpandString', '%SystemRoot%\\x'], ['Dw', 'DWord', '0xFFFFFFFF'], ['Qw', 'QWord', '0x1122334455667788'], ['Multi', 'MultiString', 'one\ntwo'], ['Bin', 'Binary', '01 0a ff'], ['', 'String', 'default value']]) {
+      await op('reg.set', { path: K, name, kind, value });
+    }
+    const reg = await op('reg.list', { path: K });
+    const v = Object.fromEntries(reg.values.map((x) => [x.n, [x.k, x.d]]));
+    must(reg.keys.includes('Child'), 'subkey missing');
+    must(v.Str[1] === "it's text" && v.Exp[1] === '%SystemRoot%\\x' && v.Exp[0] === 'ExpandString', `strings: ${JSON.stringify(v)}`);
+    must(v.Dw[1] === '4294967295' && v.Qw[1] === BigInt('0x1122334455667788').toString(), `numbers: ${JSON.stringify(v)}`);
+    must(v.Multi[1] === 'one\ntwo' && v.Bin[1] === '01 0A FF' && v[''][1] === 'default value', `multi/binary/default: ${JSON.stringify(v)}`);
+    await op('reg.deleteValue', { path: K, name: 'Str' });
+    must(!(await op('reg.list', { path: K })).values.some((x) => x.n === 'Str'), 'value not deleted');
+    const ex = (await call(`/api/devices/${pc.id}/files/download`, { regExport: K }, cookie)).data;
+    const te = await transfer(ex.transferId);
+    const regText = Buffer.from(await (await fetch(`${SERVER}/api/devices/${pc.id}/transfers/${te.id}/file`, { headers: { cookie } })).arrayBuffer()).toString('utf16le');
+    must(te.name === 'SBS-CI.reg' && regText.includes('Windows Registry Editor') && regText.includes('SBS-CI\\Child'), `export: ${te.name} ${regText.slice(0, 200)}`);
+    await op('reg.deleteKey', { path: K });
+    const sw = await op('reg.list', { path: 'HKEY_LOCAL_MACHINE\\SOFTWARE', filter: 'SBS-CI' });
+    must(!sw.keys.includes('SBS-CI'), 'key not deleted');
+    out.registry = 'ok';
+    // Event viewer
+    const logs = await op('events.logs', {});
+    must(logs.includes('System') && logs.includes('Application'), 'logs list');
+    const ev = await op('events.query', { log: 'System', levels: ['critical', 'error', 'warning', 'info'], hours: 720, max: 20 });
+    must(Array.isArray(ev) && ev.length > 0 && ev[0].src && ev[0].t, `events: ${JSON.stringify(ev).slice(0, 300)}`);
+    const one = await op('events.one', { log: 'System', record: String(ev[0].r) });
+    must(one.x.includes('<Event'), 'event XML');
+    const none = await op('events.query', { log: 'System', levels: ['critical'], hours: 1, id: '99999' });
+    must(Array.isArray(none) && none.length === 0, 'an empty result is not an error');
+    out.events = { count: ev.length, first: ev[0].src };
+    console.log(JSON.stringify(out));
+    return;
+  }
   if (cmd === 'device-live') { // the device page's tabs on a real Windows PC: software, services, a service change, PowerShell and CMD
     const { cookie, call } = await login();
     const pc = (await call('/api/automation', null, cookie)).data.devices.find((d) => d.windows);

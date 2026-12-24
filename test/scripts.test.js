@@ -25,7 +25,7 @@ function browser() {
     if (sc) cookie = sc.split(';')[0];
     return { status: res.status, data: await res.json().catch(() => ({})) };
   };
-  return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), patch: (p, b) => call('PATCH', p, b), put: (p, b) => call('PUT', p, b), del: (p) => call('DELETE', p) };
+  return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), patch: (p, b) => call('PATCH', p, b), put: (p, b) => call('PUT', p, b), del: (p) => call('DELETE', p), cookie: () => cookie };
 }
 const login = async (email, password) => { const b = browser(); await b.post('/api/auth/login', { email, password }); await b.post('/api/me/password', { current: password, password }); return b; };
 const waitFor = async (fn, ms = 20000) => {
@@ -134,6 +134,70 @@ test('device page: console keeps the folder; software and services lists; techni
   assert.equal((await owner.post(`/api/devices/${pc.id}/service`, { name: 'x; rm -rf /', op: 'stop' })).status, 400, 'service names are checked');
   assert.equal((await owner.post(`/api/devices/${pc.id}/service`, { name: 'cron.service', op: 'manual' })).status, 400, 'no Manual on Linux');
   assert.ok(app.db.all("SELECT target FROM audit WHERE tenant_id = ? AND action = 'device.console'", acme).some((e) => /cd \/tmp/.test(e.target)), 'console commands are audited');
+});
+
+test('device page: files (list, new folder, rename, upload, download, delete); registry and event scripts', async () => {
+  const { opScript, regLiteral, parseOp, MARKJ } = require('../server/devicelive');
+  const op = async (o, args) => {
+    const r = await owner.post(`/api/devices/${pc.id}/op`, { op: o, ...args });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    return waitFor(async () => { const x = (await owner.get(`/api/devices/${pc.id}/runs/${r.data.runId}?op=${o}`)).data; return x.finishedAt && x; });
+  };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-files-'));
+  fs.writeFileSync(path.join(root, 'a.txt'), 'from the device');
+  assert.equal((await acmeAdmin.post(`/api/devices/${pc.id}/op`, { op: 'files.list', path: root })).status, 403);
+  let r = await op('files.list', { path: root });
+  assert.equal(r.status, 'success', r.output);
+  assert.equal(r.data.path, root);
+  assert.deepEqual(r.data.items.map((x) => [x.n, x.d, x.s]), [['a.txt', false, 15]]);
+  r = await op('files.mkdir', { path: root, name: 'sub' });
+  assert.equal(r.status, 'success');
+  r = await op('files.rename', { path: path.join(root, 'sub'), name: 'folder' });
+  assert.equal(r.status, 'success');
+  assert.ok(fs.statSync(path.join(root, 'folder')).isDirectory());
+  r = await op('files.list', { path: root, filter: 'fold' });
+  assert.deepEqual(r.data.items.map((x) => x.n), ['folder']);
+  assert.equal((await owner.post(`/api/devices/${pc.id}/op`, { op: 'files.delete', path: '/etc' })).status, 400, 'top folders are refused');
+  assert.equal((await owner.post(`/api/devices/${pc.id}/op`, { op: 'files.mkdir', path: root, name: '../x' })).status, 400);
+  assert.equal((await owner.post(`/api/devices/${pc.id}/op`, { op: 'reg.list', path: 'HKLM' })).status, 400, 'no registry on Linux');
+  // Upload to the device.
+  const up = await fetch(`${base}/api/devices/${pc.id}/files/upload?path=${encodeURIComponent(path.join(root, 'folder'))}&name=${encodeURIComponent('new file.txt')}`,
+    { method: 'PUT', headers: { 'x-meshgate': '1', cookie: owner.cookie() }, body: 'uploaded bytes' });
+  assert.equal(up.status, 200, await up.clone().text());
+  const upr = await up.json();
+  await waitFor(async () => (await owner.get(`/api/devices/${pc.id}/transfers`)).data.find((x) => x.id === upr.transferId && x.status === 'done'));
+  assert.equal(fs.readFileSync(path.join(root, 'folder', 'new file.txt'), 'utf8'), 'uploaded bytes');
+  // Download from the device (a file, then a folder as .tar.gz).
+  const dn = (await owner.post(`/api/devices/${pc.id}/files/download`, { path: path.join(root, 'a.txt') })).data;
+  const t = await waitFor(async () => (await owner.get(`/api/devices/${pc.id}/transfers`)).data.find((x) => x.id === dn.transferId && x.status !== 'working'));
+  assert.equal(t.status, 'done', t.error);
+  assert.equal(t.name, 'a.txt');
+  const f = await fetch(`${base}/api/devices/${pc.id}/transfers/${t.id}/file`, { headers: { cookie: owner.cookie() } });
+  assert.equal(await f.text(), 'from the device');
+  assert.match(f.headers.get('content-disposition'), /a\.txt/);
+  assert.equal((await fetch(`${base}/api/devices/${pc.id}/transfers/${t.id}/file`, { headers: { cookie: acmeAdmin.cookie() } })).status, 403);
+  const dz = (await owner.post(`/api/devices/${pc.id}/files/download`, { path: path.join(root, 'folder') })).data;
+  const tz = await waitFor(async () => (await owner.get(`/api/devices/${pc.id}/transfers`)).data.find((x) => x.id === dz.transferId && x.status !== 'working'));
+  assert.equal(tz.status, 'done', tz.error);
+  assert.equal(tz.name, 'folder.tar.gz');
+  // The device-side link can't be reused to overwrite.
+  assert.equal((await fetch(`${base}/api/agent/v1/transfer/not-a-token`, { method: 'PUT', body: 'x' })).status, 404);
+  r = await op('files.delete', { path: path.join(root, 'folder') });
+  assert.equal(r.status, 'success');
+  assert.equal(fs.existsSync(path.join(root, 'folder')), false);
+  // Registry and event viewer scripts (Windows; checked for shape here, run for real in Windows CI).
+  assert.equal(regLiteral('DWord', '0xFFFFFFFF'), '-1');
+  assert.equal(regLiteral('DWord', '10'), '10');
+  assert.throws(() => regLiteral('DWord', '0x100000000'));
+  assert.equal(regLiteral('QWord', '18446744073709551615'), '-1');
+  assert.equal(regLiteral('Binary', '01 0a ff'), '[byte[]]@(0x01,0x0a,0xff)');
+  assert.equal(regLiteral('MultiString', "a\nb'c"), "[string[]]@('a','b''c')");
+  assert.match(opScript('reg.list', true, { path: 'HKLM\\SOFTWARE' }).body, /Registry::HKEY_LOCAL_MACHINE\\SOFTWARE/);
+  assert.throws(() => opScript('reg.deleteKey', true, { path: 'HKLM\\SOFTWARE' }), /too important/);
+  assert.throws(() => opScript('reg.list', true, { path: 'C:\\Windows' }), /HKEY_/);
+  assert.match(opScript('events.query', true, { log: 'System', levels: ['error'], hours: 24 }).body, /Level = @\(2\)/);
+  assert.deepEqual(parseOp('events.query', false, `${MARKJ}\n{"MESSAGE":"hi","PRIORITY":"3","SYSLOG_IDENTIFIER":"sshd","__REALTIME_TIMESTAMP":"1700000000000000","_PID":"42"}\n`),
+    [{ t: 1700000000000, l: 2, id: 42, src: 'sshd', m: 'hi', more: false }]);
 });
 
 test('SBS scripts are in the library under SBS; arguments reach the script', async () => {
