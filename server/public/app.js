@@ -270,22 +270,35 @@ async function shell(tid, page, fn) {
     onchange: (e) => (e.target.value === '__new' ? go('#/new-org') : go(`#/t/${e.target.value}/${landing()}`)),
   }, state.me.tenants.map((x) => h('option', { value: x.id, selected: x.id === tid }, x.name)), !tid && h('option', { value: '', selected: true }, 'Choose…'));
   const main = h('main');
+  const section = staff && !framed && tid === prov ? SECTIONS[sectionOf(page)] : null;
   $app.replaceChildren(h('div', { class: 'shell' },
     h('aside', { class: 'side' },
-      h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Command Center'),
+      h('a', { class: 'brand', href: staff ? `#/t/${prov}/dashboard` : `#/t/${tid}/overview` }, h('img', { src: '/logo-64.png', alt: '' }), h('span', {}, 'SBS', h('b', {}, ' Command'))),
       picker ? h('div', { class: 'orgpick' }, picker) : !staff && t ? h('div', { class: 'orgpick' }, h('div', { class: 'orgname' }, t.name), t.managedBy && h('div', { class: 'managed' }, `Managed by ${t.managedBy}`)) : null,
       tid && (staff ? staffNav(t, tid, page, framed) : customerNav(t, tid, page, admin)),
-      staff ? timersBox : null,
-      h('div', { class: 'foot' }, h('b', {}, state.me.user.email), userTypeLabel(t),
-        h('br'), h('button', { class: 'sm', onclick: action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }) }, 'Sign out'))),
-    main));
+      staff ? timersBox : null),
+    h('div', { class: 'work' }, topBar(t, tid, staff),
+      section ? h('nav', { class: 'sec-tabs' }, section.map(([p, label]) => h('a', { href: `#/t/${prov}/${p}`, class: sectionPage(page) === p ? 'on' : '' }, label))) : null,
+      main)));
   if (staff) refreshTimers();
-  if (state.me.user.mustChangePassword && page !== 'settings') {
-    main.append(h('div', { class: 'secret' }, 'You are using a temporary password. ', h('a', { href: `#/t/${tid}/settings` }, 'Set your own password'), '.'));
+  if (state.me.user.mustChangePassword) {
+    main.append(h('div', { class: 'secret' }, 'You are using a temporary password. ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); passwordModal(); } }, 'Set your own password'), '.'));
   }
   let body = main;
   if (framed) body = await customerFrame(main, t, page, admin);
   try { await fn(body, t, admin); } catch (e) { if (e.message !== 'signed out') body.append(h('div', { class: 'err' }, e.message)); }
+}
+
+// A customer's tabs: the everyday ones in a row, the rest under More ▾ (the one you are on stays visible).
+const CF_PRIMARY = ['overview', 'machines', 'tickets', 'monitoring', 'contacts', 'docs', 'assets'];
+function customerTabBar(t, tabs, cur) {
+  const tab = ([p, label, , , , count]) => h('a', { href: `#/t/${t.id}/${p}`, class: `cf-tab ${cur === p ? 'on' : ''}` }, label, count ? h('span', { class: 'count' }, count) : null);
+  const primary = tabs.filter(([p]) => CF_PRIMARY.includes(p) || p === cur);
+  const more = tabs.filter(([p]) => !CF_PRIMARY.includes(p) && p !== cur);
+  const box = h('div', { class: 'tb-menu cf-more-menu', style: 'display:none' }, more.map(([p, label, ic, , , count]) => h('a', { class: 'tb-mi', href: `#/t/${t.id}/${p}` }, h('span', {}, icon(ic), ' ', label), count ? h('span', { class: 'count' }, count) : null)));
+  const btn = h('button', { type: 'button', class: 'cf-tab cf-more', onclick: (e) => { e.stopPropagation(); const open = box.style.display === 'none'; for (const m of document.querySelectorAll('.tb-menu')) m.style.display = 'none'; box.style.display = open ? '' : 'none'; } },
+    'More', more.some((x) => x[5]) ? h('span', { class: 'count' }, more.reduce((a, x) => a + (x[5] || 0), 0)) : null, ' ▾');
+  return h('div', { class: 'cf-tabs' }, primary.map(tab), more.length ? h('div', { class: 'tb-wrap' }, btn, box) : null);
 }
 
 // The header and tabs of one customer (provider staff).
@@ -311,17 +324,124 @@ async function customerFrame(main, t, page, admin) {
         feats && customerPills({ id: t.id, name: t.name, services: feats.counts }, feats.canChange, () => render(), feats.services),
         h('button', { class: 'sm', title: `Windows installer (.msi) for ${t.name}`, onclick: action(() => downloadInstaller(t.id)) }, 'Download installer'),
         h('button', { class: 'sm primary', onclick: () => go(`#/t/${t.id}/newticket`) }, '+ New ticket'))),
-    h('div', { class: 'cf-tabs' }, tabs.map(([p, label, , , , count]) => h('a', { href: `#/t/${t.id}/${p}`, class: `cf-tab ${cur === p ? 'on' : ''}` }, label, count ? h('span', { class: 'count' }, count) : null))),
+    customerTabBar(t, tabs, cur),
     ...(subs ? [h('div', { class: 'cf-subtabs' }, subs.filter((x) => x[2] !== 'admin' || admin).map(([p, label]) => h('a', { href: `#/t/${t.id}/${p}`, class: page === p ? 'on' : '' }, label)))] : []));
   const body = h('div', { class: 'cf-body' });
   main.append(body);
   return body;
 }
 
+// Pages grouped under one menu item, shown as tabs at the top.
+const SECTIONS = {
+  tickets: [['tickets', 'Tickets'], ['helpdesk', 'Help Desk']],
+  automation: [['automation', 'Scripts'], ['patches', 'Patch Management'], ['software', 'Software']],
+  docs: [['docs', 'IT Documentation'], ['kb', 'Knowledge Base'], ['vault', 'Passwords'], ['assets', 'Assets']],
+};
+const sectionPage = (page) => (page === 'newticket' || page === 'ticket' ? 'tickets' : page);
+const sectionOf = (page) => { const p = sectionPage(page); return Object.keys(SECTIONS).find((k) => SECTIONS[k].some(([x]) => x === p)) || p; };
+
+// The bar above every page: search (Ctrl+K), + New, and the account menu.
+function topBar(t, tid, staff) {
+  const prov = state.me.provider?.id;
+  const u = state.me.user;
+  const menu = (btn, items) => {
+    const box = h('div', { class: 'tb-menu', style: 'display:none' }, items.filter(Boolean));
+    btn.addEventListener('click', (e) => { e.stopPropagation(); const open = box.style.display === 'none'; for (const m of document.querySelectorAll('.tb-menu')) m.style.display = 'none'; box.style.display = open ? '' : 'none'; });
+    return h('div', { class: 'tb-wrap' }, btn, box);
+  };
+  const mi = (label, hint, fn) => h('button', { type: 'button', class: 'tb-mi', onclick: () => { for (const m of document.querySelectorAll('.tb-menu')) m.style.display = 'none'; fn(); } }, h('span', {}, label), hint ? h('span', { class: 'sub' }, hint) : null);
+  const newBtn = staff
+    ? menu(h('button', { class: 'primary tb-new' }, '+ New'), [
+      mi('Ticket', '', () => go(`#/t/${(t && !t.isProvider && tid) || prov}/newticket`)),
+      mi('Remote support session', 'Help Desk', () => go(`#/t/${prov}/helpdesk`)),
+      mi('Customer', '', () => go('#/new-org')),
+      mi('Document', 'IT Documentation', () => go(`#/t/${prov}/docs`)),
+      mi('Script', 'Automation', () => go(`#/t/${prov}/automation`)),
+      isSysAdmin() ? mi('Contract', 'SLAs & Contracts', () => { slaPageUI.tab = 'contracts'; go(`#/t/${prov}/contracts`); }) : null])
+    : tid ? h('button', { class: 'primary tb-new', onclick: () => go(`#/t/${tid}/newticket`) }, '+ New ticket') : null;
+  const name = u.name || u.email;
+  const acct = menu(h('button', { class: 'tb-acct', title: name }, h('span', { class: 'tb-av', style: `background:${avatarColor(name)}` }, initials(name))), [
+    h('div', { class: 'tb-who' }, h('b', {}, name), h('div', { class: 'sub' }, u.email), h('span', { class: 'chip' }, userTypeLabel(t) || 'Signed in')),
+    mi('Change password', '', () => passwordModal()),
+    mi('Sign out', '', action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }))]);
+  return h('header', { class: 'topbar' },
+    staff ? h('button', { class: 'tb-search', onclick: () => searchPalette() }, icon('search'), h('span', {}, 'Search customers, devices, tickets…'), h('kbd', {}, navigator.platform?.includes('Mac') ? '⌘K' : 'Ctrl K')) : h('div', { class: 'tb-title' }, t?.name || ''),
+    h('div', { class: 'tb-right' }, newBtn, acct));
+}
+document.addEventListener('click', () => { for (const m of document.querySelectorAll('.tb-menu')) m.style.display = 'none'; });
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && state.me && isStaff()) { e.preventDefault(); searchPalette(); }
+});
+
+function passwordModal() {
+  const err = h('div');
+  const cur = h('input', { type: 'password', autocomplete: 'current-password' });
+  const pw = h('input', { type: 'password', autocomplete: 'new-password', minlength: 10 });
+  openModal('Change password', err,
+    h('div', { class: 'field' }, h('label', {}, 'Current password'), cur),
+    h('div', { class: 'field' }, h('label', {}, 'New password'), pw, h('div', { class: 'hint' }, 'At least 10 characters.')),
+    h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: action(async () => {
+      await api('POST', '/api/me/password', { current: cur.value, password: pw.value });
+      closeModal(); toast('Password changed'); await loadMe(); render();
+    }, err) }, 'Change password')));
+  setTimeout(() => cur.focus(), 0);
+}
+
+// Search everything: pages, customers, devices, tickets. Ctrl+K anywhere.
+let searchCache = null;
+async function searchPalette() {
+  if (document.querySelector('.palette')) return;
+  const prov = state.me.provider.id;
+  const input = h('input', { type: 'text', class: 'pal-input', placeholder: 'Search customers, devices, tickets, pages…', autocomplete: 'off', spellcheck: false });
+  const list = h('div', { class: 'pal-list' });
+  const box = h('div', { class: 'palette' }, h('div', { class: 'pal-box' }, h('div', { class: 'pal-top' }, icon('search'), input, h('kbd', {}, 'Esc')), list));
+  const close = () => { box.remove(); document.removeEventListener('keydown', keys, true); };
+  box.addEventListener('mousedown', (e) => { if (e.target === box) close(); });
+  document.body.append(box);
+  input.focus();
+  const pages = [
+    ['Dashboard', 'dashboard'], ['Tickets', 'tickets'], ['New ticket', 'newticket'], ['Help Desk', 'helpdesk'], ['Alerts', 'alerts'], ['Customers', 'customers'], ['Devices', 'devices'],
+    ['Scripts', 'automation'], ['Patch Management', 'patches'], ['Software', 'software'], ['IT Documentation', 'docs'], ['Knowledge Base', 'kb'], ['Passwords', 'vault'], ['Assets', 'assets'], ['Reports', 'reports'],
+    ['Auth keys', 'keys'], ['Audit log', 'audit'], ...(isSysAdmin() ? [['Team', 'users'], ['Billing', 'billing'], ['SLAs & Contracts', 'contracts'], ['Settings', 'settings'], ['Import from Atera', 'atera']] : []),
+  ].map(([label, p]) => ({ kind: 'Pages', label, sub: '', href: `#/t/${prov}/${p}` }));
+  if (!searchCache || Date.now() - searchCache.at > 60_000) {
+    list.replaceChildren(h('div', { class: 'pal-empty' }, 'Loading…'));
+    const [c, d, k] = await Promise.all([api('GET', '/api/provider/customers').catch(() => ({ customers: [] })), api('GET', '/api/provider/devices').catch(() => ({ devices: [] })), api('GET', `/api/t/${prov}/tickets?status=all`).catch(() => ({ tickets: [] }))]);
+    searchCache = { at: Date.now(), items: [
+      ...c.customers.map((x) => ({ kind: 'Customers', label: x.name, sub: `${x.machines ?? ''} devices`, href: `#/t/${x.id}/overview`, hay: x.name })),
+      ...d.devices.map((x) => ({ kind: 'Devices', label: x.name, sub: [x.customer, x.os, x.ip, x.lastUser?.user].filter(Boolean).join(' · '), href: `#/t/${x.tenantId}/device/${x.id}`, hay: [x.name, x.hostname, x.ip, x.customer, x.lastUser?.user].join(' '), dot: x.online })),
+      ...k.tickets.map((x) => ({ kind: 'Tickets', label: `#${x.number} ${x.subject}`, sub: [x.customer, T_STATUS[x.status] || x.status].filter(Boolean).join(' · '), ticket: x.id, hay: `${x.number} #${x.number} ${x.subject} ${x.customer} ${x.requester?.name || ''} ${x.requester?.email || ''}` })),
+    ] };
+  }
+  let sel = 0, shown = [];
+  const draw = () => {
+    const q = input.value.trim().toLowerCase();
+    const words = q.split(/\s+/).filter(Boolean);
+    const hit = (x) => words.every((w) => `${x.label} ${x.hay || ''}`.toLowerCase().includes(w));
+    const groups = q ? [['Customers', 5], ['Devices', 8], ['Tickets', 8], ['Pages', 5]] : [['Pages', 8]];
+    shown = groups.flatMap(([g, n]) => (g === 'Pages' ? pages : searchCache.items).filter((x) => x.kind === g && (!q || hit(x))).slice(0, n));
+    sel = Math.min(sel, Math.max(0, shown.length - 1));
+    let last = '';
+    list.replaceChildren(...(shown.length ? shown.flatMap((x, i) => {
+      const head = x.kind !== last ? [h('div', { class: 'pal-group' }, (last = x.kind))] : [];
+      return [...head, h('button', { type: 'button', class: `pal-item ${i === sel ? 'on' : ''}`, onmouseenter: () => { sel = i; draw(); }, onclick: () => open(x) },
+        x.dot !== undefined ? h('span', { class: `dot ${x.dot ? 'on' : ''}` }) : null, h('span', { class: 'pal-label' }, x.label), x.sub ? h('span', { class: 'pal-sub' }, x.sub) : null)];
+    }) : [h('div', { class: 'pal-empty' }, 'Nothing found.')]));
+    list.querySelector('.pal-item.on')?.scrollIntoView({ block: 'nearest' });
+  };
+  const open = (x) => { close(); if (x.ticket) ticketModal(x.ticket); else go(x.href); };
+  function keys(e) {
+    if (e.key === 'Escape') { e.preventDefault(); close(); } else if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(shown.length - 1, sel + 1); draw(); } else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); draw(); } else if (e.key === 'Enter' && shown[sel]) { e.preventDefault(); open(shown[sel]); }
+  }
+  document.addEventListener('keydown', keys, true);
+  input.addEventListener('input', () => { sel = 0; draw(); });
+  draw();
+}
+
 // Provider staff: the same menu everywhere.
 function staffNav(t, tid, page, framed) {
   const prov = state.me.provider.id;
-  const on = (p) => (framed ? p === 'customers' : p === page || (p === 'tickets' && (page === 'newticket' || page === 'ticket')));
+  const on = (p) => (framed ? p === 'customers' : tid === prov && sectionOf(page) === p);
   const item = (p, label, ic, count) => h('a', { href: `#/t/${prov}/${p}`, class: `item ${on(p) ? 'on' : ''}` }, icon(ic), h('span', { class: 'lbl' }, label), count ? h('span', { class: 'count' }, count) : null);
   if (t.isProvider) state.navCounts = { tickets: t.stats.tickets, alerts: t.stats.allAlerts };
   const s = state.navCounts || {};
@@ -334,17 +454,11 @@ function staffNav(t, tid, page, framed) {
     h('div', { class: 'navmain' },
       item('dashboard', 'Dashboard', 'dashboard'),
       item('tickets', 'Tickets', 'tickets', s.tickets),
-      item('helpdesk', 'Help Desk', 'helpdesk'),
+      item('alerts', 'Alerts', 'alerts', s.alerts),
       item('customers', 'Customers', 'customers'),
       item('devices', 'Devices', 'devices'),
-      item('assets', 'Assets', 'box'),
-      item('alerts', 'Alerts', 'alerts', s.alerts),
-      item('patches', 'Patch Management', 'patch'),
       item('automation', 'Automation', 'automation'),
-      item('software', 'Software', 'download'),
-      item('docs', 'IT Documentation', 'doc'),
-      item('kb', 'Knowledge Base', 'kb'),
-      item('vault', 'Password Vault', 'key'),
+      item('docs', 'Docs', 'doc'),
       item('reports', 'Reports', 'reports')),
     h('div', { class: 'navbottom' }, h('div', { class: 'flywrap' }, adminHead, adminSub)));
 }
@@ -4559,7 +4673,7 @@ async function settingsPage(main, t, admin) {
       h('div', { class: 'field' }, h('label', {}, 'Current password'), cur),
       h('div', { class: 'field' }, h('label', {}, 'New password'), pw, h('div', { class: 'hint' }, 'At least 10 characters.')),
       h('button', { class: 'primary', onclick: action(async () => { await api('POST', '/api/me/password', { current: cur.value, password: pw.value }); cur.value = pw.value = ''; await loadMe(); toast('Password changed'); render(); }, e2) }, 'Change password'))));
-  if (state.me.user.superadmin) await backupStorageCard(main);
+  if (isSysAdmin()) await backupStorageCard(main);
   const staff = state.me.user.superadmin || state.me.provider?.staff;
   if (staff && t.isProvider) await ticketEmailCard(main);
   if (staff && t.isProvider && isSysAdmin()) await ticketStatusesCard(main);
@@ -6400,8 +6514,10 @@ render();
 
 // ---------- the device page ----------
 // #/t/<tid>/device/<nodeId>/<tab>. Overview for everyone who can see the device; the rest for the provider's technicians.
-const DEV_TABS = [['overview', 'Overview'], ['software', 'Software inventory'], ['install', 'Install software'], ['scripts', 'Run script'], ['services', 'Services'],
-  ['files', 'File transfer'], ['events', 'Event viewer'], ['registry', 'Registry'], ['cmd', 'CMD prompt'], ['powershell', 'PowerShell'], ['bash', 'Terminal']];
+const DEV_TABS = [['overview', 'Overview'], ['software', 'Software'], ['scripts', 'Scripts'], ['console', 'Console'], ['services', 'Services'],
+  ['files', 'Files'], ['events', 'Event viewer'], ['registry', 'Registry']];
+// Older links: Install software, CMD, PowerShell, Terminal.
+const DEV_ALIAS = { install: 'software', cmd: 'console', powershell: 'console', bash: 'console' };
 async function devicePage(main, t, admin) {
   const nodes = await api('GET', `/api/t/${t.id}/nodes`);
   const n = nodes.find((x) => x.id === state.routeArg);
@@ -6409,9 +6525,11 @@ async function devicePage(main, t, admin) {
   if (!n) { main.append(back, header('Device not found', 'It may have been removed.')); return; }
   const win = /windows/i.test(n.os || '');
   const staff = isStaff() && n.managed;
-  const shown = (k) => k === 'overview' || (staff && ({ install: win, registry: win, cmd: win, powershell: win, bash: !win }[k] ?? true));
+  const shown = (k) => k === 'overview' || (staff && ({ registry: win }[k] ?? true));
   const tabs = DEV_TABS.filter(([k]) => shown(k)).map(([k, l]) => [k, k === 'events' && !win ? 'Logs' : l]);
-  const cur = tabs.some(([k]) => k === state.routeArg2) ? state.routeArg2 : 'overview';
+  const want = DEV_ALIAS[state.routeArg2] || state.routeArg2;
+  if (DEV_ALIAS[state.routeArg2] === 'console' && state.routeArg2 !== 'console') devConsoleShell[n.id] = state.routeArg2 === 'bash' ? 'bash' : state.routeArg2;
+  const cur = tabs.some(([k]) => k === want) ? want : 'overview';
   main.append(back,
     header(h('span', { class: 'dev-title' }, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.name),
       [n.os, n.ip, !n.managed ? 'Static WireGuard config' : n.online ? 'Online' : `Last seen ${ago(n.lastSeen)}`, n.disabled && 'disabled'].filter(Boolean).join(' · '),
@@ -6419,9 +6537,27 @@ async function devicePage(main, t, admin) {
     h('div', { class: 'bk-tabs dev-tabs' }, tabs.map(([k, l]) => h('button', { class: `bk-tab ${cur === k ? 'on' : ''}`, onclick: () => go(`#/t/${t.id}/device/${n.id}/${k}`) }, l))));
   const body = h('div', { class: 'dev-body' });
   main.append(body);
-  const fn = { overview: devOverview, software: devSoftware, install: devInstall, scripts: devScripts, services: devServices, files: devFiles, events: devEvents, registry: devRegistry, cmd: devConsole, powershell: devConsole, bash: devConsole }[cur];
-  await fn(body, t, n, admin, cur);
+  const fn = { overview: devOverview, software: devSoftwareTab, scripts: devScripts, services: devServices, files: devFiles, events: devEvents, registry: devRegistry, console: devConsoleTab }[cur];
+  await fn(body, t, n, admin, state.routeArg2 === 'install' ? 'install' : cur);
 }
+// Software: what is installed, and (Windows) install from the repository.
+async function devSoftwareTab(body, t, n, admin, which) {
+  const win = /windows/i.test(n.os || '');
+  const mode = which === 'install' ? 'install' : devSwUI.mode || 'inventory';
+  if (!win) return devSoftware(body, t, n);
+  body.append(h('div', { class: 'seg', style: 'margin-bottom:14px' }, [['inventory', 'Installed'], ['install', 'Install from repository']].map(([k, l]) => h('button', { class: mode === k ? 'on' : '', onclick: () => { devSwUI.mode = k; go(`#/t/${t.id}/device/${n.id}/software`); render(); } }, l))));
+  const inner = h('div'); body.append(inner);
+  return mode === 'install' ? devInstall(inner, t, n) : devSoftware(inner, t, n);
+}
+// Console: CMD or PowerShell on Windows, Bash elsewhere.
+const devConsoleShell = {};
+async function devConsoleTab(body, t, n, admin) {
+  const win = /windows/i.test(n.os || '');
+  const shell = win ? (devConsoleShell[n.id] === 'cmd' ? 'cmd' : 'powershell') : 'bash';
+  if (win) body.append(h('div', { class: 'seg', style: 'margin-bottom:12px' }, [['powershell', 'PowerShell'], ['cmd', 'CMD']].map(([k, l]) => h('button', { class: shell === k ? 'on' : '', onclick: () => { devConsoleShell[n.id] = k; render(); } }, l))));
+  return devConsole(body, t, n, admin, shell);
+}
+
 // Wait for a run started from the device page; null if the page was left first.
 async function devWait(n, runId, alive, onTick) {
   for (;;) {
@@ -6506,7 +6642,7 @@ async function devOverview(body, t, n, admin) {
 }
 
 // Software inventory: read from the device's registry (Windows) or package manager (Linux).
-const devSwUI = { q: '' };
+const devSwUI = { q: '', mode: 'inventory' };
 async function devSoftware(body, t, n) {
   const alive = () => body.isConnected;
   const q = h('input', { type: 'search', placeholder: 'Search name or publisher', value: devSwUI.q, style: 'max-width:280px' });
