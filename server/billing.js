@@ -27,7 +27,7 @@ function install(deps) {
   const save = (v) => db.run("INSERT INTO platform_settings (key, value) VALUES ('billing', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", JSON.stringify(v));
   function requireBilling(req) {
     const u = requireUser(req);
-    if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'provider admins only');
+    if (!u.sysadmin) throw new HttpError(403, 'only a System Administrator can see billing');
     return u;
   }
   const customers = () => db.all('SELECT id, name, slug FROM tenants WHERE id != ? ORDER BY name', providerId() || '');

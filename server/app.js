@@ -288,7 +288,9 @@ function createApp(opts = {}) {
     if (!tok) return null;
     const s = db.get('SELECT * FROM sessions WHERE token_hash = ?', U.sha256(tok));
     if (!s || s.expires_at < U.now()) return null;
-    return db.get('SELECT id, email, name, is_superadmin, must_change_password FROM users WHERE id = ?', s.user_id);
+    const u = db.get('SELECT id, email, name, is_superadmin, must_change_password FROM users WHERE id = ?', s.user_id);
+    if (u) u.sysadmin = isSysAdmin(u);
+    return u;
   }
 
   let mailer = null; // set once the email module is installed (below)
@@ -308,6 +310,22 @@ function createApp(opts = {}) {
     return r === 'owner' || r === 'admin' ? r : null;
   }
 
+  // User types (with a provider):
+  //   System Administrator  = platform admin, or an owner of the provider organization: everything.
+  //   Technician            = an admin of the provider organization: runs every customer, but not the
+  //                           platform (settings, billing, email, imports, the team, deleting customers).
+  //   Customer Administrator = an admin (or owner) of a customer organization.
+  //   Member                = a regular contact of a customer organization.
+  function isSysAdmin(user) {
+    if (!user) return false;
+    if (user.is_superadmin) return true;
+    return providerId() ? providerRole(user) === 'owner' : false;
+  }
+  function requireSysAdmin(req) {
+    const u = requireUser(req);
+    if (!isSysAdmin(u)) throw new HttpError(403, 'only a System Administrator can do this');
+    return u;
+  }
   function roleIn(user, tid) {
     if (user.is_superadmin) return 'owner';
     const direct = directRole(user, tid);
@@ -443,7 +461,7 @@ function createApp(opts = {}) {
       .filter((t) => t.role)
       .sort((a, b) => (b.provider - a.provider) || a.name.localeCompare(b.name));
     return {
-      user: { id: u.id, email: u.email, name: u.name, superadmin: !!u.is_superadmin, mustChangePassword: !!u.must_change_password },
+      user: { id: u.id, email: u.email, name: u.name, superadmin: !!u.is_superadmin, sysadmin: isSysAdmin(u), type: isSysAdmin(u) ? 'sysadmin' : providerRole(u) ? 'technician' : null, mustChangePassword: !!u.must_change_password },
       tenants,
       provider: prov ? { id: prov, name: all.find((t) => t.id === prov)?.name, staff } : null,
       allowCreateOrg: prov ? staff : (cfg.allowSignup || !!u.is_superadmin),
@@ -479,7 +497,7 @@ function createApp(opts = {}) {
   // Platform admin: choose the provider organization (or none).
   route('PUT', '/api/platform/provider', ({ req, body }) => {
     const u = requireUser(req);
-    if (!u.is_superadmin) throw new HttpError(403, 'only the platform admin can change this');
+    if (!isSysAdmin(u)) throw new HttpError(403, 'only a System Administrator can change this');
     const id = body.tenantId || null;
     if (id && !db.get('SELECT 1 FROM tenants WHERE id = ?', id)) throw new HttpError(404, 'organization not found');
     if (id) db.run("INSERT INTO platform_settings (key, value) VALUES ('provider_tenant_id', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", id);
@@ -624,6 +642,7 @@ function createApp(opts = {}) {
 
   route('PATCH', '/api/t/:tid', ({ req, p, body }) => {
     requireRole(req, p.tid, 'admin');
+    if (p.tid === providerId() && !isSysAdmin(req.user)) throw new HttpError(403, 'only a System Administrator can rename the provider organization');
     const name = String(body.name || '').trim();
     if (!name) throw bad('name is required');
     db.run('UPDATE tenants SET name = ? WHERE id = ?', name, p.tid);
@@ -633,6 +652,7 @@ function createApp(opts = {}) {
 
   route('DELETE', '/api/t/:tid', ({ req, p, body }) => {
     requireRole(req, p.tid, 'owner');
+    if (providerId() && !isSysAdmin(req.user)) throw new HttpError(403, 'only a System Administrator can delete a customer');
     if (p.tid === providerId()) throw bad('this is the provider organization; choose another provider (or none) before deleting it');
     const t = db.get('SELECT slug FROM tenants WHERE id = ?', p.tid);
     if (body.confirm !== t.slug) throw bad(`type the organization slug "${t.slug}" to confirm`);
@@ -939,8 +959,15 @@ function createApp(opts = {}) {
       FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = ? ORDER BY u.email`, p.tid);
   });
 
+  // The provider's own team (System Administrators and Technicians) is managed by System Administrators only.
+  const teamGuard = (req, tid) => { if (tid === providerId() && !isSysAdmin(req.user)) throw new HttpError(403, 'only a System Administrator manages the team'); };
+  // With a provider, a customer needs no owner: its Customer Administrators run it.
+  const needsOwner = (tid) => !providerId() || tid === providerId();
+  // Technicians manage a customer's people fully, including older "owner" accounts (shown as Customer Administrators).
+  const staffOver = (req, tid) => !!providerId() && tid !== providerId() && !!providerRole(req.user);
   route('POST', '/api/t/:tid/members', async ({ req, p, body }) => {
     const myRole = requireRole(req, p.tid, 'admin');
+    teamGuard(req, p.tid);
     const email = String(body.email || '').trim().toLowerCase();
     const role = body.role || 'member';
     if (!ROLE_RANK[role]) throw bad('invalid role');
@@ -970,15 +997,18 @@ function createApp(opts = {}) {
   // so a customer's admin can't take over an account that also works elsewhere.
   route('POST', '/api/t/:tid/members/:uid/reset-password', async ({ req, p, body }) => {
     const myRole = requireRole(req, p.tid, 'admin');
+    teamGuard(req, p.tid);
     if (p.uid === req.user.id) throw bad('change your own password under Settings');
     const target = db.get('SELECT id, email, is_superadmin FROM users WHERE id = ?', p.uid);
     const m = target && db.get('SELECT role FROM memberships WHERE tenant_id = ? AND user_id = ?', p.tid, p.uid);
     if (!m) throw new HttpError(404, 'member not found');
     if (target.is_superadmin && !req.user.is_superadmin) throw new HttpError(403, 'only a platform admin can reset that account');
-    if (ROLE_RANK[m.role] > ROLE_RANK[myRole]) throw new HttpError(403, 'not allowed');
+    if (ROLE_RANK[m.role] > ROLE_RANK[myRole] && !staffOver(req, p.tid)) throw new HttpError(403, 'not allowed');
     for (const x of db.all('SELECT tenant_id, role FROM memberships WHERE user_id = ?', p.uid)) {
+      if (x.tenant_id === providerId() && !isSysAdmin(req.user)) throw new HttpError(403, `${target.email} is on your team: only a System Administrator can reset that password`);
       const mine = roleIn(req.user, x.tenant_id);
-      if (!mine || ROLE_RANK[mine] < ROLE_RANK.admin || ROLE_RANK[x.role] > ROLE_RANK[mine]) throw new HttpError(403, `${target.email} also belongs to an organization you don't manage; ask its admin`);
+      const over = !!providerId() && x.tenant_id !== providerId() && !!providerRole(req.user);
+      if (!mine || ROLE_RANK[mine] < ROLE_RANK.admin || (ROLE_RANK[x.role] > ROLE_RANK[mine] && !over)) throw new HttpError(403, `${target.email} also belongs to an organization you don't manage; ask its admin`);
     }
     const tempPassword = U.token('tmp', 9);
     db.tx(() => {
@@ -1010,11 +1040,12 @@ function createApp(opts = {}) {
 
   route('PATCH', '/api/t/:tid/members/:uid', ({ req, p, body }) => {
     const myRole = requireRole(req, p.tid, 'admin');
+    teamGuard(req, p.tid);
     const m = db.get('SELECT role FROM memberships WHERE tenant_id = ? AND user_id = ?', p.tid, p.uid);
     if (!m) throw new HttpError(404, 'member not found');
     if (!ROLE_RANK[body.role]) throw bad('invalid role');
-    if (Math.max(ROLE_RANK[body.role], ROLE_RANK[m.role]) > ROLE_RANK[myRole]) throw new HttpError(403, 'not allowed');
-    if (m.role === 'owner' && body.role !== 'owner' && !ownersLeft(p.tid, p.uid)) throw bad('an organization needs at least one owner');
+    if (staffOver(req, p.tid) ? body.role === 'owner' : Math.max(ROLE_RANK[body.role], ROLE_RANK[m.role]) > ROLE_RANK[myRole]) throw new HttpError(403, 'not allowed');
+    if (needsOwner(p.tid) && m.role === 'owner' && body.role !== 'owner' && !ownersLeft(p.tid, p.uid)) throw bad(p.tid === providerId() ? 'keep at least one System Administrator' : 'an organization needs at least one owner');
     db.run('UPDATE memberships SET role = ? WHERE tenant_id = ? AND user_id = ?', body.role, p.tid, p.uid);
     audit(p.tid, req.user.email, 'member.role', p.uid, body.role);
     return { ok: true };
@@ -1022,10 +1053,11 @@ function createApp(opts = {}) {
 
   route('DELETE', '/api/t/:tid/members/:uid', ({ req, p }) => {
     const myRole = requireRole(req, p.tid, p.uid === req.user.id ? 'member' : 'admin');
+    if (p.uid !== req.user.id) teamGuard(req, p.tid);
     const m = db.get('SELECT role FROM memberships WHERE tenant_id = ? AND user_id = ?', p.tid, p.uid);
     if (!m) throw new HttpError(404, 'member not found');
-    if (ROLE_RANK[m.role] > ROLE_RANK[myRole]) throw new HttpError(403, 'not allowed');
-    if (m.role === 'owner' && !ownersLeft(p.tid, p.uid)) throw bad('an organization needs at least one owner');
+    if (ROLE_RANK[m.role] > ROLE_RANK[myRole] && !staffOver(req, p.tid)) throw new HttpError(403, 'not allowed');
+    if (needsOwner(p.tid) && m.role === 'owner' && !ownersLeft(p.tid, p.uid)) throw bad(p.tid === providerId() ? 'keep at least one System Administrator' : 'an organization needs at least one owner');
     db.tx(() => {
       db.run('DELETE FROM memberships WHERE tenant_id = ? AND user_id = ?', p.tid, p.uid);
       db.run('UPDATE nodes SET disabled = 1 WHERE tenant_id = ? AND user_id = ?', p.tid, p.uid);

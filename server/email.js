@@ -36,7 +36,7 @@ function install(deps) {
   const isEmail = (e) => /^[^\s@<>]{1,64}@[^\s@<>]{1,190}\.[^\s@<>]{2,}$/.test(String(e || ''));
   const sig = (n) => crypto.createHmac('sha256', get(S.secret)).update(`ticket:${n}`).digest('hex').slice(0, 10);
 
-  function canManage(user) { return user.is_superadmin || (providerId() ? !!providerRole(user) : false); }
+  function canManage(user) { return !!user.sysadmin; } // System Administrators only
 
   // ---------- sending ----------
   function replyTo(number) {

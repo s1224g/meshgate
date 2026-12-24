@@ -662,7 +662,7 @@ function install(deps) {
     } finally { repoChecking = false; }
   }
   route('POST', '/api/platform/backup-storage/check', async ({ req }) => {
-    if (!req.user?.is_superadmin) throw new HttpError(403, 'only the platform admin can do this');
+    if (!req.user?.sysadmin) throw new HttpError(403, 'only a System Administrator can do this');
     const h = await checkStorage();
     if (!h) throw bad('backup storage is not set up');
     return h;
@@ -719,14 +719,14 @@ function install(deps) {
 
   // ---------- platform storage settings ----------
   route('GET', '/api/platform/backup-storage', ({ req }) => {
-    if (!req.user?.is_superadmin) throw new HttpError(403, 'only the platform admin can see this');
+    if (!req.user?.sysadmin) throw new HttpError(403, 'only a System Administrator can see this');
     const c = storageConfig();
     return { configured: !!c, ...(c ? { endpoint: c.endpoint, region: c.region, bucket: c.bucket, prefix: c.prefix || '', accessKeyId: c.accessKeyId } : {}), resticOnServer: resticAvailable(), localFallback: !!localDir,
       health: health(), checks: db.get('SELECT COUNT(*) AS n, SUM(ok = 0) AS bad, MIN(checked_at) AS oldest FROM backup_checks') };
   });
 
   route('PUT', '/api/platform/backup-storage', async ({ req, body }) => {
-    if (!req.user?.is_superadmin) throw new HttpError(403, 'only the platform admin can change this');
+    if (!req.user?.sysadmin) throw new HttpError(403, 'only a System Administrator can change this');
     if (body.clear) { db.run("DELETE FROM platform_settings WHERE key = 'backup_storage'"); audit(null, req.user.email, 'backup.storage', 'cleared'); return { ok: true }; }
     const cur = storageConfig();
     const c = {

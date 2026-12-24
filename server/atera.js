@@ -67,9 +67,8 @@ function install(deps) {
 
   function requireAdmin(req) {
     const u = requireUser(req);
-    if (u.is_superadmin) return u;
-    if (providerId() ? ['owner', 'admin'].includes(providerRole(u)) : false) return u;
-    throw new HttpError(403, 'only the provider\'s admins can import from Atera');
+    if (u.sysadmin) return u;
+    throw new HttpError(403, 'only a System Administrator can import from Atera');
   }
 
   let last = 0;
