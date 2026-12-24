@@ -104,6 +104,7 @@ window.addEventListener('hashchange', render);
 
 async function loadMe() {
   try { state.me = await api('GET', '/api/me'); } catch { state.me = null; }
+  if (state.me && !state.me.user.mustChangePassword) await loadTicketStatuses();
 }
 
 async function render() {
@@ -1998,6 +1999,45 @@ async function browseModal(t, m, machines) {
 }
 
 // Ticket email through Postmark (provider admins).
+// Settings → Ticket statuses: rename, recolor, reorder, add and delete. Each custom status counts as a built-in one.
+const ST_BASE = { open: 'Open', in_progress: 'In progress', waiting: 'Waiting on customer', resolved: 'Resolved', closed: 'Closed' };
+async function ticketStatusesCard(main) {
+  const d = await api('GET', '/api/tickets/statuses');
+  let list = d.statuses.map((x) => ({ ...x }));
+  const err = h('div');
+  const tbody = h('tbody');
+  const saveBtn = h('button', { class: 'primary', disabled: true }, 'Save statuses');
+  const dirty = () => { saveBtn.disabled = false; };
+  const draw = () => tbody.replaceChildren(...list.map((x, i) => {
+    const sw = h('span', { class: `st-swatch ${x.color}` });
+    const color = h('select', { class: 'sm-select', onchange: (e) => { x.color = e.target.value; sw.className = `st-swatch ${x.color}`; dirty(); } }, d.colors.map((c) => h('option', { value: c, selected: c === x.color }, c[0].toUpperCase() + c.slice(1))));
+    const name = h('input', { type: 'text', value: x.label, maxlength: 40, oninput: (e) => { x.label = e.target.value; dirty(); } });
+    const base = x.builtin ? h('span', { class: 'sub' }, 'Built in') : h('select', { class: 'sm-select', onchange: (e) => { x.base = e.target.value; dirty(); } }, Object.entries(ST_BASE).map(([k, l]) => h('option', { value: k, selected: k === x.base }, l)));
+    const move = (dir) => { const j = i + dir; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; dirty(); draw(); };
+    return h('tr', {},
+      h('td', { style: 'white-space:nowrap' }, h('button', { class: 'sm ghost', title: 'Move up', disabled: i === 0, onclick: () => move(-1) }, '↑'), h('button', { class: 'sm ghost', title: 'Move down', disabled: i === list.length - 1, onclick: () => move(1) }, '↓')),
+      h('td', {}, sw, ' ', color), h('td', {}, name), h('td', {}, base),
+      h('td', { class: 'sub' }, x.tickets === undefined ? 'new' : `${x.tickets} ticket${x.tickets === 1 ? '' : 's'}`),
+      h('td', { style: 'text-align:right' }, x.builtin ? null : h('button', { class: 'sm danger', onclick: () => {
+        if (x.tickets && !confirm(`Delete "${x.label}"? Its ${x.tickets} ticket${x.tickets === 1 ? '' : 's'} will show "${list.find((y) => y.key === x.base)?.label || ST_BASE[x.base]}" instead.`)) return;
+        list.splice(i, 1); dirty(); draw();
+      } }, 'Delete')));
+  }));
+  draw();
+  saveBtn.onclick = action(async () => {
+    await api('PUT', '/api/tickets/statuses', { statuses: list.map(({ key, label, color, base }) => ({ key, label, color, base })) });
+    await loadTicketStatuses();
+    toast('Ticket statuses saved');
+    const fresh = await api('GET', '/api/tickets/statuses');
+    list = fresh.statuses.map((x) => ({ ...x })); draw(); saveBtn.disabled = true;
+  }, err);
+  main.append(h('div', { class: 'card' }, h('h2', {}, 'Ticket statuses'),
+    h('p', { class: 'muted small' }, 'Rename, recolor and reorder statuses, and add your own. Each status you add counts as one of the five built-in ones, which decides how tickets behave: whether they are active, reopen when the customer replies, or close on their own after being resolved.'),
+    err,
+    h('div', { class: 'tablewrap' }, h('table', { class: 'st-table' }, h('thead', {}, h('tr', {}, ['', 'Color', 'Name', 'Counts as', 'Tickets', ''].map((x) => h('th', {}, x)))), tbody)),
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { onclick: () => { list.push({ label: 'New status', color: 'purple', base: 'in_progress' }); dirty(); draw(); tbody.lastChild?.querySelector('input')?.select(); } }, '+ Add status'), h('span', { style: 'flex:1' }), saveBtn)));
+}
+
 async function ticketEmailCard(main) {
   const d = await api('GET', '/api/platform/email').catch(() => null);
   if (!d) return;
@@ -2684,7 +2724,31 @@ const T_PRIO = { urgent: 'Critical', high: 'High', normal: 'Medium', low: 'Low' 
 const T_TYPE = { incident: 'Incident', problem: 'Problem', request: 'Request', change: 'Change' };
 const T_IMPACT = { none: 'No impact', minor: 'Minor', major: 'Major', site_down: 'Site down', server_issue: 'Server issue', crisis: 'Crisis' };
 const T_SOURCE = { web: 'Technician', portal: 'Customer', alert: 'Monitoring alert', tray: 'Request support (tray)', email: 'Email' };
-const statusChip = (s) => h('span', { class: `chip ${s === 'open' ? 'accent' : ['waiting', 'scheduled', 'on_hold'].includes(s) ? 'warn' : ['resolved', 'closed'].includes(s) ? 'ok' : ''}` }, T_STATUS[s] || s);
+// Statuses come from Settings → Ticket statuses (System Administrators edit them).
+const T_META = {};
+const ST_CHIP = { blue: 'accent', amber: 'warn', green: 'ok', red: 'bad', gray: '', purple: 'st-purple', teal: 'st-teal' };
+const stClass = (key) => `stc-${T_META[key]?.color || 'gray'}`;
+async function loadTicketStatuses() {
+  const d = await api('GET', '/api/tickets/statuses').catch(() => null);
+  if (!d) return;
+  for (const k of Object.keys(T_STATUS)) delete T_STATUS[k];
+  for (const k of Object.keys(T_META)) delete T_META[k];
+  for (const x of d.statuses) { T_STATUS[x.key] = x.label; T_META[x.key] = x; }
+  const of = (bases) => d.statuses.filter((x) => bases.includes(x.base)).map((x) => x.key);
+  ACTIVE_ST.splice(0, ACTIVE_ST.length, ...of(['open', 'in_progress', 'waiting']));
+  T_VIEWS.splice(0, T_VIEWS.length,
+    ['active', 'All Active Tickets', { statuses: ACTIVE_ST }],
+    ['mine', 'My Tickets', { statuses: ACTIVE_ST, techs: ['me'] }],
+    ['unassigned', 'Unassigned', { statuses: ACTIVE_ST, techs: ['none'] }],
+    ['unread', 'Unread', { statuses: ACTIVE_ST, read: 'unread' }],
+    ['waiting', T_STATUS.waiting || 'Waiting on Customer', { statuses: ['waiting'] }],
+    ...d.statuses.filter((x) => !x.builtin && ['open', 'in_progress', 'waiting'].includes(x.base)).map((x) => [x.key, x.label, { statuses: [x.key] }]),
+    ['overdue', 'Overdue', { statuses: ACTIVE_ST, overdue: true }],
+    ['done', `${T_STATUS.resolved || 'Resolved'} & ${T_STATUS.closed || 'Closed'}`, { statuses: of(['resolved', 'closed']) }],
+    ['all', 'All Tickets', {}]);
+  if (!T_VIEWS.some(([k]) => k === tkUI.view)) tkUI.view = 'active';
+}
+const statusChip = (s) => h('span', { class: `chip ${ST_CHIP[T_META[s]?.color] ?? ''}` }, T_STATUS[s] || s);
 const prioChip = (p) => h('span', { class: `chip ${p === 'urgent' ? 'bad' : p === 'high' ? 'warn' : ''}` }, T_PRIO[p] || p);
 // ---------- the ticket list (Atera-style) ----------
 const ACTIVE_ST = ['open', 'in_progress', 'scheduled', 'waiting', 'on_hold'];
@@ -2838,7 +2902,7 @@ async function ticketsPage(main, t) {
         prioSel.addEventListener('change', patch(x, { priority: prioSel.value }, `#${x.number}: priority ${T_PRIO[prioSel.value]}`));
         const readSel = h('select', { class: `tk-inline tk-read ${x.unread ? 'unread' : ''}`, onclick: stop }, h('option', { value: 'read', selected: !x.unread }, '● Read'), h('option', { value: 'unread', selected: !!x.unread }, '● Unread'));
         readSel.addEventListener('change', action(async () => { await api('POST', `/api/tickets/${x.id}/read`, { read: readSel.value === 'read' }); x.unread = readSel.value === 'unread'; draw(); }));
-        const stSel = h('select', { class: `tk-status st-${x.status}`, onclick: stop, disabled: !tech && !['resolved', 'closed', 'open'].includes(x.status) },
+        const stSel = h('select', { class: `tk-status ${stClass(x.status)}`, onclick: stop, disabled: !tech && !['resolved', 'closed', 'open'].includes(x.status) },
           Object.entries(T_STATUS).filter(([k]) => tech || ['open', 'resolved', 'closed', x.status].includes(k)).map(([k, l]) => h('option', { value: k, selected: k === x.status }, l)));
         stSel.addEventListener('change', patch(x, { status: stSel.value }, `#${x.number}: ${T_STATUS[stSel.value]}`));
         const who = x.requester?.name || x.requester?.email || '';
@@ -3211,7 +3275,7 @@ async function ticketPage(main, t) {
     const comments = d.comments.filter((c) => c.via !== 'event');
     const events = d.comments.filter((c) => c.via === 'event');
     // ---- header
-    const statusSel = h('select', { class: `tkp-status st-${k.status}`, disabled: !d.tech && !['resolved', 'closed', 'open'].includes(k.status) && false,
+    const statusSel = h('select', { class: `tkp-status ${stClass(k.status)}`, disabled: !d.tech && !['resolved', 'closed', 'open'].includes(k.status) && false,
       onchange: (e) => update({ status: e.target.value })() },
     Object.entries(T_STATUS).filter(([v]) => d.tech || ['open', 'resolved', v === k.status ? v : 'closed'].includes(v)).map(([v, l]) => h('option', { value: v, selected: v === k.status }, l)));
     const menu = h('div', { class: 'tkp-menu', style: 'display:none' });
@@ -4444,6 +4508,7 @@ async function settingsPage(main, t, admin) {
   if (state.me.user.superadmin) await backupStorageCard(main);
   const staff = state.me.user.superadmin || state.me.provider?.staff;
   if (staff && t.isProvider) await ticketEmailCard(main);
+  if (staff && t.isProvider && isSysAdmin()) await ticketStatusesCard(main);
   if (staff && !t.isProvider) await emailDomainsCard(main, t);
   if (!t.isProvider) await customerProfileCard(main, t, admin);
   if (state.me.user.superadmin) {

@@ -499,3 +499,49 @@ test('ticket work timer: kept on the server per technician, so it follows them t
   assert.ok(!(await tech.get('/api/timers')).data.some((x) => x.ticketId === id));
   assert.equal((await tech.put(`/api/tickets/${id}/timer`, { action: 'fly' })).status, 400);
 });
+
+test('ticket statuses: System Administrators rename, add and delete; each counts as a built-in status', async () => {
+  const d = (await tech.get('/api/tickets/statuses')).data;
+  assert.deepEqual(d.statuses.map((x) => x.key), ['open', 'in_progress', 'scheduled', 'waiting', 'on_hold', 'resolved', 'closed']);
+  assert.equal(d.canEdit, false, 'technicians cannot edit');
+  const list = d.statuses.map(({ key, label, color, base }) => ({ key, label, color, base }));
+  assert.equal((await tech.put('/api/tickets/statuses', { statuses: list })).status, 403);
+  // Rename Open, add "Awaiting parts" (counts as Waiting), drop "Scheduled".
+  const next = list.filter((x) => x.key !== 'scheduled').map((x) => (x.key === 'open' ? { ...x, label: 'New' } : x));
+  next.splice(4, 0, { label: 'Awaiting parts', color: 'purple', base: 'waiting' });
+  assert.equal((await owner.put('/api/tickets/statuses', { statuses: next.filter((x) => x.key !== 'closed') })).status, 400, 'built-ins cannot be deleted');
+  assert.equal((await owner.put('/api/tickets/statuses', { statuses: [...next, { label: 'new', color: 'red', base: 'open' }] })).status, 400, 'names are unique');
+  assert.equal((await owner.put('/api/tickets/statuses', { statuses: [...next, { label: 'Odd', base: 'nowhere' }] })).status, 400);
+  const sv = await owner.put('/api/tickets/statuses', { statuses: next });
+  assert.equal(sv.status, 200, JSON.stringify(sv.data));
+  const saved = sv.data.statuses;
+  const parts = saved.find((x) => x.label === 'Awaiting parts');
+  assert.equal(parts.key, 'awaiting_parts');
+  assert.equal(saved.find((x) => x.key === 'open').label, 'New');
+  // Customers see the names but not ticket counts.
+  const cust = (await acmeUser.get('/api/tickets/statuses')).data.statuses;
+  assert.equal(cust.find((x) => x.key === 'awaiting_parts').label, 'Awaiting parts');
+  assert.equal(cust[0].tickets, undefined);
+  // Use it: shown as itself, stored as Waiting, still active.
+  const k = (await tech.post(`/api/t/${sbs}/tickets`, { tenantId: acme, subject: 'Laptop screen cracked', requesterEmail: 'office@acme.com' })).data;
+  let r = await tech.patch(`/api/tickets/${k.id}`, { status: 'awaiting_parts' });
+  assert.deepEqual([r.data.status, r.data.baseStatus], ['awaiting_parts', 'waiting']);
+  assert.ok((await tech.get(`/api/t/${sbs}/tickets`)).data.tickets.some((x) => x.id === k.id && x.status === 'awaiting_parts'));
+  assert.equal((await tech.patch(`/api/tickets/${k.id}`, { status: 'scheduled' })).status, 400, 'a deleted status is gone');
+  assert.equal((await tech.get('/api/tickets/statuses')).data.statuses.find((x) => x.key === 'awaiting_parts').tickets, 1);
+  // It now counts as In progress: its tickets move with it.
+  await owner.put('/api/tickets/statuses', { statuses: saved.map((x) => (x.key === 'awaiting_parts' ? { ...x, base: 'in_progress' } : x)) });
+  r = (await tech.get(`/api/tickets/${k.id}`)).data.ticket;
+  assert.deepEqual([r.status, r.baseStatus], ['awaiting_parts', 'in_progress']);
+  // Deleted: the ticket shows what it counted as.
+  await owner.put('/api/tickets/statuses', { statuses: saved.filter((x) => x.key !== 'awaiting_parts') });
+  r = (await tech.get(`/api/tickets/${k.id}`)).data.ticket;
+  assert.equal(r.status, 'in_progress');
+  // A customer reply to a custom Waiting status reopens it as plain Open.
+  const back = (await owner.put('/api/tickets/statuses', { statuses: [...saved.filter((x) => x.key !== 'awaiting_parts'), { label: 'Awaiting parts', color: 'purple', base: 'waiting' }] })).data.statuses;
+  await tech.patch(`/api/tickets/${k.id}`, { status: back.at(-1).key });
+  await acmeAdmin.post(`/api/tickets/${k.id}/comments`, { body: 'Any news on the part?' });
+  r = (await tech.get(`/api/tickets/${k.id}`)).data.ticket;
+  assert.deepEqual([r.status, r.baseStatus], ['open', 'open']);
+  await owner.put('/api/tickets/statuses', { statuses: list }); // back to the defaults for later tests
+});
