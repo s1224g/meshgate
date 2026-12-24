@@ -1007,3 +1007,13 @@ select.tk-status.stc-teal, .tkp-status.stc-teal { background-color: #f0fdfa; bor
 .st-swatch.red { background: #ef4444; } .st-swatch.purple { background: #8b5cf6; } .st-swatch.teal { background: #14b8a6; }
 .st-table td { vertical-align: middle; }
 .st-table input[type=text] { min-width: 180px; }
+.tk-sla { white-space: nowrap; }
+.sla-chip { font-size: 12px; }
+.sla-row { margin-bottom: 4px; }
+.meter { height: 6px; background: var(--soft); border-radius: 3px; overflow: hidden; margin-top: 3px; }
+.meter span { display: block; height: 100%; }
+.sla-card { margin-bottom: 14px; }
+.sla-targets { margin-top: 10px; width: auto; min-width: 420px; }
+.sla-targets td, .sla-targets th { padding: 6px 14px 6px 0; }
+.sla-cell { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.sla-sub { font-size: 11px; }

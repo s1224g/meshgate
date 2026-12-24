@@ -222,6 +222,11 @@ rt.listenOrExplain(server, port, undefined, async () => {
   await call('POST', '/api/software', { name: 'Google Chrome', vendor: 'Google', category: 'Browsers', source: 'winget', wingetId: 'Google.Chrome' });
   await call('POST', '/api/software', { name: '7-Zip', vendor: 'Igor Pavlov', category: 'Utilities', source: 'winget', wingetId: '7zip.7zip' });
   await call('POST', '/api/software', { name: 'Adobe Acrobat Reader', vendor: 'Adobe', category: 'Productivity', source: 'winget', wingetId: 'Adobe.Acrobat.Reader.64-bit' });
+  // SLAs & contracts
+  const goldSla = await call('POST', '/api/sla/policies', { name: 'Gold 24×7', description: 'Around the clock for critical systems.', calendar: { mode: '24x7', tz: 'America/New_York' },
+    targets: { urgent: { response: 15, resolution: 240 }, high: { response: 60, resolution: 480 }, normal: { response: 240, resolution: 1440 }, low: { response: 480, resolution: 2880 } }, pauseWaiting: true, warnPct: 75 });
+  await call('POST', '/api/contracts', { tenantId: globex, name: 'Managed IT – Gold', type: 'managed', slaId: goldSla.id, startDate: '2026-01-01', endDate: '2026-12-31', autoRenew: true, renewMonths: 12, monthlyFee: 250, perDevice: 45, perUser: 15, notes: 'All remote and onsite support during business hours. Projects and hardware quoted separately.' });
+  await call('POST', '/api/contracts', { tenantId: globex, name: 'POS upgrade project', type: 'block', startDate: '2026-11-15', endDate: '2027-01-15', fixedFee: 2400, hoursIncluded: 20, overageRate: 150, notifyDays: 30 });
   await call('POST', '/api/software', { name: 'Zoom Workplace', vendor: 'Zoom', category: 'Meetings', source: 'url', url: 'https://zoom.us/client/latest/ZoomInstallerFull.msi?archType=x64', kind: 'msi', installArgs: '/qn /norestart ZoomAutoUpdate=1' });
   const ps = await call('POST', '/api/software', { name: 'SBS desktop shortcuts', version: '2.1', vendor: 'SBS', category: 'SBS tools', installArgs: '-Company SBS' });
   await fetch(`${base}/api/software/${ps.id}/file?name=sbs-shortcuts.ps1`, { method: 'PUT', headers: { 'x-meshgate': '1', cookie, 'content-type': 'application/octet-stream' }, body: 'param([string]$Company)\r\nWrite-Output "Shortcuts for $Company"\r\n' });
