@@ -145,6 +145,17 @@ async function main() {
     const none = await op('events.query', { log: 'System', levels: ['critical'], hours: 1, id: '99999' });
     must(Array.isArray(none) && none.length === 0, 'an empty result is not an error');
     out.events = { count: ev.length, first: ev[0].src };
+    // Overview: the agent reports the domain or workgroup (1.3.4+), and the last reboot comes from uptime.
+    let ov;
+    for (const t0 = Date.now(); Date.now() - t0 < 3 * 60_000;) {
+      ov = (await call(`/api/t/${pc.tenantId}/nodes/${pc.id}/overview`, null, cookie)).data;
+      if (ov.details?.domain && ov.details.lastReboot) break;
+      await new Promise((res) => setTimeout(res, 3000));
+    }
+    must(ov.details?.domain?.name, `no domain reported: ${JSON.stringify(ov.details)}`);
+    must(ov.details.lastReboot > 0 && ov.details.lastReboot < Date.now(), 'no last reboot');
+    must(ov.details.machineName && ov.details.privateIps.length, `machine name / private IP: ${JSON.stringify(ov.details)}`);
+    out.overview = { domain: ov.details.domain, lastReboot: new Date(ov.details.lastReboot).toISOString(), privateIps: ov.details.privateIps, publicIp: ov.details.publicIp };
     console.log(JSON.stringify(out));
     return;
   }

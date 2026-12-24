@@ -647,6 +647,57 @@ function createApp(opts = {}) {
     return db.all(`${NODE_SQL} WHERE n.tenant_id = ? AND n.id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY n.name`, p.tid).map(parseNode).map(publicNode);
   });
 
+  // The device page's Overview: details, alerts and what happened on the device.
+  route('GET', '/api/t/:tid/nodes/:nid/overview', ({ req, p }) => {
+    const role = requireRole(req, p.tid, 'member');
+    const n = getNode(p.tid, p.nid);
+    const staff = !!(req.user.is_superadmin || providerRole(req.user));
+    const full = staff || ROLE_RANK[role] >= ROLE_RANK.admin;
+    const mon = db.get('SELECT latest, reported_at FROM mon_nodes WHERE node_id = ?', n.id);
+    let latest = null;
+    try { latest = mon?.latest ? JSON.parse(mon.latest) : null; } catch { latest = null; }
+    const online = !!n.last_seen && U.now() - n.last_seen < ONLINE_MS;
+    const login = db.get('SELECT user, first_at, last_at FROM node_logins WHERE node_id = ?', n.id);
+    const ps = db.get('SELECT scanned_at, reboot_pending FROM patch_state WHERE node_id = ?', n.id);
+    const pc = db.get("SELECT SUM(kind = 'os') AS os, SUM(kind = 'app') AS apps, SUM(kind = 'os' AND category IN ('security','critical')) AS urgent FROM patch_items WHERE node_id = ?", n.id);
+    const hostOf = (e) => String(e).replace(/^\[(.*)\](:\d+)?$/, '$1').replace(/:\d+$/, '');
+    const privateIps = [...new Set((n.local_endpoints || []).map(hostOf))].filter((ip) => ip && !/^127\.|^::1$|^fe80:/i.test(ip) && ip !== n.ip);
+    const details = {
+      machineName: n.hostname || n.name, name: n.name, os: n.os,
+      domain: latest?.domain ? { name: latest.domain.name, joined: latest.domain.joined } : null,
+      publicIp: n.observed_ip || null, privateIps, vpnIp: deviceFeatures(n.id).vpn ? n.ip : null,
+      lastLogin: login ? { user: login.user, at: login.last_at, since: login.first_at, signedIn: online && latest?.user === login.user } : null,
+      lastReboot: latest && Number.isFinite(latest.uptime) && mon.reported_at ? mon.reported_at - latest.uptime * 1000 : null,
+      agentVersion: n.agent_version || null, createdAt: n.created_at, lastSeen: n.last_seen, online, managed: !!n.managed,
+      patches: ps?.scanned_at ? { os: pc?.os || 0, apps: pc?.apps || 0, urgent: pc?.urgent || 0, scannedAt: ps.scanned_at } : null,
+      rebootPending: !!ps?.reboot_pending,
+    };
+    if (!full) return { details, alerts: null, activity: null };
+    const alerts = db.all(`SELECT id, rule, severity, message, opened_at AS openedAt, updated_at AS updatedAt, resolved_at AS resolvedAt, resolved_by AS resolvedBy, acked_at AS ackedAt, acked_by AS ackedBy
+      FROM mon_alerts WHERE node_id = ? AND (resolved_at IS NULL OR resolved_at > ?) ORDER BY resolved_at IS NOT NULL, (severity = 'critical') DESC, opened_at DESC LIMIT 50`, n.id, U.now() - 7 * 86400_000);
+    // Activity: technicians' actions, scripts, remote sessions, alerts and sign-ins, newest first.
+    const act = [];
+    for (const a of db.all(`SELECT actor, action, target, detail, created_at FROM audit WHERE tenant_id = ? AND (target = ? OR target LIKE ? OR target LIKE ? OR (action LIKE 'device.%' AND (', ' || target || ',') LIKE ?)) ORDER BY id DESC LIMIT 150`,
+      n.tenant_id, n.name, `${n.name}:%`, `${n.name} %`, `%, ${n.name},%`)) act.push({ at: a.created_at, who: a.actor, kind: 'audit', what: a.action, text: a.target.startsWith(`${n.name}: `) ? a.target.slice(n.name.length + 2) : a.target, detail: a.detail });
+    for (const r of db.all("SELECT id, script_name, status, requested_by, created_at, finished_at FROM script_runs WHERE node_id = ? AND script_name NOT IN ('Software inventory','Services list','Files: list','Registry: open key','Event viewer','Event viewer: logs','Event viewer: event') ORDER BY created_at DESC LIMIT 150", n.id)) {
+      act.push({ at: r.created_at, who: r.requested_by, kind: 'run', what: r.script_name, status: r.status, runId: r.id });
+    }
+    for (const s of db.all('SELECT user_email, requested_at, connected_at, ended_at, end_reason FROM rd_sessions WHERE tenant_id = ? AND target_name = ? ORDER BY requested_at DESC LIMIT 50', n.tenant_id, n.name)) {
+      act.push({ at: s.requested_at, who: s.user_email, kind: 'remote', what: 'Remote session', text: s.ended_at && s.connected_at ? `${Math.max(1, Math.round((s.ended_at - s.connected_at) / 60000))} min` : s.connected_at ? 'connected' : s.end_reason || 'not connected' });
+    }
+    for (const s of db.all('SELECT user_email, requested_at, connected_at, ended_at, end_reason FROM screen_sessions WHERE node_id = ? ORDER BY requested_at DESC LIMIT 50', n.id)) {
+      act.push({ at: s.requested_at, who: s.user_email, kind: 'remote', what: 'Screen session', text: s.ended_at && s.connected_at ? `${Math.max(1, Math.round((s.ended_at - s.connected_at) / 60000))} min` : s.connected_at ? 'connected' : s.end_reason || 'not connected' });
+    }
+    for (const a of db.all('SELECT severity, message, opened_at, resolved_at, resolved_by FROM mon_alerts WHERE node_id = ? ORDER BY opened_at DESC LIMIT 50', n.id)) {
+      act.push({ at: a.opened_at, who: 'Monitoring', kind: 'alert', what: `Alert: ${a.message}`, status: a.severity });
+      if (a.resolved_at) act.push({ at: a.resolved_at, who: a.resolved_by || 'Monitoring', kind: 'alert', what: `Resolved: ${a.message}`, status: 'resolved' });
+    }
+    if (login) act.push({ at: login.first_at, who: login.user, kind: 'login', what: `${login.user} signed in` });
+    act.push({ at: n.created_at, who: '', kind: 'added', what: 'Device added' });
+    act.sort((a, b) => b.at - a.at);
+    return { details, alerts, activity: act.slice(0, 150) };
+  });
+
   function getNode(tid, nid) {
     const n = parseNode(db.get(`${NODE_SQL} WHERE n.tenant_id = ? AND n.id = ?`, tid, nid));
     if (!n) throw new HttpError(404, 'machine not found');

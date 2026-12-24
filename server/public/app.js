@@ -6266,21 +6266,73 @@ async function devWait(n, runId, alive, onTick) {
 const devWaitText = (n, r) => (r?.message ? r.message : !n.online ? `${n.name} is offline: this runs when it comes back.` : 'Waiting for the device…');
 
 async function devOverview(body, t, n, admin) {
-  if (isStaff() && n.managed) {
-    const x = (await api('GET', '/api/provider/devices').catch(() => ({ devices: [] }))).devices.find((d) => d.id === n.id);
-    if (x) {
-      const tile = (label, value, sub, cls = '') => h('div', { class: `stat ${cls}` }, h('div', { class: 'n dev-n' }, value), h('div', { class: 'l' }, label), sub ? h('div', { class: 'sub' }, sub) : null);
-      const pn = x.patches ? x.patches.os + x.patches.apps : null;
-      body.append(h('div', { class: 'stats dev-stats' },
-        tile('Status', x.online ? 'Online' : 'Offline', x.online ? null : x.lastSeen ? `last seen ${ago(x.lastSeen)}` : 'never seen', x.online ? '' : 'warn'),
-        tile('Last logged in', x.lastUser?.user || '—', x.lastUser ? (x.lastUser.signedIn ? 'signed in now' : ago(x.lastUser.at)) : 'needs agent 1.3.3'),
-        tile('Alerts', String(x.alerts), x.critical ? 'critical' : null, x.critical ? 'bad' : x.alerts ? 'warn' : ''),
-        tile('Patches', pn === null ? '—' : String(pn), pn === null ? 'not scanned' : x.patches.urgent ? `${x.patches.urgent} security/critical` : pn ? 'waiting' : 'up to date', x.patches?.urgent ? 'bad' : pn ? 'warn' : ''),
-        tile('Reboot', x.rebootPending ? 'Pending' : 'No', null, x.rebootPending ? 'warn' : ''),
-        tile('Agent', x.agentVersion || '?', x.ip)));
-    }
+  const o = await api('GET', `/api/t/${t.id}/nodes/${n.id}/overview`);
+  const d = o.details;
+  const when = (ms) => (ms ? h('span', { title: new Date(ms).toLocaleString() }, `${new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`, h('span', { class: 'sub' }, ` · ${ago(ms)}`)) : h('span', { class: 'sub' }, '—'));
+  const newAgent = 'Reported by agent 1.3.4 and later';
+  const pn = d.patches ? d.patches.os + d.patches.apps : null;
+  const rows = [
+    ['Machine name', h('span', { class: 'mono' }, d.machineName || '—'), d.machineName && d.machineName !== d.name ? h('div', { class: 'sub' }, `Shown here as ${d.name}`) : null],
+    ['Domain', d.domain ? (d.domain.joined ? h('span', {}, d.domain.name, h('span', { class: 'chip ok', style: 'margin-left:6px' }, 'joined')) : d.domain.name ? h('span', {}, d.domain.name, h('span', { class: 'sub' }, /windows/i.test(d.os) ? ' (workgroup)' : '')) : h('span', { class: 'sub' }, 'Not in a domain')) : h('span', { class: 'sub', title: newAgent }, d.managed ? 'Not reported yet' : '—')],
+    ['Public IP', d.publicIp ? h('span', { class: 'mono' }, d.publicIp) : h('span', { class: 'sub' }, '—')],
+    ['Private IP', d.privateIps.length ? h('span', { class: 'mono' }, d.privateIps.join(', ')) : h('span', { class: 'sub' }, '—')],
+    ['VPN IP', d.vpnIp ? h('span', { class: 'mono' }, d.vpnIp) : h('span', { class: 'sub' }, 'VPN off')],
+    ['Last login', d.lastLogin ? h('span', {}, h('b', {}, d.lastLogin.user), ' ', d.lastLogin.signedIn ? h('span', { class: 'chip ok' }, 'signed in now') : h('span', { class: 'sub' }, ago(d.lastLogin.at))) : h('span', { class: 'sub', title: 'Reported by agent 1.3.3 and later' }, d.managed ? 'Not reported yet' : '—')],
+    ['Last reboot', d.lastReboot ? when(d.lastReboot) : h('span', { class: 'sub' }, '—')],
+    ['Status', d.online ? h('span', { class: 'chip ok' }, 'Online') : h('span', {}, h('span', { class: 'chip' }, 'Offline'), ' ', h('span', { class: 'sub' }, d.lastSeen ? `last seen ${ago(d.lastSeen)}` : 'never seen'))],
+    ['Operating system', d.os || '—'],
+    ['Agent version', d.agentVersion ? h('span', { class: 'mono' }, d.agentVersion) : h('span', { class: 'sub' }, d.managed ? '?' : 'No agent (static config)')],
+    ['Date added', when(d.createdAt)],
+    ['Patches', pn === null ? h('span', { class: 'sub' }, 'Not scanned') : pn ? h('a', { href: `#/t/${t.id}/patches` }, h('span', { class: `chip ${d.patches.urgent ? 'bad' : 'warn'}` }, `${pn} waiting`), d.patches.urgent ? h('span', { class: 'sub' }, ` ${d.patches.urgent} security/critical`) : null) : h('span', { class: 'chip ok' }, 'Up to date')],
+    ['Restart pending', d.rebootPending ? h('span', { class: 'chip warn' }, 'Yes') : h('span', { class: 'sub' }, 'No')],
+  ];
+  const details = h('div', { class: 'card' }, h('h3', {}, 'Details'), h('dl', { class: 'dev-dl' }, rows.flatMap(([k, v, extra]) => [h('dt', {}, k), h('dd', {}, v, extra || null)])));
+  // Alerts
+  let alertsCard = null;
+  if (o.alerts) {
+    const open = o.alerts.filter((a) => !a.resolvedAt), done = o.alerts.filter((a) => a.resolvedAt);
+    const canAct = admin || isStaff();
+    const alertRow = (a) => h('div', { class: `dev-alert ${a.resolvedAt ? 'done' : ''}` },
+      h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:nowrap;align-items:flex-start' },
+        h('div', { style: 'min-width:0' }, h('span', { class: `chip ${a.resolvedAt ? '' : a.severity === 'critical' ? 'bad' : 'warn'}` }, a.resolvedAt ? 'Resolved' : a.severity === 'critical' ? 'Critical' : 'Warning'), ' ', h('b', {}, a.message),
+          h('div', { class: 'sub' }, `${a.rule} · opened ${ago(a.openedAt)}`, a.resolvedAt ? ` · resolved ${ago(a.resolvedAt)}${a.resolvedBy ? ` by ${a.resolvedBy}` : ''}` : a.ackedAt ? ` · acknowledged by ${a.ackedBy} ${ago(a.ackedAt)}` : '')),
+        !a.resolvedAt && canAct ? h('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' },
+          !a.ackedAt ? h('button', { class: 'sm', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/ack`); toast('Acknowledged'); render(); }) }, 'Acknowledge') : null,
+          h('button', { class: 'sm', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/resolve`); toast('Resolved'); render(); }) }, 'Resolve')) : null));
+    alertsCard = h('div', { class: 'card' }, h('h3', {}, `Alerts${open.length ? ` (${open.length} open)` : ''}`),
+      open.length ? open.map(alertRow) : h('div', { class: 'okline' }, '✓ No open alerts'),
+      done.length ? h('details', { style: 'margin-top:10px' }, h('summary', { class: 'sub' }, `Resolved in the last 7 days (${done.length})`), done.map(alertRow)) : null);
   }
-  body.append(h('div', { class: 'card' }, machineForm(t, n, admin, () => render(), true)));
+  body.append(h('div', { class: 'grid2 dev-grid dev-ov' }, details, alertsCard || h('div')));
+  // Activity log
+  if (o.activity) {
+    const KIND = { audit: ['Action', ''], run: ['Script', 'accent'], remote: ['Remote', 'accent'], alert: ['Alert', 'warn'], login: ['Sign-in', ''], added: ['Added', 'ok'] };
+    const label = (a) => {
+      if (a.kind !== 'audit') return a.what;
+      const nice = { 'device.console': 'Console command', 'device.service': 'Service', 'device.restart': 'Restart', 'device.shutdown': 'Shut down', 'device.safemode': 'Safe Mode restart', 'device.cancel': 'Canceled restart',
+        'device.files.download': 'Downloaded', 'device.files.upload': 'Uploaded', 'device.files.delete': 'Deleted', 'device.files.rename': 'Renamed', 'device.files.mkdir': 'New folder',
+        'device.reg.set': 'Registry value set', 'device.reg.deleteValue': 'Registry value deleted', 'device.reg.newKey': 'Registry key created', 'device.reg.deleteKey': 'Registry key deleted', 'alert.resolve': 'Alert resolved', 'alert.ack': 'Alert acknowledged', 'machine.register': 'Agent installed (joined)', 'node.update': 'Settings changed', 'node.delete': 'Removed',
+        'software.install': 'Software install', 'software.uninstall': 'Software uninstall', 'script.run': 'Script run' }[a.what] || (a.what.charAt(0).toUpperCase() + a.what.slice(1)).replace(/[._]/g, ' ');
+      return `${nice}${a.text && a.text !== n.name ? `: ${a.text}` : ''}`;
+    };
+    let kind = '', shown = 40;
+    const filters = h('div', { class: 'row', style: 'gap:6px' });
+    const listEl = h('div', { class: 'dlist dev-activity' });
+    const draw = () => {
+      filters.replaceChildren(...[['', 'All'], ['audit', 'Technician actions'], ['run', 'Scripts'], ['remote', 'Remote'], ['alert', 'Alerts']].map(([k, l]) => h('button', { class: `sm ${kind === k ? 'primary' : ''}`, onclick: () => { kind = k; shown = 40; draw(); } }, l)));
+      const list = o.activity.filter((a) => !kind || a.kind === kind);
+      listEl.replaceChildren(...(list.length ? list.slice(0, shown).map((a) => h(a.runId ? 'a' : 'div', { class: 'drow', href: a.runId ? '#' : null, onclick: a.runId ? (e) => { e.preventDefault(); runOutputModal(a.runId); } : null },
+        h('span', { class: 'dev-when sub', title: new Date(a.at).toLocaleString() }, new Date(a.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })),
+        h('span', { class: `chip ${KIND[a.kind]?.[1] || ''}` }, KIND[a.kind]?.[0] || a.kind),
+        h('div', { style: 'min-width:0' }, h('div', { class: 'name dev-what' }, label(a)), a.who ? h('div', { class: 'sub' }, a.who) : null),
+        a.status ? (a.kind === 'run' ? runStatusChip(a.status) : h('span', { class: `chip ${a.status === 'critical' ? 'bad' : a.status === 'warning' ? 'warn' : 'ok'}` }, a.status)) : h('span')))
+        : [h('div', { class: 'sub' }, 'Nothing yet.')]),
+      ...(list.length > shown ? [h('button', { class: 'sm', style: 'margin-top:8px', onclick: () => { shown += 60; draw(); } }, `Show more (${list.length - shown})`)] : []));
+    };
+    draw();
+    body.append(h('div', { class: 'card', style: 'margin-top:16px' }, h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:8px' }, h('h3', { style: 'margin:0' }, 'Activity log'), filters), listEl));
+  }
+  body.append(h('div', { class: 'card', style: 'margin-top:16px' }, h('h3', {}, 'Settings'), machineForm(t, n, admin, () => render(), true)));
 }
 
 // Software inventory: read from the device's registry (Windows) or package manager (Linux).

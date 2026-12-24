@@ -77,6 +77,27 @@ test('the signed-in user is kept and shown on the Devices page', async () => {
   assert.equal((await member.get('/api/provider/devices')).status, 403);
 });
 
+test('device overview: machine name, domain, IPs, last login and reboot, alerts and activity', async () => {
+  const t0 = Date.now();
+  await srv.report(healthy({ uptime: 3600, user: 'CORP\\admin', domain: { name: 'corp.example.com', joined: true } }));
+  const o = (await admin.get(`/api/t/${acme}/nodes/${srv.nodeId}/overview`)).data;
+  assert.equal(o.details.machineName, 'db-1');
+  assert.deepEqual(o.details.domain, { name: 'corp.example.com', joined: true });
+  assert.equal(o.details.lastLogin.user, 'CORP\\admin');
+  assert.ok(Math.abs(o.details.lastReboot - (t0 - 3600_000)) < 10_000, 'last reboot = report time - uptime');
+  assert.ok(o.details.createdAt > 0);
+  assert.ok(Array.isArray(o.details.privateIps));
+  assert.ok(Array.isArray(o.alerts));
+  assert.ok(o.activity.some((x) => x.kind === 'added'), 'activity starts with the device being added');
+  assert.ok(o.activity.some((x) => x.kind === 'login'));
+  // A member sees the details but not alerts or the activity log.
+  const m = (await member.get(`/api/t/${acme}/nodes/${srv.nodeId}/overview`)).data;
+  assert.equal(m.details.machineName, 'db-1');
+  assert.equal(m.alerts, null);
+  assert.equal(m.activity, null);
+  assert.equal((await other.get(`/api/t/${acme}/nodes/${srv.nodeId}/overview`)).status, 404, 'other orgs cannot');
+});
+
 test('health reports are stored and shown', async () => {
   await srv.report(healthy());
   const m = (await admin.get(`/api/t/${acme}/monitoring`)).data;

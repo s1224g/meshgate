@@ -27,7 +27,7 @@ const crypto = require('node:crypto');
 const { execFileSync, spawn } = require('node:child_process');
 // (screen sharing also uses node:net and node:crypto, required above)
 
-const VERSION = '1.3.3';
+const VERSION = '1.3.4';
 
 // ---------- args ----------
 function parseArgs(argv) {
@@ -187,8 +187,33 @@ function refreshSignedInUser() {
   } catch { /* tool missing: leave unknown */ }
 }
 
+// ---------- domain ----------
+// Active Directory domain (or workgroup), checked every 6 hours in the background.
+let domainInfo = null, domainCheckedAt = 0;
+function refreshDomain() {
+  if (Date.now() - domainCheckedAt < 6 * 3600_000) return;
+  domainCheckedAt = Date.now();
+  const { execFile } = require('node:child_process');
+  const opt = { encoding: 'utf8', timeout: 30_000, windowsHide: true };
+  const set = (name, joined) => { domainInfo = { name: String(name || '').trim().slice(0, 200), joined: !!joined }; };
+  try {
+    if (WIN) {
+      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '$c = Get-CimInstance Win32_ComputerSystem; "$($c.PartOfDomain)|$($c.Domain)"'], opt, (err, out) => {
+        if (err) return;
+        const [joined, name] = String(out).trim().split('|');
+        set(name, joined === 'True');
+      });
+    } else if (process.platform === 'darwin') {
+      execFile('dsconfigad', ['-show'], opt, (err, out) => { const m = /Active Directory Domain\s*=\s*(\S+)/.exec(String(out || '')); set(m ? m[1] : '', !!m); });
+    } else {
+      execFile('hostname', ['-d'], opt, (err, out) => { if (!err) set(String(out).trim(), false); });
+    }
+  } catch { /* leave unknown */ }
+}
+
 function collectMetrics() {
   refreshSignedInUser();
+  refreshDomain();
   const m = { at: Date.now(), uptime: Math.round(os.uptime()), load1: +os.loadavg()[0].toFixed(2), cores: os.cpus().length };
   const now = cpuTimes();
   if (lastCpu && now.total > lastCpu.total) m.cpu = +(100 * (1 - (now.idle - lastCpu.idle) / (now.total - lastCpu.total))).toFixed(1);
@@ -226,6 +251,7 @@ function collectMetrics() {
   }
   if (protection) m.protection = protection;
   if (signedInUser !== null) m.user = signedInUser;
+  if (domainInfo) m.domain = domainInfo;
   return m;
 }
 
