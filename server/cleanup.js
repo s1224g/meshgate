@@ -102,7 +102,7 @@ function RegFix($sel) {
   $i = 0; $fixed = 0; $failed = 0
   foreach ($x in $sel) {
     $i++
-    & reg.exe export $x.key (Join-Path $dir ('{0:D4}.reg' -f $i)) /y 2>&1 | Out-Null
+    $rf = Join-Path $dir ('{0:D4}.reg' -f $i); & cmd.exe /c ('reg.exe export "' + $x.key + '" "' + $rf + '" /y >nul 2>&1')
     try {
       if ($x.name -ne '') { Remove-ItemProperty -LiteralPath "Registry::$($x.key)" -Name $x.name -Force -ErrorAction Stop } else { Remove-Item -LiteralPath "Registry::$($x.key)" -Recurse -Force -ErrorAction Stop }
       $fixed++
@@ -128,12 +128,12 @@ $r = RegFix $sel
       : `$dir = Join-Path $regRoot '${arg}'
 if (-not (Test-Path -LiteralPath $dir)) { throw 'That backup is not on this device any more' }
 $n = 0; $bad = 0
-foreach ($f in Get-ChildItem -LiteralPath $dir -Filter *.reg | Sort-Object Name) { & reg.exe import $f.FullName 2>&1 | Out-Null; if ($LASTEXITCODE -eq 0) { $n++ } else { $bad++ } }
+foreach ($f in Get-ChildItem -LiteralPath $dir -Filter *.reg | Sort-Object Name) { & cmd.exe /c ('reg.exe import "' + $f.FullName + '" >nul 2>&1'); if ($LASTEXITCODE -eq 0) { $n++ } else { $bad++ } }
 '${MARK}' + (ConvertTo-Json -InputObject ([ordered]@{ mode = 'restore'; backup = '${arg}'; restored = $n; failed = $bad; backups = @(RegBackups) }) -Compress -Depth 4)`;
   return `$ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 ${REG_PS}
-${mode === 'restore' ? "$ErrorActionPreference = 'Stop'\n" : ''}${tail}`;
+${tail}`;
 }
 
 function winScript(mode, keys) {
