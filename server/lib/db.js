@@ -791,6 +791,52 @@ CREATE TABLE IF NOT EXISTS contact_info (
 );
 
 -- Patch Management: what each Windows device is missing (Windows Update and winget apps), jobs, policies.
+-- SLA policies: business hours and response / resolution targets per priority.
+CREATE TABLE IF NOT EXISTS sla_policies (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  is_default INTEGER NOT NULL DEFAULT 0,
+  calendar TEXT NOT NULL,          -- {"mode":"business"|"24x7","tz","days":[1..5],"start":"08:00","end":"17:00","holidays":["2026-12-25"]}
+  targets TEXT NOT NULL,           -- {"urgent":{"response":60,"resolution":240},...} in minutes
+  pause_waiting INTEGER NOT NULL DEFAULT 1,
+  warn_pct INTEGER NOT NULL DEFAULT 75,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+-- Customer contracts (managed services, retainer, block hours, time & materials, project).
+CREATE TABLE IF NOT EXISTS contracts (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  sla_id TEXT REFERENCES sla_policies(id) ON DELETE SET NULL,
+  start_date TEXT NOT NULL,
+  end_date TEXT,
+  auto_renew INTEGER NOT NULL DEFAULT 0,
+  renew_months INTEGER NOT NULL DEFAULT 12,
+  monthly_fee REAL,
+  per_device REAL,
+  per_user REAL,
+  hours_included REAL,
+  overage_rate REAL,
+  hourly_rate REAL,
+  fixed_fee REAL,
+  notes TEXT NOT NULL DEFAULT '',
+  notify_days INTEGER NOT NULL DEFAULT 30,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS contracts_tenant ON contracts(tenant_id);
+-- When each ticket entered each status (for SLA clocks that pause while waiting on the customer).
+CREATE TABLE IF NOT EXISTS ticket_status_log (
+  ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  status TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ticket_status_log_ticket ON ticket_status_log(ticket_id, at);
 -- Files moved to or from a device from the device page (kept a day).
 CREATE TABLE IF NOT EXISTS file_transfers (
   id TEXT PRIMARY KEY,

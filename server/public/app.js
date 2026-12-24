@@ -128,7 +128,7 @@ async function render() {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
     state.routeArg2 = m[4] || null;
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -226,7 +226,7 @@ const ROLE_HELP = {
   customer: { owner: 'Manages the organization: contacts, devices and settings', admin: 'Manages the organization: contacts, devices and settings', member: 'Their own devices and tickets' },
 };
 const userTypeLabel = (t) => (state.me.user.sysadmin ? 'System Administrator' : state.me.user.type === 'technician' ? 'Technician' : t ? roleName(t.role, t.isProvider) : '');
-const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -326,8 +326,8 @@ function staffNav(t, tid, page, framed) {
   if (t.isProvider) state.navCounts = { tickets: t.stats.tickets, alerts: t.stats.allAlerts };
   const s = state.navCounts || {};
   const sub = (p, label) => h('a', { href: `#/t/${prov}/${p}`, class: page === p && tid === prov ? 'on' : '' }, label);
-  const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, isSysAdmin() ? sub('users', 'Team') : null, sub('keys', 'Auth keys'), sub('audit', 'Audit log'), isSysAdmin() ? sub('settings', 'Settings') : null, isSysAdmin() ? sub('atera', 'Import from Atera') : null);
-  const adminHead = h('button', { type: 'button', class: 'item grp', onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
+  const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, isSysAdmin() ? sub('users', 'Team') : null, isSysAdmin() ? sub('billing', 'Billing') : null, isSysAdmin() ? sub('contracts', 'SLAs & Contracts') : null, sub('keys', 'Auth keys'), sub('audit', 'Audit log'), isSysAdmin() ? sub('settings', 'Settings') : null, isSysAdmin() ? sub('atera', 'Import from Atera') : null);
+  const adminHead = h('button', { type: 'button', class: `item grp ${!framed && tid === prov && ['users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera'].includes(page) ? 'on' : ''}`, onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
     icon('admin'), h('span', { class: 'lbl' }, 'Admin'), icon('chevron', 'ico chev up'));
   document.addEventListener('click', (e) => { if (!adminSub.contains(e.target) && !adminHead.contains(e.target)) { adminSub.style.display = 'none'; adminHead.classList.remove('open'); } });
   return h('nav', { class: 'nav' },
@@ -346,7 +346,7 @@ function staffNav(t, tid, page, framed) {
       item('kb', 'Knowledge Base', 'kb'),
       item('vault', 'Password Vault', 'key'),
       item('reports', 'Reports', 'reports')),
-    h('div', { class: 'navbottom' }, isSysAdmin() ? item('billing', 'Billing', 'billing') : null, h('div', { class: 'flywrap' }, adminHead, adminSub)));
+    h('div', { class: 'navbottom' }, h('div', { class: 'flywrap' }, adminHead, adminSub)));
 }
 
 // A customer's own staff: their organization's tabs as the menu.
@@ -2184,6 +2184,22 @@ async function customerOverviewPage(main, t, admin) {
       prioChip(x.priority), h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, `#${x.number} ${x.subject}`), h('div', { class: 'sub' }, [x.requester?.name || x.requester?.email, x.assignee || 'unassigned'].filter(Boolean).join(' · '))),
       h('span', { class: 'sub' }, ago(x.updatedAt)))),
     'No open tickets.', h('a', { href: `#/t/${t.id}/newticket`, class: 'small' }, '+ New ticket'))));
+  if (staff) {
+    const cov = await api('GET', `/api/t/${t.id}/coverage`).catch(() => null);
+    if (cov) {
+      const live = cov.contracts.filter((c) => c.state === 'active' || c.state === 'upcoming');
+      main.append(h('div', { class: 'card', style: 'margin-top:18px' },
+        h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:8px' }, h('h2', { style: 'margin:0' }, 'Contract & SLA'),
+          isSysAdmin() ? h('a', { class: 'small', href: `#/t/${state.me.provider.id}/contracts`, onclick: () => { slaPageUI.tab = 'contracts'; slaPageUI.customer = t.id; } }, 'Manage') : null),
+        live.length ? h('div', { class: 'dlist' }, live.map((c) => h('div', { class: 'drow' },
+          h('span', { class: `chip ${c.expiringSoon ? 'warn' : CT_STATE[c.state][0]}` }, c.expiringSoon ? `Ends in ${c.daysLeft}d` : CT_STATE[c.state][1]),
+          h('div', { style: 'min-width:0;flex:1' }, h('div', { class: 'name' }, c.name), h('div', { class: 'sub' }, `${c.typeLabel} · ${fmtDay(c.termStart)} – ${c.termEnd ? fmtDay(c.termEnd) : 'ongoing'}${c.autoRenew ? ' · auto-renews' : ''}`)),
+          hoursCell(c))))
+          : h('p', { class: 'muted small' }, 'No contract.', isSysAdmin() ? ' Add one under Admin → SLAs & Contracts.' : ''),
+        cov.sla ? h('div', { class: 'sub', style: 'margin-top:10px' }, h('b', {}, `SLA: ${cov.sla.name}`), ` (${calText(cov.sla.calendar)}) · `,
+          SLA_PRIO.map(([k, l]) => `${l} ${showDur(cov.sla.targets[k]?.response) || '—'} / ${showDur(cov.sla.targets[k]?.resolution) || '—'}`).join(' · '), h('span', {}, ' (response / resolution)')) : null));
+    }
+  }
   const thisBill = bill?.customers?.find((c) => c.id === t.id);
   main.append(h('div', { style: 'margin-top:18px' },
     thisBill ? h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:8px' }, h('h2', { style: 'margin:0' }, `This month so far`), h('a', { class: 'small', href: `#/t/${state.me.provider.id}/billing` }, 'Billing')),
@@ -2744,11 +2760,42 @@ async function loadTicketStatuses() {
     ['waiting', T_STATUS.waiting || 'Waiting on Customer', { statuses: ['waiting'] }],
     ...d.statuses.filter((x) => !x.builtin && ['open', 'in_progress', 'waiting'].includes(x.base)).map((x) => [x.key, x.label, { statuses: [x.key] }]),
     ['overdue', 'Overdue', { statuses: ACTIVE_ST, overdue: true }],
+    ['sla_risk', 'SLA at risk', { statuses: ACTIVE_ST, sla: 'risk' }],
+    ['sla_breached', 'SLA breached', { statuses: ACTIVE_ST, sla: 'breached' }],
     ['done', `${T_STATUS.resolved || 'Resolved'} & ${T_STATUS.closed || 'Closed'}`, { statuses: of(['resolved', 'closed']) }],
     ['all', 'All Tickets', {}]);
   if (!T_VIEWS.some(([k]) => k === tkUI.view)) tkUI.view = 'active';
 }
 const statusChip = (s) => h('span', { class: `chip ${ST_CHIP[T_META[s]?.color] ?? ''}` }, T_STATUS[s] || s);
+// SLA: how long is left (wall clock to the due time), or met / breached / paused.
+const fmtLeft = (ms) => { const m = Math.max(0, Math.round(ms / 60000)); if (m < 1) return '<1m'; if (m < 60) return `${m}m`; const hh = Math.floor(m / 60); if (hh < 48) return `${hh}h${m % 60 ? ` ${m % 60}m` : ''}`; return `${Math.floor(hh / 24)}d${hh % 24 ? ` ${hh % 24}h` : ''}`; };
+const fmtMin = (m) => fmtLeft(m * 60000);
+function slaChip(sla) {
+  if (!sla || !sla.state) return h('span', { class: 'sub' }, '—');
+  const what = sla.next === 'response' ? 'Response' : 'Resolution';
+  const title = [`${sla.policy} (${sla.hours === '24x7' ? '24×7' : 'business hours'})`,
+    sla.response ? `First response: ${fmtMin(sla.response.target)} target · ${sla.response.at ? `answered ${new Date(sla.response.at).toLocaleString()}` : `due ${new Date(sla.response.due).toLocaleString()}`} · ${sla.response.state.replace('_', ' ')}` : '',
+    sla.resolution ? `Resolution: ${fmtMin(sla.resolution.target)} target · ${fmtMin(Math.max(0, sla.resolution.elapsed))} used · ${sla.resolution.state.replace('_', ' ')}` : ''].filter(Boolean).join('\n');
+  const left = fmtLeft((sla.due || Date.now()) - Date.now());
+  const [cls, label, sub] = {
+    breached: ['bad', 'Breached', what.toLowerCase()], at_risk: ['warn', left, `to ${sla.next === 'response' ? 'respond' : 'resolve'}`], running: ['', left, `to ${sla.next === 'response' ? 'respond' : 'resolve'}`],
+    paused: ['', 'Paused', `${fmtMin(Math.max(0, sla.resolution?.remaining || 0))} left`], met: ['ok', 'Met', ''],
+  }[sla.state] || ['', sla.state, ''];
+  return h('span', { class: 'sla-cell', title }, h('span', { class: `chip ${cls} sla-chip` }, label), sub ? h('span', { class: 'sub sla-sub' }, sub) : null);
+}
+function slaDetail(sla) {
+  if (!sla) return h('span', { class: 'sub' }, 'No SLA');
+  if (!sla.response && !sla.resolution) return h('span', { class: 'sub' }, `${sla.policy}: no target for this priority`);
+  const row = (label, x) => {
+    if (!x) return null;
+    const st = { met: ['ok', 'Met'], breached: ['bad', 'Breached'], at_risk: ['warn', 'At risk'], running: ['', 'On track'], paused: ['', 'Paused'] }[x.state] || ['', x.state];
+    const when = x.at ? `${label === 'Response' ? 'answered' : 'resolved'} ${new Date(x.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`
+      : x.paused ? `${fmtMin(Math.max(0, x.remaining))} left, paused while waiting on the customer`
+        : x.due ? `due ${new Date(x.due).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} (${fmtLeft(x.due - Date.now())})` : x.state === 'breached' ? `over by ${fmtMin(Math.max(0, -(x.remaining ?? 0)))}` : '';
+    return h('div', { class: 'sla-row' }, h('span', { class: `chip ${st[0]}` }, st[1]), h('b', {}, ` ${label}`), h('span', { class: 'sub' }, ` · ${fmtMin(x.target)} · ${when}`));
+  };
+  return h('div', {}, row('Response', sla.response), row('Resolution', sla.resolution), h('div', { class: 'sub' }, `${sla.policy} · ${sla.hours === '24x7' ? '24×7' : 'business hours'}`));
+}
 const prioChip = (p) => h('span', { class: `chip ${p === 'urgent' ? 'bad' : p === 'high' ? 'warn' : ''}` }, T_PRIO[p] || p);
 // ---------- the ticket list (Atera-style) ----------
 const ACTIVE_ST = ['open', 'in_progress', 'scheduled', 'waiting', 'on_hold'];
@@ -2761,6 +2808,8 @@ const T_VIEWS = [
   ['scheduled', 'Scheduled', { statuses: ['scheduled'] }],
   ['on_hold', 'On Hold', { statuses: ['on_hold'] }],
   ['overdue', 'Overdue', { statuses: ACTIVE_ST, overdue: true }],
+  ['sla_risk', 'SLA at risk', { statuses: ACTIVE_ST, sla: 'risk' }],
+  ['sla_breached', 'SLA breached', { statuses: ACTIVE_ST, sla: 'breached' }],
   ['done', 'Resolved & Closed', { statuses: ['resolved', 'closed'] }],
   ['all', 'All Tickets', {}],
 ];
@@ -2818,7 +2867,7 @@ async function ticketsPage(main, t) {
     h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/newticket`) }, '+ Ticket')));
 
   // Filters
-  const nFilters = ['customers', 'statuses', 'priorities', 'techs', 'types', 'groups'].filter((k) => f[k]?.length).length + (f.read ? 1 : 0) + (f.overdue ? 1 : 0);
+  const nFilters = ['customers', 'statuses', 'priorities', 'techs', 'types', 'groups'].filter((k) => f[k]?.length).length + (f.read ? 1 : 0) + (f.overdue ? 1 : 0) + (f.sla ? 1 : 0);
   const search = h('input', { type: 'search', class: 'tk-search', placeholder: 'Search', value: tkUI.q });
   const fBtn = h('button', { class: `tk-filters ${nFilters ? 'on' : ''}`, onclick: () => { tkUI.showFilters = !tkUI.showFilters; drawFilters(); } }, '⏷ Filters', nFilters ? ` • ${nFilters}` : '');
   const panel = h('div', { class: 'tk-fpanel', style: 'display:none' });
@@ -2843,7 +2892,8 @@ async function ticketsPage(main, t) {
       tech && (() => { const g = [...new Set(d.tickets.map((x) => x.group).filter(Boolean))]; return g.length ? multi('Group', 'groups', g.map((x) => [x, x])) : null; })(),
       tech && h('div', { class: 'tk-fgroup' }, h('div', { class: 'tk-flabel' }, 'More'),
         h('div', { class: 'tk-fopts' }, ...[['', 'Read or unread'], ['unread', 'Unread only'], ['read', 'Read only']].map(([v, l]) => { const r = h('input', { type: 'radio', name: 'tkread', checked: (f.read || '') === v }); r.addEventListener('change', () => setF('read', v)); return h('label', { class: 'check', style: 'margin:0' }, r, h('span', {}, l)); }),
-          (() => { const b = h('input', { type: 'checkbox', checked: !!f.overdue }); b.addEventListener('change', () => setF('overdue', b.checked)); return h('label', { class: 'check', style: 'margin:0' }, b, h('span', {}, 'Overdue only')); })())),
+          (() => { const b = h('input', { type: 'checkbox', checked: !!f.overdue }); b.addEventListener('change', () => setF('overdue', b.checked)); return h('label', { class: 'check', style: 'margin:0' }, b, h('span', {}, 'Overdue only')); })(),
+          (() => { const x = h('select', { style: 'width:auto' }, [['', 'Any SLA'], ['risk', 'SLA at risk or breached'], ['breached', 'SLA breached']].map(([v, l]) => h('option', { value: v, selected: (f.sla || '') === v }, l))); x.addEventListener('change', () => setF('sla', x.value || undefined)); return x; })())),
       h('div', { class: 'row', style: 'justify-content:flex-end;width:100%' }, h('button', { class: 'sm', onclick: () => { tkUI.filters = {}; render(); } }, 'Clear all'), h('button', { class: 'sm', onclick: () => { tkUI.filters = null; render(); } }, `Reset to "${view[1]}"`))].filter(Boolean));
   }
   main.append(h('div', { class: 'tk-bar' }, search, fBtn), panel);
@@ -2859,6 +2909,8 @@ async function ticketsPage(main, t) {
     if (f.read === 'unread' && !x.unread) return false;
     if (f.read === 'read' && x.unread) return false;
     if (f.overdue && !(x.dueAt && x.dueAt < Date.now() && !['resolved', 'closed'].includes(x.status))) return false;
+    if (f.sla === 'breached' && x.sla?.state !== 'breached') return false;
+    if (f.sla === 'risk' && !['at_risk', 'breached'].includes(x.sla?.state)) return false;
     const q = tkUI.q.trim().toLowerCase();
     return !q || [`#${x.number}`, x.subject, x.customer, x.machine, x.requester?.name, x.requester?.email, x.assignee].some((v) => v && String(v).toLowerCase().includes(q));
   };
@@ -2892,7 +2944,7 @@ async function ticketsPage(main, t) {
     const stop = (e) => e.stopPropagation();
     wrap.replaceChildren(list.length ? h('table', { class: 'tk-table' },
       h('thead', {}, h('tr', {}, tech ? h('th', { class: 'tk-cb' }, allBox) : null, h('th', { class: 'tk-cust' }, 'Cust…'), h('th', {}, 'Details'), h('th', {}, 'Creation date'),
-        tech ? h('th', {}, 'Assigned technician') : null, h('th', {}, 'Priority'), tech ? h('th', {}, 'Activity status') : null, h('th', {}, 'Status'))),
+        tech ? h('th', {}, 'Assigned technician') : null, h('th', {}, 'Priority'), tech ? h('th', {}, 'SLA') : null, tech ? h('th', {}, 'Activity status') : null, h('th', {}, 'Status'))),
       h('tbody', {}, list.map((x) => {
         const box = h('input', { type: 'checkbox', checked: tkUI.sel.has(x.id), onclick: stop });
         box.addEventListener('change', () => { box.checked ? tkUI.sel.add(x.id) : tkUI.sel.delete(x.id); draw(); });
@@ -2916,6 +2968,7 @@ async function ticketsPage(main, t) {
           h('td', { class: 'tk-date' }, new Date(x.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })),
           tech ? h('td', {}, h('div', { class: 'tk-tech' }, x.assignee ? h('span', { class: 'tk-av sm', style: `background:${avatarColor(x.assignee)}` }, initials(x.assignee)) : null, techSel)) : null,
           h('td', {}, prioSel),
+          tech ? h('td', { class: 'tk-sla' }, slaChip(x.sla)) : null,
           tech ? h('td', {}, readSel) : null,
           h('td', {}, stSel));
       })))
@@ -3353,6 +3406,7 @@ async function ticketPage(main, t) {
         prop('👤', 'Assignee', sel(k.assigneeId, [['', 'Unassigned'], ...d.technicians.map((u) => [u.id, u.name || u.email])], 'assigneeId')),
         prop('👥', 'Group Assignee', sel(k.group, [['', 'Unassigned'], ...d.groups.map((g) => [g, g])], 'group')),
         prop('⏰', 'Due', h('div', {}, due, overdue ? h('div', { class: 'tkp-overdue' }, 'Overdue') : null)),
+        prop('⏱', 'SLA', slaDetail(k.sla)),
         prop('〰', 'Activity status', h('span', {}, h('span', { class: `dot ${k.unread ? 'on' : ''}` }), k.unread ? ' Unread' : ' Read')),
         prop('📄', 'Type', sel(k.type, Object.entries(T_TYPE), 'type')),
         prop('◎', 'Impact', sel(k.impact, Object.entries(T_IMPACT), 'impact')),
@@ -6958,4 +7012,188 @@ async function devRegistry(body, t, n) {
   pathIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(pathIn.value.trim()); });
   let ft; filter.addEventListener('input', () => { clearTimeout(ft); ft = setTimeout(() => { st.filter = filter.value.trim(); open(st.path); }, 500); });
   await open(st.path);
+}
+
+
+// ---------- Admin → SLAs & Contracts (System Administrators) ----------
+const slaPageUI = { tab: 'contracts', customer: '', state: '' };
+const SLA_PRIO = [['urgent', 'Critical'], ['high', 'High'], ['normal', 'Medium'], ['low', 'Low']];
+const TZS = ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix', 'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu', 'UTC', 'Europe/London'];
+// "4h", "30m", "1h 30m", "2.5h" → minutes; minutes → "1h 30m".
+const slaParseDur = (v) => { const t = String(v || '').trim().toLowerCase(); if (!t) return null; let m = 0, ok = false; for (const [, n, u] of t.matchAll(/(\d+(?:\.\d+)?)\s*(h|m|d)?/g)) { ok = true; m += +n * (u === 'm' ? 1 : u === 'd' ? 1440 : 60); } if (!ok || !(m > 0)) throw new Error(`"${v}" is not a time like 4h or 30m`); return Math.round(m); };
+const showDur = (m) => (m ? (m % 60 ? (m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`) : `${m / 60}h`) : '');
+const calText = (c) => (c.mode === '24x7' ? '24×7' : `${c.days.map((d) => DOW[d]).join(', ')} · ${c.start}–${c.end} · ${c.tz.replace('America/', '').replace('_', ' ')}${c.holidays?.length ? ` · ${c.holidays.length} holiday${c.holidays.length === 1 ? '' : 's'}` : ''}`);
+const CT_STATE = { active: ['ok', 'Active'], upcoming: ['accent', 'Starts later'], expired: ['bad', 'Expired'], cancelled: ['', 'Cancelled'] };
+
+async function contractsPage(main, t) {
+  if (!isSysAdmin()) { main.append(header('SLAs & Contracts', ''), h('div', { class: 'empty' }, 'Only a System Administrator can open SLAs & Contracts.')); return; }
+  main.append(header('SLAs & Contracts', 'Service levels your customers get, and what they pay for. Each customer\'s tickets follow the SLA of its active contract (or the default policy).'),
+    h('div', { class: 'bk-tabs', style: 'margin-bottom:16px;padding:0' }, [['contracts', 'Contracts'], ['sla', 'SLA policies']].map(([k, l]) => h('button', { class: `bk-tab ${slaPageUI.tab === k ? 'on' : ''}`, onclick: () => { slaPageUI.tab = k; render(); } }, l))));
+  const body = h('div');
+  main.append(body);
+  if (slaPageUI.tab === 'sla') return slaPoliciesTab(body);
+  return contractsTab(body);
+}
+
+async function contractsTab(body) {
+  const [d, pol, cust] = await Promise.all([api('GET', '/api/contracts'), api('GET', '/api/sla/policies'), api('GET', '/api/provider/customers')]);
+  const customers = cust.customers.map((c) => [c.id, c.name]).sort((a, b) => a[1].localeCompare(b[1]));
+  const cSel = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'All customers'), customers.map(([id, n]) => h('option', { value: id, selected: id === slaPageUI.customer }, n)));
+  const sSel = h('select', { style: 'width:auto' }, [['', 'Any status'], ['active', 'Active'], ['expiring', 'Expiring soon'], ['upcoming', 'Starts later'], ['expired', 'Expired'], ['cancelled', 'Cancelled']].map(([v, l]) => h('option', { value: v, selected: v === slaPageUI.state }, l)));
+  const wrap = h('div', { class: 'tablewrap' });
+  const act = d.contracts.filter((c) => c.state === 'active');
+  const mrr = act.reduce((a, c) => a + (c.monthlyValue || 0), 0);
+  body.append(h('div', { class: 'stats', style: 'margin-bottom:14px' },
+    h('div', { class: 'stat' }, h('div', { class: 'n' }, String(act.length)), h('div', { class: 'l' }, 'Active contracts')),
+    h('div', { class: 'stat' }, h('div', { class: 'n' }, fmtMoney(mrr)), h('div', { class: 'l' }, 'Monthly recurring (managed & retainers)')),
+    h('div', { class: `stat ${d.contracts.some((c) => c.expiringSoon) ? 'warn' : ''}` }, h('div', { class: 'n' }, String(d.contracts.filter((c) => c.expiringSoon).length)), h('div', { class: 'l' }, 'Expiring soon')),
+    h('div', { class: 'stat' }, h('div', { class: 'n' }, String(customers.filter(([id]) => !act.some((c) => c.tenantId === id)).length)), h('div', { class: 'l' }, 'Customers without a contract'))),
+  h('div', { class: 'row', style: 'margin-bottom:12px' }, cSel, sSel, h('span', { style: 'flex:1' }), h('button', { class: 'primary', onclick: () => contractModal(null, customers, pol.policies, d.types) }, '+ New contract')), wrap);
+  const draw = () => {
+    slaPageUI.customer = cSel.value; slaPageUI.state = sSel.value;
+    const list = d.contracts.filter((c) => (!cSel.value || c.tenantId === cSel.value) && (!sSel.value || (sSel.value === 'expiring' ? c.expiringSoon : c.state === sSel.value)));
+    wrap.replaceChildren(list.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Customer', 'Contract', 'SLA', 'Term', 'Value', 'Hours', 'Status'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, list.map((c) => h('tr', { class: 'click', onclick: () => contractModal(c, customers, pol.policies, d.types) },
+        h('td', {}, h('a', { href: `#/t/${c.tenantId}/overview`, onclick: (e) => e.stopPropagation() }, c.customer)),
+        h('td', {}, h('b', {}, c.name), h('div', { class: 'sub' }, c.typeLabel)),
+        h('td', {}, c.slaName || h('span', { class: 'sub' }, 'Default')),
+        h('td', { class: 'sub' }, `${fmtDay(c.termStart)} – ${c.termEnd ? fmtDay(c.termEnd) : 'ongoing'}`, c.autoRenew ? h('div', {}, `renews every ${c.renewMonths} mo`) : null),
+        h('td', {}, contractValue(c)),
+        h('td', {}, hoursCell(c)),
+        h('td', {}, h('span', { class: `chip ${c.expiringSoon ? 'warn' : CT_STATE[c.state][0]}` }, c.expiringSoon ? `Ends in ${c.daysLeft} day${c.daysLeft === 1 ? '' : 's'}` : CT_STATE[c.state][1]))))))
+      : h('div', { class: 'empty' }, d.contracts.length ? 'No contracts match.' : 'No contracts yet. Add one for each customer: their tickets then follow its SLA, and Billing adds its fees.'));
+  };
+  cSel.addEventListener('change', draw); sSel.addEventListener('change', draw);
+  draw();
+}
+function contractValue(c) {
+  if (c.monthlyValue !== undefined && c.monthlyValue !== null) return h('span', {}, `${fmtMoney(c.monthlyValue)}/mo`, c.perDevice || c.perUser ? h('div', { class: 'sub' }, [c.perDevice ? `${c.devices} devices × ${fmtMoney(c.perDevice)}` : '', c.perUser ? `${c.users} users × ${fmtMoney(c.perUser)}` : ''].filter(Boolean).join(' · ')) : null);
+  if (c.type === 'hourly') return c.hourlyRate ? `${fmtMoney(c.hourlyRate)}/h` : h('span', { class: 'sub' }, 'labor rates');
+  if (c.fixedFee !== undefined && c.fixedFee !== null) return fmtMoney(c.fixedFee);
+  return h('span', { class: 'sub' }, '—');
+}
+function hoursCell(c) {
+  const u = c.usage;
+  if (!u) return '';
+  if (u.included === null) return h('span', { class: 'sub' }, c.type === 'managed' ? `Unlimited · ${u.used}h this month` : `${u.used}h ${u.period === 'month' ? 'this month' : 'so far'}`);
+  const pct = u.included ? Math.min(100, Math.round((100 * u.used) / u.included)) : 0;
+  return h('div', { style: 'min-width:140px' }, h('div', { class: 'sub' }, `${u.used} of ${u.included}h ${u.period === 'month' ? 'this month' : 'used'}`),
+    h('div', { class: 'meter' }, h('span', { style: `width:${pct}%;background:${pct >= 100 ? 'var(--bad)' : pct >= 80 ? 'var(--warn)' : 'var(--accent)'}` })),
+    u.remaining < 0 ? h('div', { class: 'sub', style: 'color:var(--bad)' }, `${-u.remaining}h over`) : null);
+}
+
+function contractModal(c, customers, policies, types) {
+  const err = h('div');
+  const v = c ? { ...c } : { type: 'managed', startDate: new Date().toISOString().slice(0, 10), autoRenew: true, renewMonths: 12, notifyDays: 30 };
+  const f = {};
+  const inp = (k, attrs = {}) => (f[k] = h('input', { type: 'text', value: v[k] ?? '', ...attrs }));
+  const num = (k, ph) => inp(k, { type: 'number', step: '0.01', min: '0', placeholder: ph || '' });
+  const field = (label, el, hint, key) => h('div', { class: 'field', 'data-k': key || '' }, h('label', {}, label), el, hint ? h('div', { class: 'hint' }, hint) : null);
+  const cust = h('select', { disabled: !!c }, h('option', { value: '' }, 'Choose a customer…'), customers.map(([id, n]) => h('option', { value: id, selected: id === v.tenantId }, n)));
+  const type = h('select', {}, Object.entries(types).map(([k, l]) => h('option', { value: k, selected: k === v.type }, l)));
+  const sla = h('select', {}, h('option', { value: '' }, `Default policy (${policies.find((p) => p.isDefault)?.name || 'none'})`), policies.map((p) => h('option', { value: p.id, selected: p.id === v.slaId }, p.name)));
+  const auto = h('input', { type: 'checkbox', checked: !!v.autoRenew });
+  const status = h('select', {}, [['active', 'Active'], ['cancelled', 'Cancelled']].map(([k, l]) => h('option', { value: k, selected: (v.status || 'active') === k }, l)));
+  const notes = h('textarea', { rows: 3, placeholder: 'What is covered, exclusions, special terms…' }, v.notes || '');
+  const typeHelp = {
+    managed: 'A monthly fee (flat, per device and/or per user). Labor is included: leave Included hours empty for unlimited, or cap it.',
+    retainer: 'A monthly fee that includes a number of hours each month. Hours past that are billed at the overage rate (or the labor rates).',
+    block: 'Prepaid hours used up over the term, billed once when it starts. Hours past the block are billed at the overage rate (or the labor rates).',
+    hourly: 'Break-fix: every hour is billed at the labor rates (Billing → Prices). The SLA still applies.',
+    project: 'A fixed fee for a project, billed once when it starts, with an optional hours budget.',
+  };
+  const help = h('div', { class: 'hint' });
+  const money = h('div', { class: 'grid2' },
+    field('Monthly fee', num('monthlyFee', '0.00'), null, 'monthlyFee'), field('Per device / month', num('perDevice', '0.00'), null, 'perDevice'),
+    field('Per user / month', num('perUser', '0.00'), 'Users = the customer\'s contacts', 'perUser'), field('Fixed fee', num('fixedFee', '0.00'), null, 'fixedFee'),
+    field('Included hours', num('hoursIncluded', 'unlimited'), null, 'hoursIncluded'), field('Overage rate / hour', num('overageRate', 'labor rates'), 'For hours past the allowance', 'overageRate'),
+    field('Hourly rate', num('hourlyRate', 'labor rates'), 'For your reference; Billing uses the labor rates', 'hourlyRate'));
+  const SHOW = { managed: ['monthlyFee', 'perDevice', 'perUser', 'hoursIncluded', 'overageRate'], retainer: ['monthlyFee', 'hoursIncluded', 'overageRate'], block: ['fixedFee', 'hoursIncluded', 'overageRate'], hourly: ['hourlyRate'], project: ['fixedFee', 'hoursIncluded', 'overageRate'] };
+  const sync = () => {
+    help.textContent = typeHelp[type.value];
+    for (const el of money.querySelectorAll('[data-k]')) el.style.display = SHOW[type.value].includes(el.dataset.k) ? '' : 'none';
+    const hl = money.querySelector('[data-k="hoursIncluded"] label');
+    hl.textContent = type.value === 'block' ? 'Hours in the block' : type.value === 'project' ? 'Hours budget' : type.value === 'retainer' ? 'Hours included each month' : 'Included hours each month';
+    renewRow.style.display = f.endDate.value ? '' : 'none';
+  };
+  const renewRow = h('div', { class: 'row' }, h('label', { class: 'check', style: 'margin:0' }, auto, h('span', {}, 'Renews automatically for')), inp('renewMonths', { type: 'number', min: 1, max: 60, style: 'width:80px' }), h('span', {}, 'months'));
+  const save = action(async () => {
+    const n = (k) => (f[k].value === '' ? null : +f[k].value);
+    const b = { tenantId: cust.value, name: f.name.value, type: type.value, slaId: sla.value || null, startDate: f.startDate.value, endDate: f.endDate.value || null, autoRenew: auto.checked && !!f.endDate.value,
+      renewMonths: +f.renewMonths.value || 12, status: status.value, notes: notes.value, notifyDays: +f.notifyDays.value || 30 };
+    for (const k of ['monthlyFee', 'perDevice', 'perUser', 'fixedFee', 'hoursIncluded', 'overageRate', 'hourlyRate']) b[k] = SHOW[type.value].includes(k) ? n(k) : null;
+    if (c) await api('PUT', `/api/contracts/${c.id}`, b); else await api('POST', '/api/contracts', b);
+    closeModal(); toast(c ? 'Contract saved' : 'Contract added'); render();
+  }, err);
+  openModal(c ? `${c.customer}: ${c.name}` : 'New contract', err,
+    h('div', { class: 'grid2' }, field('Customer', cust), field('Contract name', inp('name', { placeholder: 'e.g. Managed IT – Gold' }))),
+    h('div', { class: 'grid2' }, field('Type', type), field('SLA policy', sla, 'Response and resolution targets for this customer\'s tickets')),
+    help, money,
+    h('div', { class: 'grid2' }, field('Starts', inp('startDate', { type: 'date' })), field('Ends', inp('endDate', { type: 'date' }), 'Leave empty for month-to-month')),
+    renewRow,
+    h('div', { class: 'grid2', style: 'margin-top:10px' }, field('Warn before it ends', h('div', { class: 'row', style: 'flex-wrap:nowrap' }, inp('notifyDays', { type: 'number', min: 0, max: 365, style: 'width:90px' }), h('span', {}, 'days'))), field('Status', status)),
+    field('Notes', notes),
+    c ? h('div', { class: 'sub', style: 'margin-bottom:8px' }, `Hours: `, hoursCell(c)) : null,
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-top:6px' },
+      c ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete the contract "${c.name}"? Its customer's tickets will use the default SLA, and Billing stops adding its fees.`)) return; await api('DELETE', `/api/contracts/${c.id}`); closeModal(); toast('Contract deleted'); render(); }, err) }, 'Delete') : h('span'),
+      h('div', { class: 'row' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: save }, c ? 'Save' : 'Add contract'))));
+  type.addEventListener('change', sync); f.endDate.addEventListener('input', sync);
+  sync();
+}
+
+async function slaPoliciesTab(body) {
+  const d = await api('GET', '/api/sla/policies');
+  body.append(h('div', { class: 'row', style: 'margin-bottom:12px' }, h('p', { class: 'muted small', style: 'margin:0;flex:1' }, 'First response = the first public reply or status change by a technician. The resolution clock runs during the policy\'s hours, pauses while a ticket is waiting on the customer (if set), and stops when it is resolved.'),
+    h('button', { class: 'primary', onclick: () => slaModal(null) }, '+ New policy')));
+  body.append(...d.policies.map((p) => h('div', { class: 'card sla-card' },
+    h('div', { class: 'row', style: 'justify-content:space-between;align-items:flex-start' },
+      h('div', {}, h('h2', { style: 'margin:0' }, p.name, p.isDefault ? h('span', { class: 'chip ok', style: 'margin-left:8px;vertical-align:middle' }, 'Default') : null),
+        h('div', { class: 'sub' }, calText(p.calendar), p.pauseWaiting ? ' · pauses while waiting on the customer' : '', ` · warns at ${p.warnPct}%`), p.description ? h('p', { class: 'muted small', style: 'margin:6px 0 0' }, p.description) : null),
+      h('div', { class: 'row' }, h('span', { class: 'sub' }, `${p.contracts} contract${p.contracts === 1 ? '' : 's'}`), h('button', { class: 'sm', onclick: () => slaModal(p) }, 'Edit'))),
+    h('table', { class: 'sla-targets' }, h('thead', {}, h('tr', {}, ['Priority', 'First response', 'Resolution'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, SLA_PRIO.map(([k, l]) => h('tr', {}, h('td', {}, prioChip(k)), h('td', {}, showDur(p.targets[k]?.response) || h('span', { class: 'sub' }, 'none')), h('td', {}, showDur(p.targets[k]?.resolution) || h('span', { class: 'sub' }, 'none')))))))));
+}
+function slaModal(p) {
+  const err = h('div');
+  const c = p?.calendar || { mode: 'business', tz: 'America/New_York', days: [1, 2, 3, 4, 5], start: '08:00', end: '17:00', holidays: [] };
+  const name = h('input', { type: 'text', value: p?.name || '', placeholder: 'e.g. Gold – 24×7' });
+  const desc = h('input', { type: 'text', value: p?.description || '' });
+  const mode = h('select', {}, [['business', 'Business hours'], ['24x7', '24×7']].map(([k, l]) => h('option', { value: k, selected: c.mode === k }, l)));
+  const tz = h('select', {}, [...new Set([c.tz, ...TZS])].map((z) => h('option', { value: z, selected: z === c.tz }, z.replace('_', ' '))));
+  const days = DOW.map((l, i) => h('label', { class: 'check inline' }, h('input', { type: 'checkbox', value: i, checked: c.days.includes(i) }), ` ${l}`));
+  const start = h('input', { type: 'time', value: c.start }), end = h('input', { type: 'time', value: c.end });
+  const hol = h('textarea', { rows: 3, class: 'mono', placeholder: '2026-12-25\n2027-01-01' }, (c.holidays || []).join('\n'));
+  const pause = h('input', { type: 'checkbox', checked: p ? p.pauseWaiting : true });
+  const warn = h('input', { type: 'number', min: 10, max: 99, value: p?.warnPct ?? 75, style: 'width:80px' });
+  const isDef = h('input', { type: 'checkbox', checked: !!p?.isDefault, disabled: !!p?.isDefault });
+  const T = {};
+  const grid = h('table', { class: 'sla-targets' }, h('thead', {}, h('tr', {}, ['Priority', 'First response', 'Resolution'].map((x) => h('th', {}, x)))),
+    h('tbody', {}, SLA_PRIO.map(([k, l]) => {
+      T[k] = { response: h('input', { type: 'text', value: showDur(p?.targets[k]?.response), placeholder: 'none', style: 'width:110px' }), resolution: h('input', { type: 'text', value: showDur(p?.targets[k]?.resolution), placeholder: 'none', style: 'width:110px' }) };
+      return h('tr', {}, h('td', {}, prioChip(k)), h('td', {}, T[k].response), h('td', {}, T[k].resolution));
+    })));
+  const hours = h('div', {}, h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Time zone'), tz), h('div', { class: 'field' }, h('label', {}, 'Hours'), h('div', { class: 'row', style: 'flex-wrap:nowrap' }, start, h('span', {}, 'to'), end))),
+    h('div', { class: 'field' }, h('label', {}, 'Working days'), h('div', {}, days)),
+    h('div', { class: 'field' }, h('label', {}, 'Holidays (no SLA time)'), hol, h('div', { class: 'hint' }, 'One date per line, like 2026-12-25.')));
+  const syncMode = () => { hours.style.display = mode.value === '24x7' ? 'none' : ''; };
+  mode.addEventListener('change', syncMode); syncMode();
+  const save = action(async () => {
+    const targets = {};
+    for (const [k] of SLA_PRIO) targets[k] = { response: slaParseDur(T[k].response.value), resolution: slaParseDur(T[k].resolution.value) };
+    const b = { name: name.value, description: desc.value, calendar: { mode: mode.value, tz: tz.value, days: days.map((l) => l.firstChild).filter((x) => x.checked).map((x) => +x.value), start: start.value, end: end.value, holidays: hol.value },
+      targets, pauseWaiting: pause.checked, warnPct: +warn.value, isDefault: isDef.checked };
+    if (p) await api('PUT', `/api/sla/policies/${p.id}`, b); else await api('POST', '/api/sla/policies', b);
+    closeModal(); toast('SLA policy saved'); render();
+  }, err);
+  openModal(p ? `SLA policy: ${p.name}` : 'New SLA policy', err,
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Name'), name), h('div', { class: 'field' }, h('label', {}, 'When the clock runs'), mode)),
+    hours,
+    h('div', { class: 'field' }, h('label', {}, 'Targets'), grid, h('div', { class: 'hint' }, 'Like 15m, 1h, 4h, 1h 30m, measured in the hours above. Leave empty for no target.')),
+    h('label', { class: 'check' }, pause, h('span', {}, 'Pause the resolution clock while waiting on the customer')),
+    h('div', { class: 'row', style: 'margin:8px 0' }, h('span', {}, 'Mark tickets at risk when'), warn, h('span', {}, '% of the time is used')),
+    h('label', { class: 'check' }, isDef, h('span', {}, 'Default policy (customers without a contract SLA)')),
+    h('div', { class: 'field' }, h('label', {}, 'Description'), desc),
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-top:8px' },
+      p && !p.isDefault ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete "${p.name}"?${p.contracts ? ` Its ${p.contracts} contract${p.contracts === 1 ? '' : 's'} will use the default policy.` : ''}`)) return; await api('DELETE', `/api/sla/policies/${p.id}`); closeModal(); toast('Policy deleted'); render(); }, err) }, 'Delete') : h('span'),
+      h('div', { class: 'row' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: save }, 'Save'))));
 }

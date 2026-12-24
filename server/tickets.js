@@ -35,7 +35,7 @@ const MAX_FILE = 10 * 1024 * 1024;  // per attachment
 const MAX_FILES = 20;               // per ticket
 
 function install(deps) {
-  const { route, db, requireRole, requireUser, roleIn, providerId, providerRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, U, bus } = deps;
+  const { route, db, requireRole, requireUser, roleIn, providerId, providerRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, U, bus, sla } = deps;
 
   const str = (v, n) => String(v ?? '').replace(/\r\n/g, '\n').trim().slice(0, n);
   const nextNumber = () => (db.get('SELECT MAX(number) AS n FROM tickets').n || 1000) + 1;
@@ -119,9 +119,10 @@ function install(deps) {
   // What a ticket shows: its custom status if it still exists and counts as the ticket's base status.
   const shownStatus = (t) => { const sub = subOf(t.id); const c = sub && statusOf(sub); return c && !c.builtin && c.base === t.status ? sub : t.status; };
   const markRead = (id, uid) => db.run('INSERT INTO ticket_reads (ticket_id, user_id, read_at) VALUES (?,?,?) ON CONFLICT(ticket_id, user_id) DO UPDATE SET read_at = excluded.read_at', id, uid, U.now());
-  function publicTicket(t, tech, viewer) {
+  function publicTicket(t, tech, viewer, slaCache) {
     const last = db.get(`SELECT author_name, created_at, internal FROM ticket_comments WHERE ticket_id = ? ${tech ? '' : 'AND internal = 0'} ORDER BY created_at DESC LIMIT 1`, t.id);
     return {
+      ...(tech && sla ? { sla: sla.ticketSla(t, U.now(), slaCache) } : {}),
       id: t.id, number: t.number, subject: t.subject, status: shownStatus(t), baseStatus: t.status, priority: t.priority,
       ...(tech && viewer ? { unread: (() => { const r = db.get('SELECT read_at FROM ticket_reads WHERE ticket_id = ? AND user_id = ?', t.id, viewer.id); return !r || r.read_at < t.updated_at; })() } : {}),
       tenantId: t.tenant_id, customer: t.tenant_name, nodeId: t.node_id, machine: t.node_name,
@@ -222,6 +223,7 @@ function install(deps) {
     if (!byTech && ['waiting', 'resolved'].includes(t.status)) {
       db.run("UPDATE tickets SET status = 'open', resolved_at = NULL WHERE id = ?", t.id);
       db.run('DELETE FROM ticket_substatus WHERE ticket_id = ?', t.id);
+      sla?.logStatus(t.id, 'open');
     }
     touch(t.id);
     changed(t.tenant_id);
@@ -239,6 +241,7 @@ function install(deps) {
         assignee_id, source, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       id, tid, number, subject, priority, node?.id || null, node?.name || '', alertId, requester.name || '', requester.email || '', requester.userId || null,
       assigneeId, source, U.now(), U.now());
+      sla?.logStatus(id, 'open');
       if (body) {
         db.run('INSERT INTO ticket_comments (id, ticket_id, author_id, author_name, author_email, body, internal, via, created_at) VALUES (?,?,?,?,?,?,0,?,?)',
           U.id('tcm'), id, author?.id || null, author?.name || requester.name || '', author?.email || requester.email || '', body, source, U.now());
@@ -277,7 +280,7 @@ function install(deps) {
     const machines = db.all('SELECT id, name FROM nodes WHERE tenant_id = ? AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY name', p.tid);
     return {
       tech, all, role,
-      tickets: rows.map((t) => publicTicket(t, tech, req.user)),
+      tickets: (() => { const cache = new Map(); return rows.map((t) => publicTicket(t, tech, req.user, cache)); })(),
       technicians: tech ? technicians() : [],
       customers: all ? techTenants(req.user) : [],
       logos: Object.fromEntries(db.all(`SELECT tenant_id, updated_at FROM tenant_logos WHERE tenant_id IN (${scope.map(() => '?').join(',') || "''"})`, ...scope).map((r) => [r.tenant_id, r.updated_at])),
@@ -455,6 +458,7 @@ function install(deps) {
     const keys = Object.keys(set);
     if (!keys.length) { if (tech) markRead(t.id, user.id); return publicTicket(getTicket(user, t.id), tech, user); }
     db.run(`UPDATE tickets SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`, ...keys.map((k) => set[k]), U.now(), t.id);
+    if (set.status && set.status !== t.status) sla?.logStatus(t.id, set.status);
     const label = (k) => (k === 'assignee_id' ? userName(set[k]) || 'nobody' : k === 'tenant_id' ? db.get('SELECT name FROM tenants WHERE id = ?', set[k])?.name : k === 'node_name' ? set[k] || 'none' : set[k]);
     const what = keys.filter((k) => !['resolved_at', 'node_id'].includes(k) && !(k === 'node_name' && set.tenant_id)).map((k) => `${k === 'tenant_id' ? 'customer' : k === 'node_name' ? 'device' : k.replace('_id', '')}: ${label(k)}`).join(', ');
     db.run('INSERT INTO ticket_comments (id, ticket_id, author_id, author_name, author_email, body, internal, via, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
@@ -518,6 +522,7 @@ function install(deps) {
         db.run('INSERT INTO ticket_comments (id, ticket_id, author_id, author_name, author_email, body, internal, via, created_at) VALUES (?,?,?,?,?,?,0,?,?)',
           U.id('tcm'), t.id, user.id, user.name || user.email, user.email, `Merged into #${into.number}`, 'event', now + 1);
         db.run("UPDATE tickets SET status = 'closed', resolved_at = COALESCE(resolved_at, ?), updated_at = ? WHERE id = ?", now, now, t.id);
+        sla?.logStatus(t.id, 'closed', now);
         db.run('DELETE FROM ticket_substatus WHERE ticket_id = ?', t.id);
       }
       db.run('UPDATE tickets SET updated_at = ? WHERE id = ?', now, into.id);

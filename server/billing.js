@@ -89,6 +89,8 @@ function install(deps) {
         const hours = round2(r.s / 3600), price = r.rate_price || 0;
         lines.push({ item: `labor:${r.rate_id || 'none'}`, label: `Labor: ${r.rate_name || 'time'}`, unit: 'hour', quantity: hours, price, special: false, amount: round2(hours * price) });
       }
+      // Contracts: monthly fees, block / project fees, and the labor they cover.
+      if (deps.sla) lines.push(...deps.sla.billingLines(c.id, month, lines.filter((l) => l.item.startsWith('labor:'))));
       return { id: c.id, name: c.name, days, lines, total: round2(lines.reduce((t, l) => t + l.amount, 0)) };
     });
     return { month, currency: s.currency, customers: out, total: round2(out.reduce((t, c) => t + c.total, 0)) };
