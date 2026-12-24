@@ -136,3 +136,54 @@ test('registry: scan, fix the chosen ones (ids checked), restore a backup (name 
   assert.ok(app.db.get("SELECT 1 FROM audit WHERE action = 'device.registry.restore'"));
   assert.ok(app.db.get("SELECT 1 FROM audit WHERE action = 'device.registry.fix'"));
 });
+
+test('progress: the running script reports each step; the page gets percent, current step and time left', async () => {
+  const { progressOf } = require('../server/cleanup');
+  for (const r of app.db.all("SELECT id FROM script_runs WHERE status IN ('queued','sent','running')")) finish(r.id, '');
+  // Linux analyze, run for real here: its reports go to this server's one-time link.
+  const a = (await tech.post(`/api/devices/${srv}/cleanup/analyze`)).data;
+  const run = app.db.get('SELECT * FROM script_runs WHERE id = ?', a.runId);
+  const m = run.body.match(/mg_url='([^']+)'/);
+  assert.ok(m && m[1].includes('/api/agent/v1/cleanup/progress/'), 'the script carries its progress link');
+  let d = (await tech.get(`/api/devices/${srv}/cleanup`)).data;
+  assert.equal(d.pending.progress.waiting, true, 'not started yet');
+  assert.equal(d.pending.progress.steps.length, NIX.length);
+  const out = await new Promise((resolve, reject) => require('node:child_process').execFile('bash', ['-c', run.body], { encoding: 'utf8' }, (e, so) => (e ? reject(e) : resolve(so))));
+  d = (await tech.get(`/api/devices/${srv}/cleanup`)).data;
+  const p = d.pending.progress;
+  assert.equal(p.waiting, false);
+  assert.equal(p.steps.filter((x) => x.state === 'done').length, NIX.length, 'every step reported its end');
+  assert.ok(p.percent >= 95);
+  finish(a.runId, out);
+  d = (await tech.get(`/api/devices/${srv}/cleanup`)).data;
+  assert.equal(d.pending, null);
+  assert.ok(d.analyze.result.items.every((i) => Number.isFinite(i.secs)), 'how long each step took is kept, for next time\'s estimate');
+  // The link: no access to anything else, and nothing once the run is over.
+  const token = m[1].split('/').pop();
+  const post = (t, b) => fetch(`${base}/api/agent/v1/cleanup/progress/${t}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+  assert.equal((await (await post(token, { i: 0, key: 'tmp' })).json()).ok, false, 'finished: ignored');
+  assert.equal((await post('nope', { i: 0, key: 'tmp' })).status, 404);
+  // A Windows clean, step by step.
+  const c = (await tech.post(`/api/devices/${pc}/cleanup/clean`, { items: ['wintemp', 'browsercache', 'optimize'] })).data;
+  const tk = app.db.get('SELECT token FROM cleanup_progress WHERE run_id = ?', c.runId).token;
+  assert.match(app.db.get('SELECT body FROM script_runs WHERE id = ?', c.runId).body, new RegExp(`mgUrl = '[^']+${tk}'`));
+  assert.equal((await post(tk, { i: 1, key: 'wintemp' })).status, 400, 'step and item must match');
+  assert.equal((await post(tk, { i: 9, key: 'x' })).status, 400);
+  await post(tk, { i: 0, key: 'wintemp', done: 0, total: 0, end: false, secs: 0 });
+  await post(tk, { i: 0, key: 'wintemp', done: 10, total: 10, end: true, secs: 3 });
+  await post(tk, { i: 1, key: 'browsercache', done: 500, total: 1000, end: false, secs: 0 });
+  d = (await tech.get(`/api/devices/${pc}/cleanup`)).data;
+  const q = d.pending.progress;
+  assert.deepEqual(q.steps.map((x) => x.state), ['done', 'running', 'todo']);
+  assert.equal(q.steps[0].secs, 3);
+  assert.deepEqual({ ...q.current, label: undefined }, { i: 1, key: 'browsercache', label: undefined, done: 500, total: 1000 });
+  assert.ok(q.percent > 0 && q.percent < 50, 'optimize (slow, still to come) keeps the percent low');
+  assert.ok(q.etaSecs >= 100, 'and the time left honest');
+  finish(c.runId, '@@MGJ@@{"mode":"clean","items":[],"disks":[]}');
+  // The estimate math on its own.
+  const row = { steps: JSON.stringify([{ key: 'a', label: 'A', w: 10 }, { key: 'b', label: 'B', w: 30 }]), state: JSON.stringify({ i: 1, stepAt: 1000, done: 0, total: 0, durations: { 0: 10 } }), started_at: 1 };
+  const r = progressOf(row, 16_000); // 16 s in: A took 10 s, B has run 15 s of an expected 30
+  assert.equal(r.current.key, 'b');
+  assert.equal(r.percent, Math.round(((10 + 15) / 40) * 100));
+  assert.ok(r.etaSecs > 0 && r.etaSecs < 30);
+});

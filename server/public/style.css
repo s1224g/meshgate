@@ -1246,3 +1246,16 @@ textarea.es-script { resize: vertical; border: 2px solid #f59e0b; }
 .cu-reg table { margin: 0; }
 .spinner { display: inline-block; width: 13px; height: 13px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: cu-spin .8s linear infinite; vertical-align: -2px; }
 @keyframes cu-spin { to { transform: rotate(360deg); } }
+
+/* ---- Clean up progress ---- */
+.cu-progress { margin: 14px 0 4px; padding: 14px 16px; border-radius: 10px; background: #f0f6fd; border: 1px solid #cfe1f5; display: grid; gap: 8px; }
+.cu-eta { font-weight: 600; color: #1f6fb2; }
+.cu-pbar { height: 12px; border-radius: 6px; background: #dbe7f4; overflow: hidden; }
+.cu-pbar > div { height: 100%; border-radius: 6px; background: linear-gradient(90deg, #1f6fb2, #3b8fd6); transition: width .8s ease; }
+.cu-pbar > div.waiting { background: repeating-linear-gradient(-45deg, #b9d3ee 0 10px, #cfe1f5 10px 20px); background-size: 28px 28px; animation: cu-wait 1s linear infinite; }
+@keyframes cu-wait { to { background-position: 28px 0; } }
+.cu-steps { display: flex; flex-wrap: wrap; gap: 6px; }
+.cu-step { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: #fff; border: 1px solid var(--line); color: var(--muted); }
+.cu-step.done { color: #15803d; border-color: #bbf7d0; background: #f0fdf4; }
+.cu-step.running { color: #1f6fb2; border-color: #93c5fd; font-weight: 600; }
+.cu-step small { opacity: .75; }
