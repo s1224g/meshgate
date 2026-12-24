@@ -66,6 +66,56 @@ async function main() {
       await new Promise((res) => setTimeout(res, 10_000));
     }
   }
+  if (cmd === 'cleanup') { // Clean up tab on a real Windows PC: analyze, registry scan / fix / restore, clean
+    const { cookie, call } = await login();
+    const pc = (await call('/api/automation', null, cookie)).data.devices.find((d) => d.windows);
+    if (!pc) throw new Error('no Windows device');
+    const must = (ok, what) => { if (!ok) throw new Error(what); };
+    const go = async (path, body) => {
+      const r = await call(`/api/devices/${pc.id}/cleanup${path}`, body || {}, cookie);
+      if (!r.r.ok) throw new Error(`${path} not started: ${JSON.stringify(r.data)}`);
+      for (const t0 = Date.now(); ;) {
+        const x = (await call(`/api/devices/${pc.id}/runs/${r.data.runId}`, null, cookie)).data;
+        if (x.finishedAt) { if (x.status !== 'success') throw new Error(`${path}: ${x.status} ${x.message} ${String(x.output).slice(-3000)}`); break; }
+        if (Date.now() - t0 > 15 * 60_000) throw new Error(`${path} did not finish`);
+        await new Promise((res) => setTimeout(res, 2000));
+      }
+      return (await call(`/api/devices/${pc.id}/cleanup`, null, cookie)).data;
+    };
+    const out = {};
+    let d = await go('/analyze');
+    const a = Object.fromEntries(d.analyze.result.items.map((i) => [i.key, i]));
+    must(a.wintemp.bytes >= 1_000_000, `planted temp file not counted: ${JSON.stringify(a.wintemp)}`);
+    must(a.regfix.issues >= 2, `planted registry problems not counted: ${JSON.stringify(a.regfix)}`);
+    out.analyze = d.analyze.result.items.map((i) => `${i.key}=${i.bytes}${i.issues != null ? `/${i.issues} issues` : ''}`).join(' ');
+    d = await go('/registry/scan');
+    const issues = d.registry.scan.result.issues;
+    const run = issues.find((x) => x.cat === 'startup' && x.name === 'SBS-CI-Missing');
+    const app = issues.find((x) => x.cat === 'apppaths' && /sbs-ci-nope\.exe$/i.test(x.key));
+    must(run && app, `planted issues not found: ${JSON.stringify(issues.slice(0, 20))}`);
+    out.scan = `${d.registry.scan.result.total} issues: ${issues.map((x) => x.cat).join(',')}`;
+    d = await go('/registry/fix', { ids: [run.id] });
+    const fixRes = d.registry.last.result;
+    must(fixRes.result.fixed === 1 && fixRes.result.backup, `fix: ${JSON.stringify(fixRes)}`);
+    must(d.registry.backups.some((b) => b.name === fixRes.result.backup), 'backup not listed');
+    d = await go('/registry/scan');
+    must(!d.registry.scan.result.issues.some((x) => x.id === run.id), 'the fixed entry is still there');
+    must(d.registry.scan.result.issues.some((x) => x.id === app.id), 'the other entry was touched');
+    d = await go('/registry/restore', { backup: fixRes.result.backup });
+    must(d.registry.last.result.restored === 1, `restore: ${JSON.stringify(d.registry.last.result)}`);
+    d = await go('/registry/scan');
+    must(d.registry.scan.result.issues.some((x) => x.id === run.id), 'restore did not bring the entry back');
+    out.registry = 'scan, fix one, backup, restore ok';
+    d = await go('/clean', { items: ['wintemp', 'dns', 'regfix', 'spooler', 'chkdsk'] });
+    const c = Object.fromEntries(d.clean.result.items.map((i) => [i.key, i]));
+    must(c.wintemp.freed >= 1_000_000, `temp not cleaned: ${JSON.stringify(c.wintemp)}`);
+    must(c.regfix.files >= 2, `registry not fixed: ${JSON.stringify(c.regfix)}`);
+    must(/No problems found|Problems found/.test(c.chkdsk.note), `chkdsk: ${JSON.stringify(c.chkdsk)}`);
+    must(/spooler restarted/.test(c.spooler.note), `spooler: ${JSON.stringify(c.spooler)}`);
+    out.clean = d.clean.result.items.map((i) => `${i.key}: freed ${i.freed}${i.note ? ` (${i.note})` : ''}`).join(' | ');
+    console.log(JSON.stringify(out, null, 1));
+    return;
+  }
   if (cmd === 'device-tools') { // file transfer, registry and event viewer on a real Windows PC
     const { cookie, call } = await login();
     const pc = (await call('/api/automation', null, cookie)).data.devices.find((d) => d.windows);

@@ -1222,3 +1222,27 @@ textarea.es-script { resize: vertical; border: 2px solid #f59e0b; }
 .es-body summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 .es-item.fixed .es-head .name, .es-item.ignored .es-head .name, .es-item.info .es-head .name { color: var(--muted); font-weight: 500; }
 @media (max-width: 800px) { .es-body { padding-left: 16px; } }
+
+/* ---- Device: More ▾ and Clean up ---- */
+.dev-more-menu { left: 0; right: auto; min-width: 180px; }
+.cu-disks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.cu-disk { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.cu-bar { height: 8px; border-radius: 4px; background: var(--soft); margin-top: 8px; overflow: hidden; }
+.cu-bar > div { height: 100%; background: #22c55e; border-radius: 4px; }
+.cu-bar > div.warn { background: #f59e0b; } .cu-bar > div.bad { background: #dc2626; }
+.cu-card { margin-bottom: 14px; }
+.cu-status:not(:empty) { margin: 12px 0 0; padding: 10px 12px; border-radius: 8px; background: #eff6ff; color: #1e3a8a; }
+.cu-group { margin-top: 14px; }
+.cu-gtitle { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 0 2px 4px; border-bottom: 1px solid var(--line); }
+.cu-row { display: flex; gap: 12px; align-items: flex-start; padding: 10px 2px; border-bottom: 1px solid var(--soft); cursor: pointer; }
+.cu-row:hover { background: #fafbfc; }
+.cu-row input { margin-top: 3px; }
+.cu-row .name { font-weight: 600; }
+.cu-size { min-width: 90px; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cu-last { color: #15803d; }
+.cu-big { font-size: 30px; font-weight: 700; letter-spacing: -.02em; color: #15803d; }
+.cu-big span { font-size: 15px; font-weight: 500; color: var(--muted); }
+.cu-reg { max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.cu-reg table { margin: 0; }
+.spinner { display: inline-block; width: 13px; height: 13px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: cu-spin .8s linear infinite; vertical-align: -2px; }
+@keyframes cu-spin { to { transform: rotate(360deg); } }

@@ -93,6 +93,19 @@ try {
   if ($LASTEXITCODE -ne 0) { $dt | Write-Output; throw 'the file transfer / registry / event viewer tabs did not work' }
   $dt | Write-Output
 
+  Write-Output '==> Device page: Clean up (analyze, registry scan / fix / backup / restore, clean)'
+  $tmpf = Join-Path $env:SystemRoot 'Temp\sbs-ci-cleanup.bin'
+  [IO.File]::WriteAllBytes($tmpf, (New-Object byte[] 1500000))
+  (Get-Item $tmpf).LastWriteTime = (Get-Date).AddDays(-3)
+  New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'SBS-CI-Missing' -Value '"C:\sbs-ci-nope\missing.exe" /quiet' -Force | Out-Null
+  New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\sbs-ci-nope.exe' -Value 'C:\sbs-ci-nope\sbs-ci-nope.exe' -Force | Out-Null
+  $cu = node scripts/ci-msi.js cleanup
+  if ($LASTEXITCODE -ne 0) { $cu | Write-Output; throw 'the Clean up tab did not work' }
+  $cu | Write-Output
+  if (Test-Path $tmpf) { throw 'the planted temp file is still there' }
+  if (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'SBS-CI-Missing' -ErrorAction SilentlyContinue) { throw 'the broken startup entry is still there' }
+  if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\sbs-ci-nope.exe') { throw 'the broken App Paths entry is still there' }
+
   Write-Output '==> Power actions (a real restart scheduled 10 minutes out, then canceled; Safe Mode script syntax)'
   $safeFile = Join-Path $env:TEMP 'sbs-ci-safemode.ps1'
   $pw = node scripts/ci-msi.js power $safeFile

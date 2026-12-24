@@ -6934,7 +6934,8 @@ render();
 // ---------- the device page ----------
 // #/t/<tid>/device/<nodeId>/<tab>. Overview for everyone who can see the device; the rest for the provider's technicians.
 const DEV_TABS = [['overview', 'Overview'], ['software', 'Software'], ['scripts', 'Scripts'], ['console', 'Console'], ['services', 'Services'],
-  ['files', 'Files'], ['events', 'Event viewer'], ['registry', 'Registry']];
+  ['files', 'Files'], ['events', 'Event viewer'], ['registry', 'Registry'], ['cleanup', 'Clean up']];
+const DEV_MORE = ['files', 'events', 'registry', 'cleanup']; // under More ▾
 // Older links: Install software, CMD, PowerShell, Terminal.
 const DEV_ALIAS = { install: 'software', cmd: 'console', powershell: 'console', bash: 'console' };
 async function devicePage(main, t, admin) {
@@ -6953,12 +6954,128 @@ async function devicePage(main, t, admin) {
     header(h('span', { class: 'dev-title' }, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.name),
       [n.os, n.ip, !n.managed ? 'Static WireGuard config' : n.online ? 'Online' : `Last seen ${ago(n.lastSeen)}`, n.disabled && 'disabled'].filter(Boolean).join(' · '),
       staff && !n.disabled ? h('button', { class: 'primary', onclick: () => deviceActions(n) }, 'Actions ▾') : null),
-    h('div', { class: 'bk-tabs dev-tabs' }, tabs.map(([k, l]) => h('button', { class: `bk-tab ${cur === k ? 'on' : ''}`, onclick: () => go(`#/t/${t.id}/device/${n.id}/${k}`) }, l))));
+    devTabBar(t, n, tabs, cur));
   const body = h('div', { class: 'dev-body' });
   main.append(body);
-  const fn = { overview: devOverview, software: devSoftwareTab, scripts: devScripts, services: devServices, files: devFiles, events: devEvents, registry: devRegistry, console: devConsoleTab }[cur];
+  const fn = { overview: devOverview, software: devSoftwareTab, scripts: devScripts, services: devServices, files: devFiles, events: devEvents, registry: devRegistry, console: devConsoleTab, cleanup: devCleanup }[cur];
   await fn(body, t, n, admin, state.routeArg2 === 'install' ? 'install' : cur);
 }
+// The device tabs: the everyday ones in a row, the rest under More ▾ (the one you are on stays visible).
+function devTabBar(t, n, tabs, cur) {
+  const tab = ([k, l]) => h('button', { class: `bk-tab ${cur === k ? 'on' : ''}`, onclick: () => go(`#/t/${t.id}/device/${n.id}/${k}`) }, l);
+  const more = tabs.filter(([k]) => DEV_MORE.includes(k) && k !== cur);
+  const box = h('div', { class: 'tb-menu dev-more-menu', style: 'display:none' }, more.map(([k, l]) => h('a', { class: 'tb-mi', href: `#/t/${t.id}/device/${n.id}/${k}` }, h('span', {}, l))));
+  const btn = h('button', { class: 'bk-tab', onclick: (e) => { e.stopPropagation(); const open = box.style.display === 'none'; for (const m of document.querySelectorAll('.tb-menu')) m.style.display = 'none'; box.style.display = open ? '' : 'none'; } }, 'More ▾');
+  return h('div', { class: 'bk-tabs dev-tabs' }, tabs.filter(([k]) => !DEV_MORE.includes(k) || k === cur).map(tab), more.length ? h('div', { class: 'tb-wrap' }, btn, box) : null);
+}
+
+// ---------- Clean up: a CCleaner-style cleaner and tune-up ----------
+const cleanUI = {}; // per device: { picked: Set, regPicked: Set }
+const gb = (b) => (b == null ? '—' : b < 1024 * 1024 ? `${Math.round(b / 1024)} KB` : b < 1024 ** 3 ? `${(b / 1024 ** 2).toFixed(1)} MB` : `${(b / 1024 ** 3).toFixed(2)} GB`);
+const REG_CAT = { startup: 'Startup item', uninstall: 'Uninstall entry', apppaths: 'App path', shareddlls: 'Shared DLL', muicache: 'MUI cache' };
+async function devCleanup(body, t, n) {
+  const d = await api('GET', `/api/devices/${n.id}/cleanup`);
+  const ui = cleanUI[n.id] ||= { picked: new Set(d.categories.filter((c) => c.on).map((c) => c.key)), regPicked: null };
+  const err = h('div');
+  const alive = () => document.body.contains(body);
+  const status = h('div', { class: 'cu-status' });
+  const busy = !!d.pending;
+  const start = async (path, payload, label) => {
+    const r = await api('POST', `/api/devices/${n.id}/cleanup${path}`, payload || {});
+    toast(label); render(); void r;
+  };
+  if (busy) {
+    const what = { analyze: 'Analyzing', clean: 'Cleaning', scan: 'Scanning the registry', fix: 'Fixing the registry', restore: 'Restoring the registry' }[d.pending.kind] || 'Working';
+    status.replaceChildren(h('span', { class: 'spinner' }), ` ${what} on ${n.name}… `, h('span', { class: 'sub' }, n.online ? 'This can take a few minutes (longer for drive optimization or system file repair).' : `${n.name} is offline: this runs when it comes back.`));
+    devWait(n, d.pending.runId, alive).then((r) => { if (r && alive()) render(); });
+  }
+  // Disks
+  const disks = (d.clean?.result || d.analyze?.result)?.disks || [];
+  if (disks.length) body.append(h('div', { class: 'cu-disks' }, disks.map((x) => {
+    const used = x.size ? Math.round(((x.size - x.free) / x.size) * 100) : 0;
+    return h('div', { class: 'cu-disk' }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('b', {}, x.drive), h('span', { class: 'sub' }, `${gb(x.free)} free of ${gb(x.size)}`)),
+      h('div', { class: 'cu-bar' }, h('div', { class: used > 90 ? 'bad' : used > 75 ? 'warn' : '', style: `width:${used}%` })));
+  })));
+  // What analyze found
+  const found = Object.fromEntries((d.analyze?.result?.items || []).map((i) => [i.key, i]));
+  const last = Object.fromEntries((d.clean?.result?.items || []).map((i) => [i.key, i]));
+  const total = [...ui.picked].reduce((a, k) => a + (found[k]?.bytes || 0), 0);
+  const label = (k) => d.categories.find((c) => c.key === k)?.label || k;
+  const confirmRun = (keys, title) => {
+    const warn = d.categories.filter((c) => keys.includes(c.key) && c.warn);
+    openModal(title, h('p', {}, `On ${n.name}:`), h('ul', {}, keys.map((k) => h('li', {}, label(k), found[k]?.bytes ? h('span', { class: 'sub' }, ` (${gb(found[k].bytes)})`) : null))),
+      warn.length ? h('div', { class: 'secret' }, h('b', {}, 'Heads up: '), warn.map((c) => `${c.label}: ${c.warn}`).join(' ')) : null,
+      h('p', { class: 'muted small' }, 'Files that are in use are skipped. Nothing restarts the computer.'),
+      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => { closeModal(); await start('/clean', { items: keys }, `${title} started on ${n.name}`); }, err) }, title), h('button', { onclick: closeModal }, 'Cancel')));
+  };
+  const recommended = d.categories.filter((c) => c.on).map((c) => c.key);
+  body.append(h('div', { class: 'card cu-card' },
+    h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:wrap;gap:10px' },
+      h('div', {}, h('h2', { style: 'margin:0' }, 'Cleaner'),
+        h('div', { class: 'sub' }, d.analyze ? `Analyzed ${ago(d.analyze.at)}${d.analyze.result ? ` · ${gb(total)} can be freed from what is ticked` : ''}` : 'Click Analyze to see how much space each item uses.')),
+      h('div', { class: 'row' },
+        h('button', { disabled: busy, onclick: action(() => start('/analyze', null, `Analyzing ${n.name}`), err) }, 'Analyze'),
+        h('button', { disabled: busy || !ui.picked.size, onclick: () => confirmRun(d.categories.filter((c) => ui.picked.has(c.key)).map((c) => c.key), 'Clean') }, `Clean ${ui.picked.size} selected`),
+        h('button', { class: 'primary', disabled: busy, title: 'Every recommended clean-up and tune-up task', onclick: () => confirmRun(recommended, 'Run full tune-up') }, '⚡ Run full tune-up'))),
+    status, err,
+    [...new Set(d.categories.map((c) => c.group))].map((g) => h('div', { class: 'cu-group' }, h('div', { class: 'cu-gtitle' }, g),
+      d.categories.filter((c) => c.group === g).map((c) => {
+        const cb = h('input', { type: 'checkbox', checked: ui.picked.has(c.key), disabled: busy, onchange: (e) => { if (e.target.checked) ui.picked.add(c.key); else ui.picked.delete(c.key); render(); } });
+        const f = found[c.key], l = last[c.key];
+        return h('label', { class: 'cu-row' }, cb,
+          h('div', { style: 'min-width:0;flex:1' }, h('div', { class: 'name' }, c.label, c.on ? h('span', { class: 'chip', style: 'margin-left:8px' }, 'Recommended') : null),
+            h('div', { class: 'sub' }, c.desc), c.warn ? h('div', { class: 'sub', style: 'color:#b45309' }, '⚠ ', c.warn) : null,
+            l && d.clean ? h('div', { class: 'sub cu-last' }, `Last clean (${ago(d.clean.at)}): `, l.freed ? `freed ${gb(l.freed)}` : '', l.note ? `${l.freed ? ' · ' : ''}${l.note}` : (!l.freed ? 'nothing to remove' : '')) : null),
+          h('div', { class: 'cu-size' }, f ? (c.key === 'regfix' ? `${f.issues ?? f.files} problem${(f.issues ?? f.files) === 1 ? '' : 's'}` : f.bytes ? gb(f.bytes) : ['dns', 'spooler', 'compstore', 'sfc', 'chkdsk', 'optimize', 'trim', 'autoremove'].includes(c.key) ? '' : h('span', { class: 'sub' }, 'Nothing')) : ''));
+      })))));
+  // Last result and history
+  if (d.clean) {
+    const r = d.clean.result;
+    const freed = (r?.items || []).reduce((a, i) => a + (i.freed || 0), 0);
+    body.append(h('div', { class: 'card cu-card' }, h('h2', {}, 'Last clean'),
+      d.clean.error && !r ? h('div', { class: 'err' }, d.clean.error) : h('div', { class: 'cu-result' },
+        h('div', { class: 'cu-big' }, gb(freed), h('span', {}, ' freed')),
+        h('div', { class: 'sub' }, `${fmtDate(d.clean.at)} · by ${d.clean.by}`, r && r.systemFreeAfter ? ` · system drive ${gb(r.systemFreeBefore)} → ${gb(r.systemFreeAfter)} free` : '')),
+      d.history.length > 1 ? h('details', { style: 'margin-top:10px' }, h('summary', {}, `Earlier cleans (${d.history.length - 1})`), h('table', { class: 'mini' }, h('tbody', {}, d.history.slice(1).map((x) => h('tr', {},
+        h('td', {}, fmtDate(x.at)), h('td', { class: 'sub' }, x.by), h('td', { style: 'text-align:right' }, x.result ? gb(x.result.items.reduce((a, i) => a + (i.freed || 0), 0)) : x.status)))))) : null));
+  }
+  if (d.registry) body.append(devRegistryCleaner(n, d, ui, busy, start, err));
+}
+function devRegistryCleaner(n, d, ui, busy, start, err) {
+  const scan = d.registry.scan?.result;
+  const issues = scan?.issues || [];
+  if (scan && !ui.regPicked) ui.regPicked = new Set(issues.map((x) => x.id));
+  const picked = ui.regPicked || new Set();
+  const lastR = d.registry.last?.result;
+  const note = lastR?.mode === 'fix' ? `Fixed ${lastR.result.fixed} problem${lastR.result.fixed === 1 ? '' : 's'}${lastR.result.failed ? `, ${lastR.result.failed} could not be fixed` : ''}${lastR.result.backup ? ` · backup ${lastR.result.backup}` : ''} (${ago(d.registry.last.at)})`
+    : lastR?.mode === 'restore' ? `Restored backup ${lastR.backup}: ${lastR.restored} entr${lastR.restored === 1 ? 'y' : 'ies'} (${ago(d.registry.last.at)})` : '';
+  const stamp = (b) => `${b.slice(0, 4)}-${b.slice(4, 6)}-${b.slice(6, 8)} ${b.slice(9, 11)}:${b.slice(11, 13)}`;
+  return h('div', { class: 'card cu-card' },
+    h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:wrap;gap:10px' },
+      h('div', {}, h('h2', { style: 'margin:0' }, 'Registry'), h('div', { class: 'sub' }, 'Finds entries that point to programs and files that no longer exist. Every fix is backed up on the device first, and can be restored.')),
+      h('div', { class: 'row' },
+        h('button', { disabled: busy, onclick: action(() => { ui.regPicked = null; return start('/registry/scan', null, `Scanning the registry on ${n.name}`); }, err) }, scan ? 'Scan again' : 'Scan registry'),
+        issues.length ? h('button', { class: 'primary', disabled: busy || !picked.size, onclick: action(async () => {
+          if (!confirm(`Fix ${picked.size} registry problem${picked.size === 1 ? '' : 's'} on ${n.name}? A backup is saved first.`)) return;
+          await start('/registry/fix', { ids: [...picked] }, `Fixing the registry on ${n.name}`); ui.regPicked = null;
+        }, err) }, `Back up and fix ${picked.size}`) : null)),
+    note ? h('div', { class: 'okbox', style: 'margin:10px 0' }, note) : null,
+    scan ? (issues.length ? h('div', { style: 'margin-top:10px' },
+      h('div', { class: 'row', style: 'gap:12px;margin-bottom:6px' }, h('span', { class: 'sub' }, `Found ${scan.total} problem${scan.total === 1 ? '' : 's'} ${ago(d.registry.scan.at)}`),
+        h('button', { class: 'linkbtn', onclick: () => { ui.regPicked = new Set(issues.map((x) => x.id)); render(); } }, 'Select all'), h('button', { class: 'linkbtn', onclick: () => { ui.regPicked = new Set(); render(); } }, 'None')),
+      h('div', { class: 'cu-reg' }, h('table', {}, h('thead', {}, h('tr', {}, ['', 'Type', 'Problem', 'Where'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, issues.map((x) => h('tr', {},
+          h('td', {}, h('input', { type: 'checkbox', checked: picked.has(x.id), disabled: busy, onchange: (e) => { if (e.target.checked) picked.add(x.id); else picked.delete(x.id); ui.regPicked = picked; render(); } })),
+          h('td', {}, h('span', { class: 'chip' }, REG_CAT[x.cat] || x.cat)), h('td', {}, x.detail),
+          h('td', { class: 'sub mono', style: 'word-break:break-all;font-size:11.5px' }, x.key.replace(/^HKEY_LOCAL_MACHINE/, 'HKLM').replace(/^HKEY_USERS/, 'HKU'), x.name ? ` → ${x.name}` : ''))))))) : h('p', { class: 'sub', style: 'margin-top:10px' }, `No problems found ${ago(d.registry.scan.at)}. 🎉`)) : null,
+    d.registry.backups.length ? h('details', { style: 'margin-top:12px' }, h('summary', {}, `Backups on ${n.name} (${d.registry.backups.length})`),
+      h('table', { class: 'mini' }, h('tbody', {}, d.registry.backups.map((b) => h('tr', {}, h('td', {}, stamp(b.name)), h('td', { class: 'sub' }, `${b.entries} entr${b.entries === 1 ? 'y' : 'ies'}`),
+        h('td', { style: 'text-align:right' }, h('button', { class: 'sm', disabled: busy, onclick: action(async () => {
+          if (!confirm(`Put back the ${b.entries} registry entr${b.entries === 1 ? 'y' : 'ies'} removed at ${stamp(b.name)}?`)) return;
+          await start('/registry/restore', { backup: b.name }, `Restoring the registry on ${n.name}`);
+        }, err) }, 'Restore'))))))) : null);
+}
+
 // Software: what is installed, and (Windows) install from the repository.
 async function devSoftwareTab(body, t, n, admin, which) {
   const win = /windows/i.test(n.os || '');
