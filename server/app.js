@@ -36,6 +36,7 @@ function createApp(opts = {}) {
     newDeviceFeatures: opts.newDeviceFeatures ?? [],
     // Agents installed as a service replace themselves with this server's agent when it changes.
     agentAutoUpdate: opts.agentAutoUpdate ?? process.env.MESHGATE_AGENT_AUTO_UPDATE !== 'false',
+    anthropicApi: opts.anthropicApi ?? null, // tests point this at a stand-in
     postmarkApi: opts.postmarkApi ?? null, // tests point this at a stand-in // MAC vendor list (scripts/fetch-oui.js writes server/vendor/oui.txt)
     geoLookup: opts.geoLookup,
     // Built-in relays (see server/relays.js): the secret the relay supervisor on this machine uses.
@@ -1368,6 +1369,8 @@ function createApp(opts = {}) {
   const billing = require('./billing').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, features, backup, sla });
   require('./software').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation });
   require('./devicelive').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation });
+  require('./help').install({ route, requireUser, providerRole });
+  require('./commander').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, server });
   require('./reportbuilder').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, ONLINE_MS });
   require('./reports').install({ route, db, requireUser, requireRole, providerId, providerRole, HttpError, bad, U, ONLINE_MS, deviceFeatures, patches, backup, billing });
 

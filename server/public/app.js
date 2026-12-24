@@ -128,7 +128,7 @@ async function render() {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
     state.routeArg2 = m[4] || null;
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -226,7 +226,7 @@ const ROLE_HELP = {
   customer: { owner: 'Manages the organization: contacts, devices and settings', admin: 'Manages the organization: contacts, devices and settings', member: 'Their own devices and tickets' },
 };
 const userTypeLabel = (t) => (state.me.user.sysadmin ? 'System Administrator' : state.me.user.type === 'technician' ? 'Technician' : t ? roleName(t.role, t.isProvider) : '');
-const MAIN_PAGES = new Set(['contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -366,11 +366,13 @@ function topBar(t, tid, staff) {
     mi('Sign out', '', action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }))]);
   return h('header', { class: 'topbar' },
     staff ? h('button', { class: 'tb-search', onclick: () => searchPalette() }, icon('search'), h('span', {}, 'Search customers, devices, tickets…'), h('kbd', {}, navigator.platform?.includes('Mac') ? '⌘K' : 'Ctrl K')) : h('div', { class: 'tb-title' }, t?.name || ''),
-    h('div', { class: 'tb-right' }, newBtn, acct));
+    h('button', { class: 'tb-ask', title: 'Ask the Commander (Ctrl+J)', onclick: () => commander(true) }, h('span', { class: 'tb-spark' }, '✦'), h('span', {}, 'Ask the Commander')),
+    h('div', { class: 'tb-right' }, h('a', { class: 'tb-help', title: 'Help', href: `#/t/${(staff ? prov : tid) || prov}/help` }, '?'), newBtn, acct));
 }
 document.addEventListener('click', () => { for (const m of document.querySelectorAll('.tb-menu')) m.style.display = 'none'; });
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && state.me && isStaff()) { e.preventDefault(); searchPalette(); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j' && state.me) { e.preventDefault(); commander(true); }
 });
 
 function passwordModal() {
@@ -4736,6 +4738,7 @@ async function settingsPage(main, t, admin) {
   const staff = state.me.user.superadmin || state.me.provider?.staff;
   if (staff && t.isProvider) await ticketEmailCard(main);
   if (staff && t.isProvider && isSysAdmin()) await ticketStatusesCard(main);
+  if (t.isProvider && isSysAdmin()) await commanderCard(main);
   if (staff && !t.isProvider) await emailDomainsCard(main, t);
   if (!t.isProvider) await customerProfileCard(main, t, admin);
   if (state.me.user.superadmin) {
@@ -7391,4 +7394,147 @@ function slaModal(p) {
     h('div', { class: 'row', style: 'justify-content:space-between;margin-top:8px' },
       p && !p.isDefault ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete "${p.name}"?${p.contracts ? ` Its ${p.contracts} contract${p.contracts === 1 ? '' : 's'} will use the default policy.` : ''}`)) return; await api('DELETE', `/api/sla/policies/${p.id}`); closeModal(); toast('Policy deleted'); render(); }, err) }, 'Delete') : h('span'),
       h('div', { class: 'row' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: save }, 'Save'))));
+}
+
+
+// ---------- Help center ----------
+const helpUI = { q: '', id: 'getting-started' };
+async function helpPage(main) {
+  const d = await api('GET', '/api/help');
+  const q = h('input', { type: 'search', placeholder: 'Search help', value: helpUI.q });
+  const list = h('div', { class: 'help-list' }), view = h('div', { class: 'card help-view' });
+  main.append(header('Help', 'How to do things in Command Center. Or ask the Commander in your own words.', h('button', { class: 'primary', onclick: () => commander(true) }, '✦ Ask the Commander')),
+    h('div', { class: 'help-split' }, h('div', {}, q, list), view));
+  const show = (a) => { helpUI.id = a.id; view.replaceChildren(h('h2', {}, a.title), cmdMd(a.body), h('div', { class: 'help-ask' }, 'Still stuck? ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); commander(true, `About "${a.title}": `); } }, 'Ask the Commander'))); draw(); };
+  const draw = () => {
+    const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = d.articles.filter((a) => words.every((w) => `${a.title} ${a.body}`.toLowerCase().includes(w)));
+    list.replaceChildren(...(hits.length ? hits.map((a) => h('button', { class: `help-item ${a.id === helpUI.id ? 'on' : ''}`, onclick: () => show(a) }, a.title)) : [h('div', { class: 'sub', style: 'padding:10px' }, 'Nothing matches. Try asking the Commander.')]));
+  };
+  q.addEventListener('input', () => { helpUI.q = q.value; draw(); });
+  show(d.articles.find((a) => a.id === helpUI.id) || d.articles[0]);
+}
+
+// Markdown for help articles and the Commander: headings, lists, bold, code, and links (#/… opens a page here).
+function cmdMd(text) {
+  const box = h('div', { class: 'md cmd-md' });
+  const inline = (str) => {
+    const out = [];
+    const re = /\*\*(.+?)\*\*|`([^`]+)`|\*(?!\s)(.+?)\*|\[([^\]]+)\]\((#\/[^)\s]*|https?:[^)\s]+|mailto:[^)\s]+)\)/g;
+    let last = 0, m;
+    while ((m = re.exec(str))) {
+      if (m.index > last) out.push(str.slice(last, m.index));
+      if (m[1] != null) out.push(h('b', {}, ...inline(m[1])));
+      else if (m[2] != null) out.push(h('code', {}, m[2]));
+      else if (m[3] != null) out.push(h('i', {}, ...inline(m[3])));
+      else out.push(m[5].startsWith('#/') ? h('a', { href: m[5] }, m[4]) : h('a', { href: m[5], target: '_blank', rel: 'noopener noreferrer' }, m[4]));
+      last = re.lastIndex;
+    }
+    if (last < str.length) out.push(str.slice(last));
+    return out;
+  };
+  let list = null, kind = null, code = null;
+  for (const line of String(text || '').split('\n')) {
+    if (/^```/.test(line)) { if (code) { box.append(h('pre', {}, code.join('\n'))); code = null; } else code = []; continue; }
+    if (code) { code.push(line); continue; }
+    const li = /^\s*(-|\*|\d+\.)\s+(.*)$/.exec(line);
+    if (li) { const k = /\d/.test(li[1]) ? 'ol' : 'ul'; if (!list || kind !== k) { list = h(k, {}); kind = k; box.append(list); } list.append(h('li', {}, ...inline(li[2]))); continue; }
+    list = null;
+    const hd = /^(#{1,4})\s+(.+)$/.exec(line);
+    if (hd) { box.append(h('h4', {}, ...inline(hd[2]))); continue; }
+    if (line.trim()) box.append(h('p', {}, ...inline(line)));
+  }
+  if (code) box.append(h('pre', {}, code.join('\n')));
+  return box;
+}
+
+// ---------- Ask the Commander ----------
+const cmdState = { messages: [], open: false, busy: false, enabled: null };
+let cmdPanel = null;
+async function commander(open, prefill) {
+  if (!cmdPanel) {
+    cmdPanel = h('aside', { class: 'cmdr' });
+    document.body.append(cmdPanel);
+  }
+  cmdState.open = open ?? !cmdState.open;
+  cmdPanel.classList.toggle('open', cmdState.open);
+  if (!cmdState.open) return;
+  if (cmdState.enabled === null) cmdState.enabled = (await api('GET', '/api/commander/status').catch(() => ({ enabled: false }))).enabled;
+  drawCommander(prefill);
+}
+function drawCommander(prefill) {
+  const input = h('textarea', { class: 'cmdr-input', rows: 2, placeholder: 'Ask how to do something, look something up, or ask for an action…', disabled: cmdState.busy || !cmdState.enabled });
+  if (prefill) input.value = prefill;
+  const send = async () => {
+    const text = input.value.trim();
+    if (!text || cmdState.busy) return;
+    cmdState.messages.push({ role: 'user', content: text });
+    cmdState.busy = true; drawCommander();
+    try {
+      const r = await api('POST', '/api/commander/ask', { messages: cmdState.messages.map(({ role, content }) => ({ role, content })), page: location.hash, tenantId: state.tenant?.id });
+      cmdState.messages.push({ role: 'assistant', content: r.reply, actions: r.actions });
+    } catch (e) { cmdState.messages.push({ role: 'assistant', content: `Sorry: ${e.message}`, error: true }); }
+    cmdState.busy = false; drawCommander();
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+  const staff = state.me && isStaff();
+  const ideas = staff
+    ? ['How do I give a contact portal access?', 'Which devices need a restart?', 'What tickets are breaching their SLA?', 'Show open critical alerts', 'Which contracts end in the next 60 days?']
+    : ['How do I open a ticket?', 'What are my open tickets?', 'Which of my devices are offline?'];
+  const actionCard = (a) => h('div', { class: `cmdr-act ${a.done ? 'done' : ''} ${a.dismissed ? 'dismissed' : ''}` },
+    h('div', { class: 'cmdr-act-sum' }, a.summary),
+    a.done ? h('div', { class: 'cmdr-act-state ok' }, `✓ Done${a.result ? `: ${a.result}` : ''}`) : a.dismissed ? h('div', { class: 'cmdr-act-state' }, 'Not done') : a.error ? h('div', { class: 'cmdr-act-state bad' }, a.error) : null,
+    !a.done && !a.dismissed ? h('div', { class: 'row', style: 'gap:6px;margin-top:8px' },
+      h('button', { class: 'sm primary', onclick: action(async () => {
+        try {
+          const r = await api(a.method, a.path, a.body);
+          a.done = true; a.error = null;
+          a.result = r?.number ? `ticket #${r.number}` : r?.runs ? `${r.runs} device${r.runs === 1 ? '' : 's'}` : '';
+          toast(`Done: ${a.label}`);
+          drawCommander(); render();
+        } catch (e) { a.error = e.message; drawCommander(); }
+      }) }, a.label), h('button', { class: 'sm', onclick: () => { a.dismissed = true; drawCommander(); } }, 'Cancel')) : null);
+  const thread = h('div', { class: 'cmdr-thread' },
+    !cmdState.enabled ? h('div', { class: 'cmdr-off' }, h('b', {}, 'Ask the Commander isn’t set up yet.'), h('p', {}, isSysAdmin() ? 'Add an Anthropic API key in Admin → Settings → Ask the Commander.' : 'A System Administrator can turn it on in Admin → Settings.'),
+      h('p', {}, 'Meanwhile, the ', h('a', { href: `#/t/${state.me.provider?.id || state.tenant?.id}/help` }, 'Help center'), ' explains every part of Command Center.')) : null,
+    cmdState.enabled && !cmdState.messages.length ? h('div', { class: 'cmdr-hello' }, h('div', { class: 'cmdr-big' }, '✦'), h('b', {}, `Hi ${(state.me.user.name || '').split(' ')[0] || 'there'}, what do you need?`),
+      h('p', { class: 'sub' }, 'Ask how to do something, look up customers, devices, tickets, alerts and contracts, or ask me to do something. I’ll ask before changing anything.'),
+      h('div', { class: 'cmdr-ideas' }, ideas.map((q) => h('button', { onclick: () => { input.value = q; send(); } }, q)))) : null,
+    ...cmdState.messages.map((m) => h('div', { class: `cmdr-msg ${m.role} ${m.error ? 'error' : ''}` }, m.role === 'user' ? h('div', {}, m.content) : [cmdMd(m.content), ...(m.actions || []).map(actionCard)])),
+    cmdState.busy ? h('div', { class: 'cmdr-msg assistant thinking' }, h('span', { class: 'dots' }, h('i'), h('i'), h('i')), ' Looking into it…') : null);
+  cmdPanel.replaceChildren(
+    h('div', { class: 'cmdr-head' }, h('span', { class: 'tb-spark' }, '✦'), h('b', {}, 'Ask the Commander'), h('span', { style: 'flex:1' }),
+      cmdState.messages.length ? h('button', { class: 'sm ghost', title: 'Start over', onclick: () => { cmdState.messages = []; drawCommander(); } }, 'New chat') : null,
+      h('button', { class: 'sm ghost', title: 'Close (Esc)', onclick: () => commander(false) }, '✕')),
+    thread,
+    h('div', { class: 'cmdr-foot' }, input, h('button', { class: 'primary', disabled: cmdState.busy || !cmdState.enabled, onclick: send }, 'Send'),
+      h('div', { class: 'cmdr-note' }, 'AI can make mistakes; check important answers. Enter to send, Shift+Enter for a new line.')));
+  thread.scrollTop = thread.scrollHeight;
+  if (!cmdState.busy && cmdState.enabled) setTimeout(() => input.focus(), 0);
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && cmdState.open && !document.querySelector('.palette') && !modal.open) commander(false); });
+// Links in the Commander's answers open the page and keep the conversation.
+document.addEventListener('click', (e) => { const a = e.target.closest?.('.cmdr a[href^="#/"]'); if (a && window.innerWidth < 1100) commander(false); });
+
+// Admin → Settings → Ask the Commander (System Administrators).
+async function commanderCard(main) {
+  const s = await api('GET', '/api/platform/commander').catch(() => null);
+  if (!s) return;
+  const err = h('div'), res = h('div');
+  const keyIn = h('input', { type: 'password', autocomplete: 'off', placeholder: s.keySet ? `Saved (${s.hint}); paste a new key to replace it` : 'sk-ant-…' });
+  const model = h('input', { type: 'text', value: s.model, style: 'max-width:260px' });
+  const on = h('input', { type: 'checkbox', checked: s.enabled });
+  main.append(h('div', { class: 'card' }, h('h2', {}, '✦ Ask the Commander (AI assistant)'), err,
+    h('p', { class: 'muted small' }, 'An assistant in the top bar that answers how-to questions, looks things up (with each person’s own permissions) and proposes actions they confirm. It uses Anthropic’s Claude: create an API key at console.anthropic.com. Usage is billed by Anthropic to that key.'),
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Anthropic API key'), keyIn), h('div', { class: 'field' }, h('label', {}, 'Model'), model, h('div', { class: 'hint' }, 'claude-sonnet-5-5 is a good balance; claude-haiku-5-5 is faster and cheaper.'))),
+    h('label', { class: 'check' }, on, h('span', {}, 'Turn on Ask the Commander for everyone')),
+    s.lastError ? h('div', { class: 'sub', style: 'color:var(--bad);margin-top:6px' }, `Last error: ${s.lastError}`) : null, res,
+    h('div', { class: 'row', style: 'margin-top:10px' },
+      h('button', { class: 'primary', onclick: action(async () => {
+        const body = { model: model.value, enabled: on.checked };
+        if (keyIn.value.trim()) body.apiKey = keyIn.value.trim();
+        await api('PUT', '/api/platform/commander', body); cmdState.enabled = null; toast('Saved'); render();
+      }, err) }, 'Save'),
+      h('button', { onclick: action(async () => { const r = await api('POST', '/api/platform/commander/test'); res.replaceChildren(h('div', { class: 'okbox' }, `The AI answered: ${r.reply}`)); }, err) }, 'Test'),
+      s.keySet ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm('Remove the API key and turn Ask the Commander off?')) return; await api('PUT', '/api/platform/commander', { apiKey: '', enabled: false }); cmdState.enabled = null; toast('Removed'); render(); }, err) }, 'Remove key') : null)));
 }
