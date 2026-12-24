@@ -791,6 +791,12 @@ CREATE TABLE IF NOT EXISTS contact_info (
 );
 
 -- Patch Management: what each Windows device is missing (Windows Update and winget apps), jobs, policies.
+-- Each person's Quick access links (left menu).
+CREATE TABLE IF NOT EXISTS user_quicklinks (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  links TEXT NOT NULL DEFAULT '[]',
+  updated_at INTEGER NOT NULL
+);
 -- SLA policies: business hours and response / resolution targets per priority.
 CREATE TABLE IF NOT EXISTS sla_policies (
   id TEXT PRIMARY KEY,

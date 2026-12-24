@@ -1084,3 +1084,16 @@ h1 { font-size: 21px; font-weight: 650; }
 .cf-tabs { overflow: visible !important; flex-wrap: wrap; }
 .tb-menu { min-width: 270px; }
 .tb-mi .sub { white-space: nowrap; }
+/* Quick access (left menu) */
+.quick { margin-top: 14px; padding-top: 12px; border-top: 1px solid #1d2c47; display: flex; flex-direction: column; gap: 1px; }
+.quick-head { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 6px 12px; font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--side-muted); }
+.quick-tools { display: flex; gap: 2px; }
+.side button.quick-btn { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--side-muted); font-size: 14px; line-height: 1; cursor: pointer; }
+.side button.quick-btn:hover:not(:disabled) { background: #16294a; color: #fff; }
+.side button.quick-btn:disabled { opacity: .35; cursor: default; }
+.nav .quick-item { padding: 6px 12px; font-size: 13.5px; }
+.nav .quick-item .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-star { width: 20px; text-align: center; color: #f5c26b; font-size: 12px; flex: none; }
+.side button.quick-empty { margin: 0 4px; padding: 7px 10px; border: 1px dashed #2a3d5f; border-radius: 8px; background: none; color: var(--side-muted); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.side button.quick-empty:hover { color: #fff; border-color: #3b5480; }
+.quick-row { display: grid; grid-template-columns: auto auto 1fr 1.3fr auto; gap: 6px; align-items: center; margin-bottom: 6px; }
