@@ -100,6 +100,42 @@ test('the provider dashboard shows every customer\'s health and alerts', async (
   assert.equal((await junior.get('/api/provider/customers')).status, 403);
 });
 
+test('user types: System Administrator does everything; a Technician runs customers but not the platform', async () => {
+  // A second provider owner: a System Administrator who is not the platform admin.
+  const bossPw = (await owner.post(`/api/t/${sbs}/members`, { email: 'boss@sbsva.com', role: 'owner', sendEmail: false })).data.tempPassword;
+  const boss = await login('boss@sbsva.com', bossPw);
+  assert.equal((await boss.get('/api/me')).data.user.type, 'sysadmin');
+  assert.equal((await tech.get('/api/me')).data.user.type, 'technician');
+  assert.equal((await acmeUser.get('/api/me')).data.user.type, null);
+  // Platform: billing, email settings, backup storage, Atera import, provider setting.
+  for (const [m, u, b] of [['get', '/api/billing'], ['get', '/api/platform/email'], ['get', '/api/platform/backup-storage'], ['put', '/api/billing/prices', {}], ['put', '/api/platform/email', { from: 'x@y.com' }]]) {
+    assert.equal((await tech[m](u, b)).status, 403, `technician: ${m} ${u}`);
+  }
+  assert.equal((await boss.get('/api/billing')).status, 200, 'System Administrator: billing');
+  assert.equal((await boss.get('/api/platform/email')).status, 200, 'System Administrator: email settings');
+  assert.equal((await boss.get('/api/platform/backup-storage')).status, 200, 'System Administrator: backup storage');
+  // The team: only System Administrators add, change or reset it; the provider org can't be renamed by a technician.
+  assert.equal((await tech.post(`/api/t/${sbs}/members`, { email: 'new-tech@sbsva.com', role: 'admin' })).status, 403);
+  const bossId = (await owner.get(`/api/t/${sbs}/members`)).data.find((m) => m.email === 'boss@sbsva.com').id;
+  assert.equal((await tech.patch(`/api/t/${sbs}/members/${bossId}`, { role: 'admin' })).status, 403);
+  assert.equal((await tech.post(`/api/t/${sbs}/members/${bossId}/reset-password`, {})).status, 403);
+  assert.equal((await tech.patch(`/api/t/${sbs}`, { name: 'Renamed' })).status, 403);
+  assert.equal((await boss.post(`/api/t/${sbs}/members`, { email: 'new-tech@sbsva.com', role: 'admin', sendEmail: false })).status, 200, 'a System Administrator adds a Technician');
+  // Customers: a technician manages everyone, including an older "owner" (Customer Administrator), but can't make owners or delete the customer.
+  const own = (await owner.post(`/api/t/${acme}/members`, { email: 'dr.owner@acmedental.com', role: 'owner', sendEmail: false })).data;
+  assert.ok(own.tempPassword);
+  const ownerId = (await tech.get(`/api/t/${acme}/members`)).data.find((m) => m.email === 'dr.owner@acmedental.com').id;
+  assert.equal((await tech.patch(`/api/t/${acme}/members/${ownerId}`, { role: 'owner' })).status, 403);
+  assert.equal((await tech.patch(`/api/t/${acme}/members/${ownerId}`, { role: 'admin' })).status, 200, 'customer owner -> Customer Administrator');
+  assert.equal((await tech.post(`/api/t/${acme}/members/${ownerId}/reset-password`, { sendEmail: false })).status, 200);
+  assert.equal((await tech.post(`/api/t/${acme}/members`, { email: 'clerk@acmedental.com', role: 'member', sendEmail: false })).status, 200);
+  const slug = (await tech.get(`/api/t/${acme}`)).data.slug;
+  assert.equal((await tech.del(`/api/t/${acme}`, { confirm: slug })).status, 403, 'only a System Administrator deletes a customer');
+  // A Customer Administrator manages their own people, not other customers or the team.
+  assert.equal((await acmeUser.post(`/api/t/${acme}/members`, { email: 'frontdesk@acmedental.com', role: 'member', sendEmail: false })).status, 200);
+  assert.equal((await acmeUser.post(`/api/t/${sbs}/members`, { email: 'x@acmedental.com', role: 'member' })).status, 404);
+});
+
 test('removing someone from the provider removes their customer access', async () => {
   const techId = (await owner.get(`/api/t/${sbs}/members`)).data.find((m) => m.email === 'tech@sbsva.com').id;
   await owner.patch(`/api/t/${sbs}/members/${techId}`, { role: 'member' });

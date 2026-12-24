@@ -216,6 +216,15 @@ async function refreshTimers() {
 // ---------- shell ----------
 // Provider staff work from one menu (Dashboard … Reports); a customer opens in its own frame with tabs.
 const isStaff = () => !!state.me.provider && (!!state.me.provider.staff || !!state.me.user.superadmin);
+// User types: System Administrator (full global admin), Technician (runs customers), Customer Administrator, Member.
+const isSysAdmin = () => !!state.me.user.sysadmin;
+const ROLE_NAMES = { provider: { owner: 'System Administrator', admin: 'Technician', member: 'Member (no customer access)' }, customer: { owner: 'Customer Administrator', admin: 'Customer Administrator', member: 'Member' } };
+const roleName = (role, provider) => ROLE_NAMES[provider ? 'provider' : 'customer'][role] || role;
+const ROLE_HELP = {
+  provider: { owner: 'Everything: every customer, plus settings, billing, email, imports and the team', admin: 'Runs every customer (devices, tickets, scripts, alerts, documentation, passwords) but not settings, billing or the team', member: 'Sees only this organization (older role)' },
+  customer: { owner: 'Manages the organization: contacts, devices and settings', admin: 'Manages the organization: contacts, devices and settings', member: 'Their own devices and tickets' },
+};
+const userTypeLabel = (t) => (state.me.user.sysadmin ? 'System Administrator' : state.me.user.type === 'technician' ? 'Technician' : t ? roleName(t.role, t.isProvider) : '');
 const MAIN_PAGES = new Set(['dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
@@ -266,7 +275,7 @@ async function shell(tid, page, fn) {
       picker ? h('div', { class: 'orgpick' }, picker) : !staff && t ? h('div', { class: 'orgpick' }, h('div', { class: 'orgname' }, t.name), t.managedBy && h('div', { class: 'managed' }, `Managed by ${t.managedBy}`)) : null,
       tid && (staff ? staffNav(t, tid, page, framed) : customerNav(t, tid, page, admin)),
       staff ? timersBox : null,
-      h('div', { class: 'foot' }, h('b', {}, state.me.user.email), state.me.user.superadmin ? 'Platform admin' : t ? t.role : '',
+      h('div', { class: 'foot' }, h('b', {}, state.me.user.email), userTypeLabel(t),
         h('br'), h('button', { class: 'sm', onclick: action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }) }, 'Sign out'))),
     main));
   if (staff) refreshTimers();
@@ -316,7 +325,7 @@ function staffNav(t, tid, page, framed) {
   if (t.isProvider) state.navCounts = { tickets: t.stats.tickets, alerts: t.stats.allAlerts };
   const s = state.navCounts || {};
   const sub = (p, label) => h('a', { href: `#/t/${prov}/${p}`, class: page === p && tid === prov ? 'on' : '' }, label);
-  const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, sub('users', 'Users'), sub('keys', 'Auth keys'), sub('audit', 'Audit log'), sub('settings', 'Settings'), sub('atera', 'Import from Atera'));
+  const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, isSysAdmin() ? sub('users', 'Team') : null, sub('keys', 'Auth keys'), sub('audit', 'Audit log'), isSysAdmin() ? sub('settings', 'Settings') : null, isSysAdmin() ? sub('atera', 'Import from Atera') : null);
   const adminHead = h('button', { type: 'button', class: 'item grp', onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
     icon('admin'), h('span', { class: 'lbl' }, 'Admin'), icon('chevron', 'ico chev up'));
   document.addEventListener('click', (e) => { if (!adminSub.contains(e.target) && !adminHead.contains(e.target)) { adminSub.style.display = 'none'; adminHead.classList.remove('open'); } });
@@ -336,7 +345,7 @@ function staffNav(t, tid, page, framed) {
       item('kb', 'Knowledge Base', 'kb'),
       item('vault', 'Password Vault', 'key'),
       item('reports', 'Reports', 'reports')),
-    h('div', { class: 'navbottom' }, item('billing', 'Billing', 'billing'), h('div', { class: 'flywrap' }, adminHead, adminSub)));
+    h('div', { class: 'navbottom' }, isSysAdmin() ? item('billing', 'Billing', 'billing') : null, h('div', { class: 'flywrap' }, adminHead, adminSub)));
 }
 
 // A customer's own staff: their organization's tabs as the menu.
@@ -1130,6 +1139,7 @@ function protectModal(t, m, threats) {
 
 // ---------- Import from Atera (provider admins) ----------
 async function ateraPage(main, t) {
+  if (!isSysAdmin()) { main.append(header('Import from Atera', ''), h('div', { class: 'empty' }, 'Only a System Administrator can open the Atera import.')); return; }
   main.append(header('Import from Atera', 'Bring your Atera customers, their contacts, devices and tickets (with comments) into SBS Command Center. Safe to run again: records are matched by their Atera ID, so a second run updates instead of duplicating.'));
   let st;
   try { st = await api('GET', '/api/atera'); } catch (e) { main.append(h('div', { class: 'err' }, e.message)); return; }
@@ -2584,6 +2594,7 @@ async function reportsPage(main, t) {
 // ---------- billing ----------
 const billState = { month: '' };
 async function billingPage(main, t) {
+  if (!isSysAdmin()) { main.append(header('Billing', ''), h('div', { class: 'empty' }, 'Only a System Administrator can open billing.')); return; }
   const now = new Date().toISOString().slice(0, 7);
   const month = billState.month || now;
   const d = await api('GET', `/api/billing?month=${month}`);
@@ -4344,8 +4355,9 @@ async function usersPage(main, t, admin) {
   const members = await api('GET', `/api/t/${t.id}/members`);
   const err = h('div'), res = h('div');
   const email = h('input', { type: 'email', placeholder: 'person@company.com', required: true });
-  const role = h('select', {}, ['member', 'admin', ...(t.role === 'owner' ? ['owner'] : [])].map((r) => h('option', { value: r }, r)));
-  main.append(header('Users', 'People who can sign in to this organization and add their own devices.'));
+  if (!isSysAdmin()) admin = false; // the team is managed by System Administrators
+  const role = h('select', {}, ['admin', 'owner'].map((r) => h('option', { value: r }, roleName(r, true))));
+  main.append(header('Team', 'Your staff. System Administrators can do everything; Technicians run every customer but not settings, billing or the team.'));
   const mailIt = h('input', { type: 'checkbox', checked: localStorage.getItem('mailTempPw') !== '0' });
   mailIt.addEventListener('change', () => { try { localStorage.setItem('mailTempPw', mailIt.checked ? '1' : '0'); } catch { /* private mode */ } });
   const tempPwNote = (who, r, reset) => h('div', { class: 'secret' },
@@ -4362,14 +4374,14 @@ async function usersPage(main, t, admin) {
       }, err) }, h('div', { style: 'flex:1;min-width:220px' }, email), role, h('button', { class: 'primary', type: 'submit' }, 'Add')),
       h('label', { class: 'check', style: 'margin-top:8px' }, mailIt, h('span', {}, 'Email new people and password resets their temporary password')), res));
   }
-  const roleHelp = { owner: 'Everything, including deleting the organization', admin: 'Machines, routes, rules, keys and users', member: 'Adds and manages their own devices' };
+  const roleHelp = ROLE_HELP.provider;
   const rows = (list) => h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Machines', 'Joined', ''].map((x) => h('th', {}, x)))),
     h('tbody', {}, list.map((m) => h('tr', {},
       h('td', {}, h('div', { class: 'name' }, m.name), h('div', { class: 'sub' }, m.email)),
       h('td', {}, admin && m.id !== state.me.user.id
         ? h('select', { style: 'width:auto', onchange: action(async (e) => { await api('PATCH', `/api/t/${t.id}/members/${m.id}`, { role: e.target.value }); toast('Role updated'); }) },
-          ['member', 'admin', 'owner'].map((r) => h('option', { value: r, selected: m.role === r }, r)))
-        : h('span', { class: 'chip' }, m.role), h('div', { class: 'sub' }, roleHelp[m.role])),
+          [...(m.role === 'member' ? ['member'] : []), 'admin', 'owner'].map((r) => h('option', { value: r, selected: m.role === r }, roleName(r, true))))
+        : h('span', { class: 'chip' }, roleName(m.role, true)), h('div', { class: 'sub' }, roleHelp[m.role])),
       h('td', {}, m.machines),
       h('td', { class: 'sub' }, fmtDate(m.joinedAt)),
       h('td', { style: 'white-space:nowrap' }, admin && m.id !== state.me.user.id ? h('button', { class: 'sm', style: 'margin-right:6px', onclick: action(async () => {
@@ -4403,6 +4415,7 @@ async function auditPage(main, t) {
 
 // ---------- settings ----------
 async function settingsPage(main, t, admin) {
+  if (t.isProvider && !isSysAdmin()) { main.append(header('Settings', ''), h('div', { class: 'empty' }, 'Only a System Administrator can open the provider settings.')); return; }
   main.append(header('Settings'));
   // Services: switch each one for all of this organization's devices (each device also has its own icons).
   const feats = await api('GET', `/api/t/${t.id}/features`).catch(() => null);
@@ -4438,12 +4451,12 @@ async function settingsPage(main, t, admin) {
     const prov = state.me.provider;
     main.append(h('div', { class: 'card' }, h('h2', {}, 'Provider (managed service provider)'), e4,
       t.isProvider
-        ? [h('p', {}, h('span', { class: 'chip ok' }, 'This is the provider'), ' Its admins and owners manage every other organization as a customer. Its members only see this organization. Public sign-up is off: new organizations are added here as customers.'),
+        ? [h('p', {}, h('span', { class: 'chip ok' }, 'This is the provider'), ' Its System Administrators and Technicians manage every other organization as a customer. Public sign-up is off: new organizations are added here as customers.'),
           h('button', { onclick: action(async () => { if (!confirm('Stop being the provider? Provider staff lose access to customers, and customers become independent organizations.')) return; await api('PUT', '/api/platform/provider', { tenantId: null }); await loadMe(); toast('Provider turned off'); render(); }, e4) }, 'Turn off')]
         : [h('p', { class: 'muted' }, prov ? `${prov.name} is the provider. This organization is one of its customers.` : 'Make this organization the provider: its admins and owners will manage every other organization as a customer, and public sign-up turns off.'),
           !prov && h('button', { class: 'primary', onclick: action(async () => { await api('PUT', '/api/platform/provider', { tenantId: t.id }); await loadMe(); toast(`${t.name} is now the provider`); go(`#/t/${t.id}/customers`); }, e4) }, `Make ${t.name} the provider`)]));
   }
-  if (t.role === 'owner' && !t.isProvider) {
+  if (t.role === 'owner' && !t.isProvider && (!state.me.provider || isSysAdmin())) {
     main.append(h('div', { class: 'card', style: 'border-color:#fecaca' }, h('h2', { style: 'color:var(--bad)' }, 'Delete organization'), e3,
       h('p', { class: 'muted' }, 'Removes every machine, key, rule and membership. Connected machines lose access within seconds. This cannot be undone.'),
       h('div', { class: 'row' }, h('div', { style: 'flex:1;max-width:300px' }, confirmSlug),
@@ -6166,7 +6179,7 @@ async function contactsPage(main, t, admin) {
         h('td', {}, c.phone ? [phoneLink(c.phone), c.ext ? h('span', { class: 'sub' }, ` ext. ${c.ext}`) : null] : h('span', { class: 'sub' }, '—')),
         h('td', {}, c.mobile ? phoneLink(c.mobile) : h('span', { class: 'sub' }, '—')),
         h('td', {}, c.department || c.location ? [c.department, c.location].filter(Boolean).join(' · ') : h('span', { class: 'sub' }, '—')),
-        h('td', {}, c.login ? [h('span', { class: 'chip ok' }, c.login.role), h('div', { class: 'sub' }, `since ${fmtDay(new Date(c.login.joinedAt).toISOString().slice(0, 10))}${c.login.machines ? ` · ${c.login.machines} device${c.login.machines === 1 ? '' : 's'}` : ''}`)]
+        h('td', {}, c.login ? [h('span', { class: `chip ${c.login.role === 'member' ? 'ok' : 'accent'}` }, roleName(c.login.role, false)), h('div', { class: 'sub' }, `since ${fmtDay(new Date(c.login.joinedAt).toISOString().slice(0, 10))}${c.login.machines ? ` · ${c.login.machines} device${c.login.machines === 1 ? '' : 's'}` : ''}`)]
           : h('span', { class: 'sub' }, 'No login')),
         h('td', {}, c.tickets ? h('a', { href: `#/t/${t.id}/tickets` }, String(c.tickets)) : h('span', { class: 'sub' }, '0')),
         h('td', { style: 'text-align:right;white-space:nowrap' },
@@ -6196,10 +6209,10 @@ function contactMenu(t, c, res, tempPwNote, mailPw) {
 
 function portalAccessModal(t, c, res, tempPwNote) {
   const err = h('div');
-  const role = h('select', { style: 'width:auto' }, ['member', 'admin', ...(t.role === 'owner' || isStaff() ? ['owner'] : [])].map((r) => h('option', { value: r }, r)));
+  const role = h('select', { style: 'width:auto' }, ['member', 'admin'].map((r) => h('option', { value: r }, roleName(r, false))));
   const mail = h('input', { type: 'checkbox', checked: localStorage.getItem('mailTempPw') !== '0' });
   openModal(`Portal access for ${c.name || c.email}`, err,
-    h('p', { class: 'sub' }, `They sign in at ${location.origin} with ${c.email}: members see their own devices and tickets; admins manage the organization.`),
+    h('p', { class: 'sub' }, `They sign in at ${location.origin} with ${c.email}. Members see their own devices and tickets; Customer Administrators manage the organization (usually the primary contact).`),
     h('div', { class: 'field' }, h('label', {}, 'Role'), role),
     h('label', { class: 'check' }, mail, h('span', {}, 'Email them the temporary password')),
     h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary', onclick: action(async () => {
@@ -6224,7 +6237,7 @@ function contactModal(t, c, res, tempPwNote) {
     primary: h('input', { type: 'checkbox', checked: !!c?.primary }), billing: h('input', { type: 'checkbox', checked: !!c?.billing }), vip: h('input', { type: 'checkbox', checked: !!c?.vip }),
   };
   const portal = h('input', { type: 'checkbox' });
-  const role = h('select', { style: 'width:auto' }, ['member', 'admin'].map((r) => h('option', { value: r }, r)));
+  const role = h('select', { style: 'width:auto' }, ['member', 'admin'].map((r) => h('option', { value: r }, roleName(r, false))));
   const mail = h('input', { type: 'checkbox', checked: localStorage.getItem('mailTempPw') !== '0' });
   const portalBox = h('div', { class: 'ct-portal', style: 'display:none' }, h('div', { class: 'row', style: 'gap:10px' }, h('span', { class: 'sub' }, 'Role'), role, h('label', { class: 'check', style: 'margin:0' }, mail, h('span', {}, 'Email the temporary password'))));
   portal.addEventListener('change', () => { portalBox.style.display = portal.checked ? '' : 'none'; });
