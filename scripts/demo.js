@@ -344,6 +344,24 @@ rt.listenOrExplain(server, port, undefined, async () => {
       db.run("INSERT INTO eventscan_scans (id, schedule_id, tenant_id, node_id, node_name, hours, status, found, requested_by, created_at, finished_at) VALUES ('esc_demo', 'evs_demo', ?, ?, ?, 168, 'done', 4, 'Schedule: Weekly event log scan', ?, ?)", pos.tenant_id, pos.id, pos.name, now - 3 * H, now - 3 * H);
     }
   }
+  { // Clean up tab: an analyze and a registry scan on globex-pos-01
+    const pos = db.get("SELECT id, tenant_id, name FROM nodes WHERE name = 'globex-pos-01'");
+    if (pos) {
+      const G = 1024 ** 3, M = 1024 ** 2, now = Date.now();
+      const run = (id, name, out, ago) => db.run(`INSERT INTO script_runs (id, batch_id, script_name, shell, body, timeout_min, tenant_id, node_id, node_name, status, exit_code, output, message, requested_by, created_at, started_at, finished_at)
+        VALUES (?,?,?, 'powershell', '', 15, ?,?,?, 'success', 0, ?, '', 'Dana Admin', ?, ?, ?)`, id, `b${id}`, name, pos.tenant_id, pos.id, pos.name, `@@MGJ@@${JSON.stringify(out)}`, now - ago, now - ago, now - ago);
+      const items = [['wintemp', 1.2 * G], ['usertemp', 3.4 * G], ['wucache', 2.1 * G], ['delivery', 640 * M], ['wer', 85 * M], ['dumps', 0.9 * G], ['oldlogs', 410 * M], ['thumbs', 120 * M], ['recycle', 6.3 * G], ['browsercache', 1.8 * G], ['browserhistory', 95 * M], ['teams', 2.7 * G], ['iislogs', 0], ['winold', 0], ['dns', 0], ['regfix', 0], ['spooler', 0], ['compstore', 0], ['sfc', 0], ['chkdsk', 0], ['optimize', 0]]
+        .map(([key, bytes]) => ({ key, bytes: Math.round(bytes), files: key === 'regfix' ? 7 : 100, ...(key === 'regfix' ? { issues: 7 } : {}) }));
+      run('srn_cu1', 'Clean up: analyze', { mode: 'analyze', items, disks: [{ drive: 'C:', size: 256 * G, free: 19 * G }, { drive: 'D:', size: 1000 * G, free: 610 * G }], systemFreeBefore: 19 * G, systemFreeAfter: 19 * G }, 10 * 60_000);
+      const iss = [['startup', 'HKEY_USERS\\S-1-5-21-1-2-3-1001\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run', 'OldPrinterTray', 'Starts C:\\Program Files\\HP\\Tray\\hptray.exe, which no longer exists'],
+        ['uninstall', 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QuickPOS 7', '', 'QuickPOS 7 is listed as installed, but its uninstaller is gone'],
+        ['apppaths', 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\acrord32.exe', '', 'Points to C:\\Program Files (x86)\\Adobe\\Reader 11.0\\AcroRd32.exe, which no longer exists'],
+        ['shareddlls', 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\SharedDLLs', 'C:\\Program Files\\QuickPOS\\qpcore.dll', 'C:\\Program Files\\QuickPOS\\qpcore.dll no longer exists'],
+        ['muicache', 'HKEY_USERS\\S-1-5-21-1-2-3-1001\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache', 'C:\\Users\\maria\\Downloads\\setup.exe.FriendlyAppName', 'C:\\Users\\maria\\Downloads\\setup.exe no longer exists']]
+        .map(([cat, key, name, detail], i) => ({ id: `00000000000${i}`, cat, key, name, detail }));
+      run('srn_cu2', 'Clean up: registry scan', { mode: 'scan', issues: iss, total: iss.length, backups: [{ name: '20261210-091500', entries: 3 }] }, 8 * 60_000);
+    }
+  }
   { // remote access history, so the Remote tab shows accessed dates
     const nodes = db.all("SELECT id, tenant_id, name FROM nodes WHERE managed = 1 ORDER BY name");
     nodes.slice(0, 4).forEach((n, i) => db.run(`INSERT INTO screen_sessions (id, tenant_id, node_id, node_name, user_email, requested_at, connected_at, ended_at, end_reason)

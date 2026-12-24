@@ -116,6 +116,19 @@ Automation → **Event log scans** checks each Windows device's **System** and *
 
 Other buttons: **Make ticket** (for work that needs a person, or to bill it), **Mark fixed**, **Ignore** (keeps it off the list), **Suggest again**, **Rescan device**.`),
 
+  A('device-cleanup', 'Clean up and tune-up a device', 'staff', 'clean up cleanup ccleaner tune up tuneup temp files disk space registry cleaner optimize defrag trim sfc chkdsk performance slow computer', `
+On a device, open **More ▾ → Clean up** (technicians).
+
+**Cleaner**: click **Analyze** to see how much space each item uses: Windows and user temp files, Windows Update downloads, Delivery Optimization, error reports, memory dumps, old logs, thumbnails, Recycle Bin, browser caches and history, Teams cache, old IIS logs and the previous Windows installation. Tick what you want and click **Clean**. Files in use are skipped.
+
+**Tune-up** items run after cleaning: flush DNS, fix registry problems, clear stuck print jobs, component store cleanup, repair system files (DISM + SFC), check the disk, and optimize drives (TRIM or defragment), always last.
+
+**⚡ Run full tune-up** runs every item marked Recommended in one go. Items that can't be undone (Recycle Bin, browser history, the previous Windows installation, component store) are never ticked for you, and each shows a warning.
+
+**Registry**: **Scan registry** lists entries that point to programs and files that no longer exist (startup items, uninstall entries, app paths, shared DLLs, MUI cache). Tick the ones to fix and click **Back up and fix**. A backup is saved on the device first; **Backups → Restore** puts them back.
+
+Linux and Mac devices get temp files, package cache, old journal, rotated logs, thumbnails, app caches, Trash, unused packages and SSD TRIM. Nothing restarts the computer.`),
+
   A('alert-to-ticket', 'Convert an alert to a ticket (billable)', 'staff', 'alert ticket convert billable bill time worked create ticket from alert', `
 On **Alerts** (or a customer's Alerts tab) click **Convert to ticket**. You can set the subject, priority and technician, add a note, and log **time worked**: tick **Billable** and pick the labor rate so it goes on the customer's bill. Then choose what happens to the alert: acknowledge it, resolve it, or leave it.
 
