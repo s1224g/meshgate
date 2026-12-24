@@ -964,3 +964,16 @@ select.asset-status.warn { background-color: var(--warn-soft); border-color: #fd
 .console-prompt { color: #9fd3ff; white-space: pre; }
 .console-wrap input.console-input { flex: 1; background: transparent; border: 0; color: #fff; font: inherit; padding: 2px 0; outline: none; box-shadow: none; }
 .console-wrap input.console-input:focus { box-shadow: none; outline: none; }
+.files td, .events td { vertical-align: middle; }
+.fname { white-space: nowrap; }
+.ev-msg { max-width: 560px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ev-full { white-space: pre-wrap; word-break: break-word; background: var(--soft); padding: 10px 12px; border-radius: 8px; max-height: 50vh; overflow: auto; font-size: 12.5px; }
+.check.inline { display: inline-flex; align-items: center; gap: 4px; margin: 0 6px 0 0; }
+.reg-split { display: grid; grid-template-columns: minmax(220px, 320px) 1fr; gap: 14px; align-items: start; }
+.reg-left { padding: 8px; max-height: 62vh; overflow: auto; }
+.reg-key { display: block; padding: 4px 8px; border-radius: 6px; color: var(--ink); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.reg-key:hover { background: var(--soft); }
+.reg-data { max-width: 480px; overflow: hidden; text-overflow: ellipsis; white-space: pre-wrap; word-break: break-all; font-size: 12.5px; }
+a.btn.sm { display: inline-block; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; text-decoration: none; font-size: 13px; }
+.files .bar, td .bar { height: 6px; background: var(--soft); border-radius: 3px; overflow: hidden; }
+td .bar span { display: block; height: 100%; background: var(--accent); }

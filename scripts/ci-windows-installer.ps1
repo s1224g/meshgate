@@ -88,6 +88,11 @@ try {
   if ($d.ps2.output.Trim() -ne 'win.ini') { throw "PowerShell console did not keep the folder: $($d.ps2 | ConvertTo-Json -Compress)" }
   if ($d.cmd1.cwd -ne 'C:\Windows\System32' -or $d.cmd1.output -notmatch 'cmd ok') { throw "CMD console: $($d.cmd1 | ConvertTo-Json -Compress)" }
 
+  Write-Output '==> Device page: file transfer (up, down, folder zip), registry editor (every value type, export, delete), event viewer'
+  $dt = node scripts/ci-msi.js device-tools
+  if ($LASTEXITCODE -ne 0) { $dt | Write-Output; throw 'the file transfer / registry / event viewer tabs did not work' }
+  $dt | Write-Output
+
   Write-Output '==> Power actions (a real restart scheduled 10 minutes out, then canceled; Safe Mode script syntax)'
   $safeFile = Join-Path $env:TEMP 'sbs-ci-safemode.ps1'
   $pw = node scripts/ci-msi.js power $safeFile

@@ -1,4 +1,8 @@
 'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const crypto = require('node:crypto');
 // The device page's live tabs: software inventory, services, and the CMD / PowerShell /
 // Bash consoles. Each request is an ordinary script run through the agent (so it shows
 // in the device's script history and needs no agent update); the page polls the run.
@@ -100,8 +104,250 @@ function parse(kind, win, output) {
   return null;
 }
 
+// ---------- files, event viewer, registry ----------
+// Each operation is a short script that prints JSON after MARKJ.
+const MARKJ = '@@MGJ@@';
+const PS_HEAD = `$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+function Out-J($o) { '${MARKJ}' + (ConvertTo-Json -InputObject $o -Compress -Depth 5) }
+function Ms($d) { if ($d) { ([DateTimeOffset]$d.ToUniversalTime()).ToUnixTimeMilliseconds() } else { $null } }`;
+const MAX_ITEMS = 1200;
+const HIVES = ['HKEY_LOCAL_MACHINE', 'HKEY_CURRENT_USER', 'HKEY_USERS', 'HKEY_CLASSES_ROOT', 'HKEY_CURRENT_CONFIG'];
+const HIVE_SHORT = { HKLM: 'HKEY_LOCAL_MACHINE', HKCU: 'HKEY_CURRENT_USER', HKU: 'HKEY_USERS', HKCR: 'HKEY_CLASSES_ROOT', HKCC: 'HKEY_CURRENT_CONFIG' };
+const REG_KINDS = ['String', 'ExpandString', 'DWord', 'QWord', 'MultiString', 'Binary'];
+
+const clean = (s, max = 1000) => {
+  const v = String(s ?? '');
+  if (v.length > max || /[\x00-\x1f]/.test(v)) throw new Error('bad value');
+  return v;
+};
+// A registry path as HKEY_...\Sub\Key, at least the hive.
+function regPath(p) {
+  let v = clean(p, 2000).replace(/\//g, '\\').replace(/\\+$/, '').replace(/^Registry::/i, '');
+  const first = v.split('\\')[0].toUpperCase();
+  if (HIVE_SHORT[first]) v = HIVE_SHORT[first] + v.slice(first.length);
+  if (!HIVES.includes(v.split('\\')[0].toUpperCase())) throw new Error('start with HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER, HKEY_USERS, HKEY_CLASSES_ROOT or HKEY_CURRENT_CONFIG');
+  return v;
+}
+// Files: refuse roots and the folders right under them for delete (C:\, C:\Windows, /, /etc …).
+const tooHigh = (p, win) => (win ? p.replace(/[\\/]+$/, '').split(/[\\/]+/).filter(Boolean).length <= 2 : p.replace(/\/+$/, '').split('/').filter(Boolean).length <= 1);
+
+// A registry value as a PowerShell literal of the right type.
+function regLiteral(kind, value) {
+  const s = String(value ?? '');
+  if (kind === 'String' || kind === 'ExpandString') return psq(s);
+  if (kind === 'MultiString') return `[string[]]@(${s.split(/\r?\n/).map(psq).join(',')})`;
+  if (kind === 'DWord' || kind === 'QWord') {
+    const t = s.trim();
+    if (!/^(0x[0-9a-f]+|\d+)$/i.test(t)) throw new Error('a number, like 1 or 0x1F');
+    const n = BigInt(t), bits = kind === 'DWord' ? 32n : 64n;
+    if (n >= 1n << bits) throw new Error(`too big for a ${kind}`);
+    return String(BigInt.asIntN(Number(bits), n)); // the registry stores these signed
+  }
+  if (kind === 'Binary') {
+    const hex = s.replace(/[\s,-]/g, '');
+    if (!/^([0-9a-f]{2})*$/i.test(hex)) throw new Error('hex bytes, like 01 0A FF');
+    return hex ? `[byte[]]@(${hex.match(/../g).map((b) => `0x${b}`).join(',')})` : '[byte[]]@()';
+  }
+  throw new Error('unknown type');
+}
+
+function opScript(op, win, a) {
+  const P = (k) => clean(a[k], 2000);
+  if (op === 'files.list') {
+    const filter = clean(a.filter || '', 100);
+    if (win) {
+      if (!a.path) return { shell: 'powershell', body: `${PS_HEAD}\nOut-J @{ drives = @(Get-PSDrive -PSProvider FileSystem | ForEach-Object { @{ n = $_.Root; u = [int64]$_.Used; f = [int64]$_.Free } }) }` };
+      return { shell: 'powershell', body: `${PS_HEAD}
+$p = (Get-Item -LiteralPath ${psq(P('path'))} -Force).FullName
+$all = @(Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue${filter ? ` | Where-Object { $_.Name -like ${psq(`*${filter.replace(/[[\]*?`]/g, '')}*`)} }` : ''})
+$items = @($all | Sort-Object @{ e = { -not $_.PSIsContainer } }, Name | Select-Object -First ${MAX_ITEMS} | ForEach-Object { @{ n = $_.Name; d = [bool]$_.PSIsContainer; s = $(if ($_.PSIsContainer) { $null } else { [int64]$_.Length }); m = (Ms $_.LastWriteTime); h = [bool]($_.Attributes -band [IO.FileAttributes]::Hidden) } })
+Out-J @{ path = $p; items = $items; total = $all.Count }` };
+    }
+    const p = a.path || '/';
+    return { shell: 'bash', body: `cd -- ${shq(p)} || exit 1
+echo "${MARKJ}$(pwd)"
+if find . -maxdepth 0 -printf '' 2>/dev/null; then
+  find . -mindepth 1 -maxdepth 1 ${filter ? `-iname ${shq(`*${filter.replace(/[[\]*?\\]/g, '')}*`)} ` : ''}-printf '%y\\t%s\\t%T@\\t%f\\n' 2>/dev/null | head -n ${MAX_ITEMS + 1}
+else
+  for f in .[!.]* *; do [ -e "$f" ] || continue; ${filter ? `case "$f" in *${filter.replace(/[^\w.-]/g, '')}*) ;; *) continue;; esac; ` : ''}stat -f '%HT%t%z%t%m%t%N' "$f"; done 2>/dev/null | head -n ${MAX_ITEMS + 1}
+fi` };
+  }
+  if (op === 'files.mkdir') {
+    const name = clean(a.name, 255);
+    if (!name || /[\\/]/.test(name)) throw new Error('a folder name, without slashes');
+    return win ? { shell: 'powershell', body: `${PS_HEAD}\nNew-Item -ItemType Directory -Path (Join-Path ${psq(P('path'))} ${psq(name)}) | Out-Null\nOut-J @{ ok = $true }` }
+      : { shell: 'bash', body: `set -e\nmkdir -- ${shq(`${P('path').replace(/\/+$/, '')}/${name}`)}\necho '${MARKJ}{"ok":true}'` };
+  }
+  if (op === 'files.rename') {
+    const name = clean(a.name, 255);
+    if (!name || /[\\/]/.test(name)) throw new Error('a new name, without slashes');
+    return win ? { shell: 'powershell', body: `${PS_HEAD}\nRename-Item -LiteralPath ${psq(P('path'))} -NewName ${psq(name)}\nOut-J @{ ok = $true }` }
+      : { shell: 'bash', body: `set -e\ncd -- "$(dirname -- ${shq(P('path'))})"\nmv -n -- "$(basename -- ${shq(P('path'))})" ${shq(name)}\necho '${MARKJ}{"ok":true}'` };
+  }
+  if (op === 'files.delete') {
+    if (tooHigh(P('path'), win)) throw new Error('that folder is too important to delete from here');
+    return win ? { shell: 'powershell', body: `${PS_HEAD}\nRemove-Item -LiteralPath ${psq(P('path'))} -Recurse -Force\nOut-J @{ ok = $true }` }
+      : { shell: 'bash', body: `set -e\nrm -rf -- ${shq(P('path'))}\necho '${MARKJ}{"ok":true}'` };
+  }
+  if (op === 'events.logs') {
+    if (!win) return { shell: 'bash', body: `echo '${MARKJ}'\njournalctl --field=_SYSTEMD_UNIT --no-pager 2>/dev/null | sort | head -n 500` };
+    return { shell: 'powershell', body: `${PS_HEAD}\nOut-J @(Get-WinEvent -ListLog * -ErrorAction SilentlyContinue | Where-Object { $_.RecordCount -gt 0 } | Sort-Object LogName | ForEach-Object { $_.LogName })` };
+  }
+  if (op === 'events.query') {
+    const hours = Math.min(24 * 90, Math.max(1, Math.round(+a.hours || 24)));
+    const max = Math.min(300, Math.max(10, Math.round(+a.max || 100)));
+    const levels = (Array.isArray(a.levels) ? a.levels : []).filter((l) => ['critical', 'error', 'warning', 'info'].includes(l));
+    const source = clean(a.source || '', 200), text = clean(a.text || '', 200), id = String(a.id || '').trim();
+    if (id && !/^\d{1,6}$/.test(id)) throw new Error('an event ID is a number');
+    if (win) {
+      const log = clean(a.log || 'System', 300);
+      const lv = levels.flatMap((l) => ({ critical: [1], error: [2], warning: [3], info: [0, 4] }[l]));
+      return { shell: 'powershell', body: `${PS_HEAD}
+$f = @{ LogName = ${psq(log)}; StartTime = (Get-Date).AddHours(-${hours}) }
+${lv.length && lv.length < 5 ? `$f.Level = @(${lv.join(',')})\n` : ''}${source ? `$f.ProviderName = ${psq(source)}\n` : ''}${id ? `$f.Id = ${id}\n` : ''}try { $ev = @(Get-WinEvent -FilterHashtable $f -MaxEvents ${text ? max * 10 : max} -ErrorAction Stop) } catch { if ($_.Exception.Message -match 'No events were found') { $ev = @() } else { throw } }
+${text ? `$ev = @($ev | Where-Object { $_.Message -like ${psq(`*${text.replace(/[[\]*?`]/g, '')}*`)} } | Select-Object -First ${max})\n` : ''}Out-J @($ev | ForEach-Object { $m = [string]$_.Message; @{ t = (Ms $_.TimeCreated); l = [int]$_.Level; id = $_.Id; src = $_.ProviderName; r = $_.RecordId; m = $(if ($m.Length -gt 400) { $m.Substring(0, 400) } else { $m }); more = ($m.Length -gt 400) } })` };
+    }
+    const pr = levels.length && levels.length < 4 ? Math.max(...levels.map((l) => ({ critical: 2, error: 3, warning: 4, info: 6 }[l]))) : 7;
+    return { shell: 'bash', body: `echo '${MARKJ}'
+journalctl --no-pager -o json --since ${shq(`-${hours}h`)} -n ${text ? max * 10 : max} -p ${levels.length === 1 ? `${{ critical: '0..2', error: '3', warning: '4', info: '5..6' }[levels[0]]}` : `0..${pr}`}${source ? ` -u ${shq(source)}` : ''}${id ? ` _PID=${id}` : ''} --output-fields=MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,_SYSTEMD_UNIT,_PID 2>&1${text ? ` | grep -i -F -- ${shq(text)} | tail -n ${max}` : ''}` };
+  }
+  if (op === 'events.one') {
+    if (!win) throw new Error('Windows only');
+    const r = String(a.record || '');
+    if (!/^\d{1,20}$/.test(r)) throw new Error('bad record');
+    return { shell: 'powershell', body: `${PS_HEAD}
+$e = Get-WinEvent -LogName ${psq(clean(a.log, 300))} -FilterXPath ${psq(`*[System[EventRecordID=${r}]]`)} -MaxEvents 1
+$x = $e.ToXml(); if ($x.Length -gt 40000) { $x = $x.Substring(0, 40000) }
+Out-J @{ m = [string]$e.Message; x = $x; user = $(if ($e.UserId) { try { $e.UserId.Translate([Security.Principal.NTAccount]).Value } catch { [string]$e.UserId } } else { '' }); task = [string]$e.TaskDisplayName; kw = @($e.KeywordsDisplayNames) -join ', '; computer = $e.MachineName }` };
+  }
+  if (op.startsWith('reg.')) {
+    if (!win) throw new Error('the registry is on Windows only');
+    if (op === 'reg.list') {
+      if (!a.path) return { shell: 'powershell', body: `${PS_HEAD}\nOut-J @{ path = ''; keys = @(${HIVES.map(psq).join(',')}); values = @(); total = ${HIVES.length} }` };
+      const p = regPath(a.path), filter = clean(a.filter || '', 100);
+      return { shell: 'powershell', body: `${PS_HEAD}
+$k = Get-Item -LiteralPath ${psq(`Registry::${p}`)}
+$all = @($k.GetSubKeyNames() | Sort-Object${filter ? ` | Where-Object { $_ -like ${psq(`*${filter.replace(/[[\]*?`]/g, '')}*`)} }` : ''})
+$vals = @($k.GetValueNames() | Sort-Object | Select-Object -First 1000 | ForEach-Object {
+  $kind = [string]$k.GetValueKind($_); $v = $k.GetValue($_, $null, 'DoNotExpandEnvironmentNames')
+  $d = switch ($kind) { 'Binary' { ([BitConverter]::ToString([byte[]]$v)) -replace '-', ' ' } 'MultiString' { @($v) -join "\`n" } 'DWord' { [string]([int64]$v -band 0xFFFFFFFFL) } 'QWord' { [string]([uint64]([BitConverter]::ToUInt64([BitConverter]::GetBytes([int64]$v), 0))) } default { [string]$v } }
+  if ($d.Length -gt 2000) { $d = $d.Substring(0, 2000) + '…' }
+  @{ n = $_; k = $kind; d = $d } })
+Out-J @{ path = ${psq(p)}; keys = @($all | Select-Object -First 3000); total = $all.Count; values = $vals }` };
+    }
+    const p = regPath(a.path);
+    const depth = p.split('\\').length;
+    if (op === 'reg.set') {
+      if (depth < 2) throw new Error('choose a key under the hive');
+      const kind = String(a.kind || '');
+      if (!REG_KINDS.includes(kind)) throw new Error('choose a type');
+      const name = clean(a.name || '', 255);
+      return { shell: 'powershell', body: `${PS_HEAD}\nNew-ItemProperty -LiteralPath ${psq(`Registry::${p}`)} -Name ${psq(name || '(default)')} -PropertyType ${kind} -Value ${regLiteral(kind, a.value)} -Force | Out-Null\nOut-J @{ ok = $true }` };
+    }
+    if (op === 'reg.deleteValue') return { shell: 'powershell', body: `${PS_HEAD}\nRemove-ItemProperty -LiteralPath ${psq(`Registry::${p}`)} -Name ${psq(clean(a.name || '', 255) || '(default)')}\nOut-J @{ ok = $true }` };
+    if (op === 'reg.newKey') {
+      const name = clean(a.name, 255);
+      if (!name || name.includes('\\')) throw new Error('a key name, without backslashes');
+      const [hive, ...sub] = p.split('\\');
+      const base = { HKEY_LOCAL_MACHINE: 'LocalMachine', HKEY_CURRENT_USER: 'CurrentUser', HKEY_USERS: 'Users', HKEY_CLASSES_ROOT: 'ClassesRoot', HKEY_CURRENT_CONFIG: 'CurrentConfig' }[hive.toUpperCase()];
+      return { shell: 'powershell', body: `${PS_HEAD}
+$b = [Microsoft.Win32.RegistryKey]::OpenBaseKey('${base}', 'Default')
+$k = ${sub.length ? `$b.OpenSubKey(${psq(sub.join('\\'))}, $true)` : '$b'}
+if (-not $k) { throw 'that key is not there' }
+$k.CreateSubKey(${psq(name)}).Close(); $k.Close()
+Out-J @{ ok = $true }` };
+    }
+    if (op === 'reg.deleteKey') {
+      if (depth <= 2) throw new Error('that key is too important to delete from here');
+      return { shell: 'powershell', body: `${PS_HEAD}\nRemove-Item -LiteralPath ${psq(`Registry::${p}`)} -Recurse -Force\nOut-J @{ ok = $true }` };
+    }
+  }
+  throw new Error('unknown operation');
+}
+
+// JSON (or the text after the marker, for Linux listings) into data.
+function parseOp(op, win, output) {
+  const out = String(output || '');
+  const at = out.indexOf(MARKJ);
+  if (at < 0) return null;
+  const rest = out.slice(at + MARKJ.length);
+  if (win || !['files.list', 'events.query', 'events.logs'].includes(op)) return json(rest);
+  const lines = rest.split('\n').map((l) => l.replace(/\r$/, ''));
+  if (op === 'files.list') {
+    const path = lines.shift().trim();
+    const items = lines.filter(Boolean).map((l) => {
+      const [y, s, m, ...name] = l.split('\t');
+      const n = name.join('\t').replace(/^\.\//, '');
+      const d = y === 'd' || y === 'Directory';
+      return { n, d, s: d ? null : +s || 0, m: Math.round(+m * 1000) || null, h: n.startsWith('.') };
+    }).filter((x) => x.n && x.n !== '.' && x.n !== '..').sort((a, b) => (b.d - a.d) || a.n.localeCompare(b.n));
+    return { path, items: items.slice(0, MAX_ITEMS), total: items.length > MAX_ITEMS ? `${MAX_ITEMS}+` : items.length };
+  }
+  if (op === 'events.logs') return lines.map((l) => l.trim()).filter(Boolean);
+  const PRI = (p) => (p <= 2 ? 1 : p === 3 ? 2 : p === 4 ? 3 : 4);
+  const ev = [];
+  for (const l of lines) {
+    if (!l.startsWith('{')) continue;
+    try {
+      const j = JSON.parse(l);
+      const m = Array.isArray(j.MESSAGE) ? Buffer.from(j.MESSAGE).toString('utf8') : String(j.MESSAGE ?? '');
+      ev.push({ t: Math.round(+j.__REALTIME_TIMESTAMP / 1000), l: PRI(+j.PRIORITY), id: +j._PID || null, src: j.SYSLOG_IDENTIFIER || j._SYSTEMD_UNIT || '', m: m.slice(0, 2000), more: false });
+    } catch { /* skip a line cut short */ }
+  }
+  return ev.reverse();
+}
+
+// Moving a file: the device PUTs it to (or GETs it from) a one-time link on this server.
+function transferScript(dir, win, a, url) {
+  if (dir === 'down') {
+    if (win) {
+      return { shell: 'powershell', body: `$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$p = ${psq(a.path)}; $tmp = $null
+${a.regExport ? `$tmp = Join-Path $env:TEMP ('mg-' + [guid]::NewGuid().ToString('N') + '.reg')
+& reg.exe export ${psq(a.regExport)} $tmp /y | Out-Null
+if ($LASTEXITCODE) { throw 'reg export failed' }
+$f = $tmp; $name = ${psq(`${a.regExport.split('\\').pop() || 'registry'}.reg`)}` : `$it = Get-Item -LiteralPath $p -Force
+if ($it.PSIsContainer) { $tmp = Join-Path $env:TEMP ('mg-' + [guid]::NewGuid().ToString('N') + '.zip'); Compress-Archive -LiteralPath $it.FullName -DestinationPath $tmp; $f = $tmp; $name = $it.Name + '.zip' } else { $f = $it.FullName; $name = $it.Name }`}
+try {
+  $in = [IO.File]::Open($f, 'Open', 'Read', 'ReadWrite')
+  $req = [Net.HttpWebRequest]::Create(${psq(url)}); $req.Method = 'PUT'; $req.AllowWriteStreamBuffering = $false; $req.ContentLength = $in.Length
+  $req.Timeout = 3600000; $req.ReadWriteTimeout = 3600000; $req.ContentType = 'application/octet-stream'; $req.Headers.Add('X-MG-Name', [uri]::EscapeDataString($name))
+  $out = $req.GetRequestStream(); $in.CopyTo($out); $out.Close(); $size = $in.Length; $in.Close()
+  $req.GetResponse().Close()
+  Write-Output "Sent $name ($size bytes)."
+} finally { if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } }` };
+    }
+    return { shell: 'bash', body: `set -e
+p=${shq(a.path)}; tmp=''
+if [ -d "$p" ]; then tmp=$(mktemp "\${TMPDIR:-/tmp}/mg-XXXXXX.tar.gz"); tar -czf "$tmp" -C "$(dirname -- "$p")" "$(basename -- "$p")"; f="$tmp"; name="$(basename -- "$p").tar.gz"; else f="$p"; name="$(basename -- "$p")"; fi
+trap '[ -n "$tmp" ] && rm -f "$tmp"' EXIT
+command -v curl >/dev/null || { echo 'curl is not installed on this computer'; exit 1; }
+curl -fsS -T "$f" -H "X-MG-Name: $(printf %s "$name" | od -An -tx1 | tr -d ' \\n' | sed 's/../%&/g')" ${shq(url)}
+echo "Sent $name."` };
+  }
+  // up: download from the server into the folder
+  if (win) {
+    return { shell: 'powershell', body: `$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$dest = Join-Path ${psq(a.path)} ${psq(a.name)}
+${a.overwrite ? '' : "if (Test-Path -LiteralPath $dest) { throw \"$dest already exists\" }\n"}$tmp = $dest + '.mgpart'
+$resp = [Net.HttpWebRequest]::Create(${psq(url)}).GetResponse()
+try { $in = $resp.GetResponseStream(); $out = [IO.File]::Create($tmp); $in.CopyTo($out); $out.Close() } finally { $resp.Close() }
+Move-Item -LiteralPath $tmp -Destination $dest -Force
+Write-Output "Saved $dest ($((Get-Item -LiteralPath $dest).Length) bytes)."` };
+  }
+  return { shell: 'bash', body: `set -e
+dest=${shq(`${a.path.replace(/\/+$/, '')}/${a.name}`)}
+${a.overwrite ? '' : '[ -e "$dest" ] && { echo "$dest already exists"; exit 1; }\n'}command -v curl >/dev/null || { echo 'curl is not installed on this computer'; exit 1; }
+curl -fsS -o "$dest.mgpart" ${shq(url)}
+mv -f "$dest.mgpart" "$dest"
+echo "Saved $dest."` };
+}
+
 function install(deps) {
-  const { route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation } = deps;
+  const { route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation } = deps;
   const tech = (req) => {
     const u = requireUser(req);
     if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'only the provider\'s technicians use this');
@@ -168,16 +414,147 @@ function install(deps) {
     return start(d, u, CONSOLE[shell], shell, consoleScript(shell, cwd, command), Math.min(60, Math.max(1, Math.round(+body.timeout || 10))));
   }, { maxBody: 60_000 });
 
+  // Files, event viewer, registry: one operation, one short script.
+  const OP_NAMES = { 'files.list': 'Files: list', 'files.mkdir': 'Files: new folder', 'files.rename': 'Files: rename', 'files.delete': 'Files: delete',
+    'events.logs': 'Event viewer: logs', 'events.query': 'Event viewer', 'events.one': 'Event viewer: event',
+    'reg.list': 'Registry: open key', 'reg.set': 'Registry: set value', 'reg.deleteValue': 'Registry: delete value', 'reg.newKey': 'Registry: new key', 'reg.deleteKey': 'Registry: delete key' };
+  const AUDITED = { 'files.mkdir': (a) => `${a.path} + ${a.name}`, 'files.rename': (a) => `${a.path} → ${a.name}`, 'files.delete': (a) => a.path,
+    'reg.set': (a) => `${a.path} ${a.name || '(default)'} = ${String(a.value ?? '').slice(0, 100)} (${a.kind})`, 'reg.deleteValue': (a) => `${a.path} ${a.name || '(default)'}`, 'reg.newKey': (a) => `${a.path}\\${a.name}`, 'reg.deleteKey': (a) => a.path };
+  route('POST', '/api/devices/:nid/op', ({ req, p, body }) => {
+    const u = tech(req);
+    const d = device(p.nid);
+    const op = String(body.op || '');
+    if (!OP_NAMES[op]) throw bad('unknown operation');
+    let s;
+    try { s = opScript(op, d.windows, body); } catch (e) { throw bad(e.message); }
+    if (AUDITED[op]) audit(d.tenantId, u.email, `device.${op}`, `${d.name}: ${AUDITED[op](body)}`.slice(0, 400));
+    return start(d, u, OP_NAMES[op], s.shell, s.body, op === 'files.delete' ? 30 : 3);
+  }, { maxBody: 100_000 });
+
+  // ---------- file transfers ----------
+  const dir = cfg.transferDir || (cfg.dbPath === ':memory:' ? path.join(os.tmpdir(), `meshgate-transfers-${process.pid}`) : path.join(path.dirname(path.resolve(cfg.dbPath)), 'transfers'));
+  fs.mkdirSync(dir, { recursive: true, mode: 0o750 });
+  const fileOf = (id) => path.join(dir, id.replace(/[^\w-]/g, ''));
+  const MAX = 2 * 1024 ** 3, KEEP = 24 * 3600_000;
+  const sweep = () => {
+    for (const t of db.all('SELECT id FROM file_transfers WHERE created_at < ?', U.now() - KEEP)) fs.rmSync(fileOf(t.id), { force: true });
+    db.run('DELETE FROM file_transfers WHERE created_at < ?', U.now() - KEEP);
+  };
+  const baseUrl = (req) => cfg.publicUrl || `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`;
+  const newTransfer = (d, u, direction, pth, name, size) => {
+    sweep();
+    const id = U.id('xfr'), token = crypto.randomBytes(24).toString('base64url');
+    db.run('INSERT INTO file_transfers (id, node_id, direction, path, name, size, token_hash, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)', id, d.id, direction, pth, name, size ?? null, U.sha256(token), who(u), U.now());
+    return { id, token };
+  };
+  const pubTransfer = (t) => {
+    const run = t.run_id ? db.get('SELECT status, message, output FROM script_runs WHERE id = ?', t.run_id) : null;
+    const failed = run && ['failed', 'timeout', 'canceled', 'missed'].includes(run.status);
+    return { id: t.id, direction: t.direction, path: t.path, name: t.name, size: t.size, by: t.created_by, at: t.created_at, runId: t.run_id,
+      status: t.status === 'ready' || (t.direction === 'up' && run?.status === 'success') ? 'done' : failed ? 'failed' : 'working',
+      error: failed ? (run.output || run.message || run.status).trim().split('\n').slice(-2).join(' ').slice(0, 300) : '', waiting: run?.message || '' };
+  };
+  async function receive(req, file) { // stream a request body to disk
+    const declared = Number(req.headers['content-length'] || 0);
+    if (declared > MAX) throw new HttpError(413, 'files can be up to 2 GB');
+    const tmp = `${file}.part`;
+    let size = 0;
+    try {
+      await new Promise((resolve, reject) => {
+        const out = fs.createWriteStream(tmp, { mode: 0o640 });
+        req.on('data', (c) => { size += c.length; if (size > MAX) { req.destroy(); out.destroy(); reject(new HttpError(413, 'files can be up to 2 GB')); return; } if (!out.write(c)) { req.pause(); out.once('drain', () => req.resume()); } });
+        req.on('end', () => out.end()); req.on('error', reject); out.on('error', reject); out.on('finish', resolve);
+      });
+      fs.renameSync(tmp, file);
+    } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+    return size;
+  }
+  // From the device: it sends the file here, then you download it.
+  route('POST', '/api/devices/:nid/files/download', ({ req, p, body }) => {
+    const u = tech(req);
+    const d = device(p.nid);
+    const reg = body.regExport ? (() => { try { return regPath(body.regExport); } catch (e) { throw bad(e.message); } })() : null;
+    if (reg && !d.windows) throw bad('the registry is on Windows only');
+    const pth = reg || String(body.path || '');
+    if (!pth || pth.length > 2000 || /[\x00-\x1f]/.test(pth)) throw bad('choose a file');
+    const t = newTransfer(d, u, 'down', pth, '', null);
+    const s = transferScript('down', d.windows, { path: pth, regExport: reg }, `${baseUrl(req)}/api/agent/v1/transfer/${t.token}`);
+    const r = start(d, u, reg ? 'Registry: export' : 'Files: download', s.shell, s.body, 60);
+    db.run('UPDATE file_transfers SET run_id = ? WHERE id = ?', r.runId, t.id);
+    audit(d.tenantId, u.email, 'device.files.download', `${d.name}: ${pth}`.slice(0, 400));
+    return { ...r, transferId: t.id };
+  });
+  // To the device: you send the file here, then the device fetches it.
+  route('PUT', '/api/devices/:nid/files/upload', async ({ req, p, url }) => {
+    const u = tech(req);
+    const d = device(p.nid);
+    if (d.disabled) throw bad('this device is disabled');
+    const folder = String(url.searchParams.get('path') || ''), name = String(url.searchParams.get('name') || '').trim();
+    if (!folder || folder.length > 2000 || /[\x00-\x1f]/.test(folder)) throw bad('open a folder first');
+    if (!name || name.length > 255 || /[\\/:*?"<>|\x00-\x1f]/.test(name)) throw bad('that file name can\'t be used');
+    const t = newTransfer(d, u, 'up', folder, name, null);
+    let size;
+    try { size = await receive(req, fileOf(t.id)); } catch (e) { db.run('DELETE FROM file_transfers WHERE id = ?', t.id); throw e; }
+    db.run("UPDATE file_transfers SET size = ?, status = 'stored' WHERE id = ?", size, t.id);
+    const s = transferScript('up', d.windows, { path: folder, name, overwrite: url.searchParams.get('overwrite') === '1' }, `${baseUrl(req)}/api/agent/v1/transfer/${t.token}`);
+    const r = start(d, u, `Files: upload ${name}`, s.shell, s.body, 60);
+    db.run('UPDATE file_transfers SET run_id = ? WHERE id = ?', r.runId, t.id);
+    audit(d.tenantId, u.email, 'device.files.upload', `${d.name}: ${folder} ← ${name} (${size} bytes)`.slice(0, 400));
+    return { ...r, transferId: t.id };
+  }, { raw: true });
+  // The device's side (a one-time link; no sign-in).
+  const byToken = (token, direction) => {
+    const t = db.get('SELECT * FROM file_transfers WHERE token_hash = ?', U.sha256(token));
+    if (!t || t.direction !== direction || t.created_at < U.now() - KEEP) throw new HttpError(404, 'this transfer link has expired');
+    return t;
+  };
+  route('PUT', '/api/agent/v1/transfer/:token', async ({ req, p }) => {
+    const t = byToken(p.token, 'down');
+    if (t.status !== 'pending') throw new HttpError(409, 'already received');
+    const size = await receive(req, fileOf(t.id));
+    let name = t.path.split(/[\\/]/).pop() || 'file';
+    try { const h = decodeURIComponent(String(req.headers['x-mg-name'] || '')); if (h && h.length <= 255) name = h; } catch { /* keep the path's name */ }
+    db.run("UPDATE file_transfers SET status = 'ready', size = ?, name = ? WHERE id = ?", size, name.replace(/[\x00-\x1f]/g, '_'), t.id);
+    return { ok: true };
+  }, { raw: true });
+  route('GET', '/api/agent/v1/transfer/:token', ({ res, p }) => {
+    const t = byToken(p.token, 'up');
+    if (t.uses >= 3 || !fs.existsSync(fileOf(t.id))) throw new HttpError(404, 'this transfer link has expired');
+    db.run('UPDATE file_transfers SET uses = uses + 1 WHERE id = ?', t.id);
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fs.statSync(fileOf(t.id)).size, 'cache-control': 'no-store' });
+    fs.createReadStream(fileOf(t.id)).pipe(res);
+    return undefined;
+  });
+  route('GET', '/api/devices/:nid/transfers', ({ req, p }) => {
+    tech(req);
+    sweep();
+    return db.all('SELECT * FROM file_transfers WHERE node_id = ? ORDER BY created_at DESC LIMIT 20', p.nid).map(pubTransfer);
+  });
+  route('GET', '/api/devices/:nid/transfers/:id/file', ({ req, res, p }) => {
+    tech(req);
+    const t = db.get("SELECT * FROM file_transfers WHERE id = ? AND node_id = ? AND direction = 'down' AND status = 'ready'", p.id, p.nid);
+    if (!t || !fs.existsSync(fileOf(t.id))) throw new HttpError(404, 'that file is no longer on the server (files are kept for a day)');
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fs.statSync(fileOf(t.id)).size, 'x-content-type-options': 'nosniff', 'cache-control': 'no-store',
+      'content-disposition': `attachment; filename="${t.name.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(t.name)}` });
+    fs.createReadStream(fileOf(t.id)).pipe(res);
+    return undefined;
+  });
+
   // A run's result for the live tabs: the output with the working folder split off.
-  route('GET', '/api/devices/:nid/runs/:id', ({ req, p }) => {
+  route('GET', '/api/devices/:nid/runs/:id', ({ req, p, url }) => {
     tech(req);
     const r = db.get('SELECT id, node_id, status, message, output, exit_code, finished_at FROM script_runs WHERE id = ? AND node_id = ?', p.id, p.nid);
     if (!r) throw new HttpError(404, 'run not found');
-    let output = r.output || '', cwd = null;
+    let output = r.output || '', cwd = null, data;
+    const op = url.searchParams.get('op');
+    if (op && r.finished_at) {
+      try { data = parseOp(op, isWindows(db.get('SELECT os FROM nodes WHERE id = ?', p.nid)?.os), output); } catch { data = null; }
+      if (data !== null && data !== undefined) output = output.slice(0, output.indexOf(MARKJ)).trim();
+    }
     const at = output.lastIndexOf(MARK);
     if (at >= 0) { cwd = output.slice(at + MARK.length).split(/\r?\n/)[0].trim() || null; output = output.slice(0, at).replace(/\s+$/, ''); }
-    return { id: r.id, status: r.status, message: r.message, exitCode: r.exit_code, finishedAt: r.finished_at, output, cwd };
+    return { id: r.id, status: r.status, message: r.message, exitCode: r.exit_code, finishedAt: r.finished_at, output, cwd, ...(op ? { data: data ?? null } : {}) };
   });
 }
 
-module.exports = { install, parse, consoleScript, serviceScript, MARK };
+module.exports = { install, parse, consoleScript, serviceScript, opScript, parseOp, transferScript, regLiteral, MARK, MARKJ };

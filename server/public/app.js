@@ -6232,7 +6232,7 @@ render();
 // ---------- the device page ----------
 // #/t/<tid>/device/<nodeId>/<tab>. Overview for everyone who can see the device; the rest for the provider's technicians.
 const DEV_TABS = [['overview', 'Overview'], ['software', 'Software inventory'], ['install', 'Install software'], ['scripts', 'Run script'], ['services', 'Services'],
-  ['cmd', 'CMD prompt'], ['powershell', 'PowerShell'], ['bash', 'Terminal']];
+  ['files', 'File transfer'], ['events', 'Event viewer'], ['registry', 'Registry'], ['cmd', 'CMD prompt'], ['powershell', 'PowerShell'], ['bash', 'Terminal']];
 async function devicePage(main, t, admin) {
   const nodes = await api('GET', `/api/t/${t.id}/nodes`);
   const n = nodes.find((x) => x.id === state.routeArg);
@@ -6240,8 +6240,8 @@ async function devicePage(main, t, admin) {
   if (!n) { main.append(back, header('Device not found', 'It may have been removed.')); return; }
   const win = /windows/i.test(n.os || '');
   const staff = isStaff() && n.managed;
-  const shown = (k) => k === 'overview' || (staff && ({ install: win, cmd: win, powershell: win, bash: !win }[k] ?? true));
-  const tabs = DEV_TABS.filter(([k]) => shown(k));
+  const shown = (k) => k === 'overview' || (staff && ({ install: win, registry: win, cmd: win, powershell: win, bash: !win }[k] ?? true));
+  const tabs = DEV_TABS.filter(([k]) => shown(k)).map(([k, l]) => [k, k === 'events' && !win ? 'Logs' : l]);
   const cur = tabs.some(([k]) => k === state.routeArg2) ? state.routeArg2 : 'overview';
   main.append(back,
     header(h('span', { class: 'dev-title' }, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.name),
@@ -6250,7 +6250,7 @@ async function devicePage(main, t, admin) {
     h('div', { class: 'bk-tabs dev-tabs' }, tabs.map(([k, l]) => h('button', { class: `bk-tab ${cur === k ? 'on' : ''}`, onclick: () => go(`#/t/${t.id}/device/${n.id}/${k}`) }, l))));
   const body = h('div', { class: 'dev-body' });
   main.append(body);
-  const fn = { overview: devOverview, software: devSoftware, install: devInstall, scripts: devScripts, services: devServices, cmd: devConsole, powershell: devConsole, bash: devConsole }[cur];
+  const fn = { overview: devOverview, software: devSoftware, install: devInstall, scripts: devScripts, services: devServices, files: devFiles, events: devEvents, registry: devRegistry, cmd: devConsole, powershell: devConsole, bash: devConsole }[cur];
   await fn(body, t, n, admin, cur);
 }
 // Wait for a run started from the device page; null if the page was left first.
@@ -6510,4 +6510,284 @@ async function devConsole(body, t, n, admin, kind) {
   h('div', { class: 'hint', style: 'margin-top:6px' }, 'Every command is recorded in the device’s script history and the audit log. ↑ / ↓ for earlier commands; cls or clear empties the screen.'));
   paint();
   setTimeout(() => input.focus(), 0);
+}
+
+// ---------- device page: files, event viewer, registry ----------
+// Run one operation on the device and wait for its JSON.
+async function devOp(n, op, args, alive = () => true, onWait) {
+  const { runId } = await api('POST', `/api/devices/${n.id}/op`, { op, ...args });
+  for (;;) {
+    const r = await api('GET', `/api/devices/${n.id}/runs/${runId}?op=${encodeURIComponent(op)}`);
+    if (r.finishedAt) {
+      if (r.status !== 'success') throw new Error((r.output || r.message || r.status).trim().split('\n').filter(Boolean).slice(-3).join(' ').replace(/^.*?: /, '') || r.status);
+      return r.data;
+    }
+    if (!alive()) return null;
+    onWait?.(devWaitText(n, r));
+    await new Promise((res) => setTimeout(res, 1200));
+  }
+}
+const fileIcon = (it) => (it.d ? '📁' : /\.(exe|msi|bat|cmd|ps1|sh)$/i.test(it.n) ? '⚙️' : /\.(zip|7z|rar|gz|tar|tgz)$/i.test(it.n) ? '🗜️' : /\.(png|jpe?g|gif|bmp|svg|webp)$/i.test(it.n) ? '🖼️' : /\.(log|txt|csv|ini|cfg|conf|json|xml|reg)$/i.test(it.n) ? '📄' : '📄');
+
+// Files: browse, upload, download, new folder, rename, delete.
+const devFilesState = {};
+async function devFiles(body, t, n) {
+  const win = /windows/i.test(n.os || '');
+  const st = devFilesState[n.id] || (devFilesState[n.id] = { path: win ? '' : '/', filter: '' });
+  const alive = () => body.isConnected;
+  const sep = win ? '\\' : '/';
+  const join = (a, b) => (a.endsWith(sep) ? a + b : a + sep + b);
+  const parent = (p) => {
+    if (win) { const parts = p.replace(/\\+$/, '').split('\\'); return parts.length <= 1 ? '' : parts.length === 2 ? `${parts[0]}\\` : parts.slice(0, -1).join('\\'); }
+    const parts = p.replace(/\/+$/, '').split('/'); return parts.length <= 2 ? '/' : parts.slice(0, -1).join('/');
+  };
+  const pathIn = h('input', { type: 'text', class: 'mono', value: st.path, placeholder: win ? 'This PC (drives)' : '/' });
+  const filter = h('input', { type: 'search', placeholder: 'Filter names', value: st.filter, style: 'max-width:180px' });
+  const info = h('span', { class: 'sub' });
+  const upIn = h('input', { type: 'file', multiple: true, style: 'display:none' });
+  const btnUp = h('button', { title: 'Up one folder' }, '↑');
+  const btnUpload = h('button', {}, 'Upload…');
+  const btnMkdir = h('button', {}, 'New folder');
+  const wrap = h('div', { class: 'tablewrap' }, h('div', { class: 'empty' }, 'Loading…'));
+  const xfers = h('div');
+  body.append(h('div', { class: 'row', style: 'margin-bottom:10px;flex-wrap:nowrap' }, btnUp, pathIn, h('button', { onclick: () => open(pathIn.value.trim()) }, 'Go'), filter),
+    h('div', { class: 'row', style: 'margin-bottom:10px' }, info, h('span', { style: 'flex:1' }), btnMkdir, btnUpload, h('button', { onclick: () => open(st.path) }, 'Refresh'), upIn),
+    wrap, h('div', { class: 'card', style: 'margin-top:16px' }, h('h3', {}, 'Transfers'), xfers));
+  const busy = (on) => { for (const b of [btnUp, btnUpload, btnMkdir]) b.disabled = on || (b !== btnUp && !st.path); };
+  async function open(p) {
+    st.path = p; pathIn.value = p; busy(true);
+    wrap.replaceChildren(h('div', { class: 'empty' }, 'Reading the folder…'));
+    try {
+      const d = await devOp(n, 'files.list', { path: p, filter: st.filter }, alive, (w) => { info.textContent = w; });
+      if (!d) return;
+      if (d.drives) {
+        info.textContent = `${d.drives.length} drive${d.drives.length === 1 ? '' : 's'}`;
+        wrap.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Drive', 'Used', 'Free', ''].map((x) => h('th', {}, x)))),
+          h('tbody', {}, d.drives.map((dr) => h('tr', { class: 'click', onclick: () => open(dr.n) }, h('td', {}, h('b', {}, `💽 ${dr.n}`)), h('td', { class: 'sub' }, fmtBytes(dr.u)), h('td', { class: 'sub' }, fmtBytes(dr.f)),
+            h('td', {}, dr.u + dr.f ? h('div', { class: 'bar', style: 'width:140px' }, h('span', { style: `width:${Math.round((100 * dr.u) / (dr.u + dr.f))}%` })) : null))))));
+        return;
+      }
+      st.path = d.path; pathIn.value = d.path;
+      const items = d.items || [];
+      info.textContent = `${items.length < d.total ? `First ${items.length} of ${d.total}: filter to narrow · ` : ''}${items.filter((x) => x.d).length} folders, ${items.filter((x) => !x.d).length} files`;
+      const row = (it) => {
+        const full = join(d.path, it.n);
+        return h('tr', { class: it.d ? 'click' : '', style: it.h ? 'opacity:.6' : '', ondblclick: () => { if (!it.d) download(full); }, onclick: () => { if (it.d) open(full); } },
+          h('td', {}, h('span', { class: 'fname' }, `${fileIcon(it)} `, it.n)),
+          h('td', { class: 'sub', style: 'text-align:right' }, it.d ? '' : fmtBytes(it.s)),
+          h('td', { class: 'sub' }, it.m ? new Date(it.m).toLocaleString() : ''),
+          h('td', { style: 'text-align:right;white-space:nowrap', onclick: (e) => e.stopPropagation() },
+            h('button', { class: 'sm', onclick: () => download(full) }, it.d ? 'Download (zip)' : 'Download'), ' ',
+            h('button', { class: 'sm', onclick: () => rename(full, it.n) }, 'Rename'), ' ',
+            h('button', { class: 'sm danger', onclick: () => remove(full, it) }, 'Delete')));
+      };
+      wrap.replaceChildren(items.length ? h('table', { class: 'files' }, h('thead', {}, h('tr', {}, ['Name', 'Size', 'Modified', ''].map((x, i) => h('th', { style: i === 1 ? 'text-align:right' : '' }, x)))), h('tbody', {}, items.map(row)))
+        : h('div', { class: 'empty' }, st.filter ? 'Nothing matches the filter.' : 'This folder is empty.'));
+    } catch (e) { wrap.replaceChildren(h('div', { class: 'empty' }, `Couldn’t open ${p || 'the drives'}: ${e.message}`)); info.textContent = ''; } finally { busy(false); }
+  }
+  const op = (name, args, msg) => action(async () => { await devOp(n, name, args, alive, (w) => { info.textContent = w; }); toast(msg); open(st.path); })();
+  const rename = (full, old) => { const v = prompt(`New name for ${old}`, old); if (v && v !== old) op('files.rename', { path: full, name: v }, `Renamed to ${v}`); };
+  const remove = (full, it) => { if (confirm(`Delete ${it.d ? 'the folder' : ''} ${full}${it.d ? ' and everything in it' : ''} from ${n.name}? This can’t be undone.`)) op('files.delete', { path: full }, `Deleted ${it.n}`); };
+  btnMkdir.onclick = () => { const v = prompt('Name of the new folder'); if (v) op('files.mkdir', { path: st.path, name: v }, `Created ${v}`); };
+  btnUp.onclick = () => open(parent(st.path));
+  pathIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(pathIn.value.trim()); });
+  let ft; filter.addEventListener('input', () => { clearTimeout(ft); ft = setTimeout(() => { st.filter = filter.value.trim(); open(st.path); }, 500); });
+  // Transfers
+  const download = action(async (full) => { const r = await api('POST', `/api/devices/${n.id}/files/download`, { path: full }); toast(`Getting ${full.split(sep).pop()} from ${n.name}…`); watch(r.transferId, true); });
+  const upload = (file) => new Promise((resolve) => {
+    const x = new XMLHttpRequest();
+    const tmp = { id: `local-${Math.random()}`, direction: 'up', name: file.name, path: st.path, size: file.size, status: 'sending', pct: 0 };
+    local.unshift(tmp); drawX();
+    x.open('PUT', `/api/devices/${n.id}/files/upload?path=${encodeURIComponent(st.path)}&name=${encodeURIComponent(file.name)}`);
+    x.setRequestHeader('x-meshgate', '1');
+    x.upload.onprogress = (e) => { if (e.lengthComputable) { tmp.pct = Math.round((100 * e.loaded) / e.total); drawX(); } };
+    x.onload = () => {
+      local.splice(local.indexOf(tmp), 1);
+      let r = {}; try { r = JSON.parse(x.responseText); } catch { /* not JSON */ }
+      if (x.status >= 400) toast(`${file.name}: ${r.error || x.statusText}`); else watch(r.transferId, false);
+      resolve();
+    };
+    x.onerror = () => { local.splice(local.indexOf(tmp), 1); toast(`${file.name}: upload failed`); drawX(); resolve(); };
+    x.send(file);
+  });
+  btnUpload.onclick = () => upIn.click();
+  upIn.addEventListener('change', async () => { const files = [...upIn.files]; upIn.value = ''; for (const f of files) await upload(f); });
+  body.addEventListener('dragover', (e) => { if (st.path) e.preventDefault(); });
+  body.addEventListener('drop', async (e) => { if (!st.path) return; e.preventDefault(); for (const f of e.dataTransfer.files) await upload(f); });
+  const local = [];
+  let list = [], watching = new Map();
+  const drawX = () => {
+    const all = [...local, ...list];
+    xfers.replaceChildren(all.length ? h('div', { class: 'dlist' }, all.map((x) => h('div', { class: 'drow' },
+      h('span', { class: `chip ${x.status === 'done' ? 'ok' : x.status === 'failed' ? 'bad' : 'warn'}` }, x.status === 'sending' ? `Uploading ${x.pct}%` : x.status === 'done' ? (x.direction === 'up' ? 'Saved on device' : 'Ready') : x.status === 'failed' ? 'Failed' : x.direction === 'up' ? 'Device downloading' : 'Device sending'),
+      h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, `${x.direction === 'up' ? '⬆' : '⬇'} ${x.name || x.path.split(sep).pop()}`),
+        h('div', { class: 'sub' }, x.status === 'failed' ? x.error : [x.direction === 'up' ? `to ${x.path}` : x.path, x.size ? fmtBytes(x.size) : '', x.by, x.at ? ago(x.at) : ''].filter(Boolean).join(' · '))),
+      x.direction === 'down' && x.status === 'done' ? h('a', { class: 'btn sm', href: `/api/devices/${n.id}/transfers/${x.id}/file` }, 'Save') : h('span')))) : h('div', { class: 'sub' }, 'Files you upload or download appear here for a day.'));
+  };
+  const loadX = async () => { list = await api('GET', `/api/devices/${n.id}/transfers`).catch(() => list); drawX(); return list; };
+  async function watch(id, autoSave) {
+    if (!id) return;
+    watching.set(id, autoSave);
+    await loadX();
+  }
+  const tick = async () => {
+    if (!alive()) return;
+    const before = new Map(list.map((x) => [x.id, x.status]));
+    await loadX();
+    for (const x of list) {
+      if (before.get(x.id) === 'working' && x.status !== 'working') {
+        if (x.status === 'done' && x.direction === 'down' && watching.get(x.id)) location.href = `/api/devices/${n.id}/transfers/${x.id}/file`;
+        if (x.status === 'done' && x.direction === 'up') { toast(`${x.name} saved to ${x.path}`); if (x.path === st.path) open(st.path); }
+        if (x.status === 'failed') toast(`${x.name || x.path}: ${x.error}`);
+        watching.delete(x.id);
+      }
+    }
+    setTimeout(tick, list.some((x) => x.status === 'working') || local.length ? 1500 : 5000);
+  };
+  loadX(); setTimeout(tick, 1500);
+  await open(st.path);
+}
+
+// Event viewer (Windows) / logs (Linux journal).
+const devEvUI = {};
+const EV_LEVEL = { 1: ['bad', 'Critical'], 2: ['bad', 'Error'], 3: ['warn', 'Warning'], 4: ['', 'Information'], 0: ['', 'Information'], 5: ['', 'Verbose'] };
+async function devEvents(body, t, n) {
+  const win = /windows/i.test(n.os || '');
+  const ui = devEvUI[n.id] || (devEvUI[n.id] = { log: 'System', levels: ['critical', 'error', 'warning'], hours: 24, source: '', id: '', text: '', max: 100 });
+  const alive = () => body.isConnected;
+  const log = h('select', { style: 'width:auto' }, ['System', 'Application', 'Security', 'Setup'].concat(ui.log && !['System', 'Application', 'Security', 'Setup'].includes(ui.log) ? [ui.log] : []).map((l) => h('option', { value: l, selected: l === ui.log }, l)), h('option', { value: '…' }, 'More logs…'));
+  const lv = ['critical', 'error', 'warning', 'info'].map((l) => h('label', { class: 'check inline' }, h('input', { type: 'checkbox', value: l, checked: ui.levels.includes(l) }), ` ${{ critical: 'Critical', error: 'Error', warning: 'Warning', info: 'Information' }[l]}`));
+  const hours = h('select', { style: 'width:auto' }, [[1, 'Last hour'], [24, 'Last 24 hours'], [168, 'Last 7 days'], [720, 'Last 30 days']].map(([v, l]) => h('option', { value: v, selected: v === ui.hours }, l)));
+  const source = h('input', { type: 'text', placeholder: win ? 'Source' : 'Unit (e.g. ssh.service)', value: ui.source, style: 'max-width:170px' });
+  const evid = h('input', { type: 'text', placeholder: win ? 'Event ID' : 'PID', value: ui.id, style: 'max-width:90px' });
+  const text = h('input', { type: 'search', placeholder: 'Text in message', value: ui.text, style: 'max-width:180px' });
+  const max = h('select', { style: 'width:auto' }, [50, 100, 200, 300].map((v) => h('option', { value: v, selected: v === ui.max }, `${v} events`)));
+  const info = h('span', { class: 'sub' });
+  const loadBtn = h('button', { class: 'primary' }, 'Load');
+  const wrap = h('div', { class: 'tablewrap' });
+  body.append(h('div', { class: 'row', style: 'margin-bottom:8px' }, win ? log : null, hours, ...lv),
+    h('div', { class: 'row', style: 'margin-bottom:12px' }, source, evid, text, max, loadBtn, info), wrap);
+  log.addEventListener('change', action(async () => {
+    if (log.value !== '…') return;
+    log.value = ui.log;
+    const logs = await devOp(n, 'events.logs', {}, alive, (w) => { info.textContent = w; });
+    info.textContent = '';
+    if (!logs) return;
+    let q = '';
+    const listEl = h('div', { class: 'tp-list', style: 'max-height:55vh' });
+    const s = h('input', { type: 'search', placeholder: `Search ${logs.length} logs` });
+    const fill = () => listEl.replaceChildren(...logs.filter((l) => !q || l.toLowerCase().includes(q)).slice(0, 300).map((l) => h('button', { type: 'button', class: 'pick-row', onclick: () => { closeModal(); ui.log = l; render(); } }, l)));
+    s.addEventListener('input', () => { q = s.value.toLowerCase(); fill(); }); fill();
+    openModal('Choose a log', s, listEl); setTimeout(() => s.focus(), 0);
+  }));
+  const load = action(async () => {
+    Object.assign(ui, { log: log.value === '…' ? ui.log : log.value, levels: lv.map((l) => l.firstChild).filter((c) => c.checked).map((c) => c.value), hours: +hours.value, source: source.value.trim(), id: evid.value.trim(), text: text.value.trim(), max: +max.value });
+    loadBtn.disabled = true;
+    wrap.replaceChildren(h('div', { class: 'empty' }, 'Reading events…'));
+    try {
+      const ev = await devOp(n, 'events.query', ui, alive, (w) => { info.textContent = w; });
+      if (!ev) return;
+      info.textContent = `${ev.length} event${ev.length === 1 ? '' : 's'}${ev.length >= ui.max ? ' (newest first; more exist)' : ''}`;
+      wrap.replaceChildren(ev.length ? h('table', { class: 'events' }, h('thead', {}, h('tr', {}, ['Level', 'Date and time', win ? 'Source' : 'Unit', win ? 'Event ID' : 'PID', 'Message'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, ev.map((e) => h('tr', { class: 'click', onclick: () => eventModal(e) },
+          h('td', {}, h('span', { class: `chip ${EV_LEVEL[e.l]?.[0] || ''}` }, EV_LEVEL[e.l]?.[1] || e.l)),
+          h('td', { class: 'sub', style: 'white-space:nowrap' }, e.t ? new Date(e.t).toLocaleString() : ''),
+          h('td', {}, e.src), h('td', { class: 'mono sub' }, e.id ?? ''),
+          h('td', { class: 'ev-msg' }, (e.m || '').split('\n')[0])))))
+        : h('div', { class: 'empty' }, 'No events match.'));
+    } catch (e) { wrap.replaceChildren(h('div', { class: 'empty' }, `Couldn’t read the log: ${e.message}`)); info.textContent = ''; } finally { loadBtn.disabled = false; }
+  });
+  loadBtn.onclick = load;
+  for (const el of [source, evid, text]) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') load(); });
+  const eventModal = (e) => {
+    const more = h('div');
+    openModal(`${EV_LEVEL[e.l]?.[1] || ''} · ${e.src}${e.id != null ? ` · ${win ? 'Event' : 'PID'} ${e.id}` : ''}`,
+      h('p', { class: 'sub' }, `${new Date(e.t).toLocaleString()}${win ? ` · ${ui.log} log` : ''}`),
+      h('pre', { class: 'ev-full' }, e.m || '(no message)'), more);
+    if (win && (e.more || e.r)) {
+      more.append(h('p', { class: 'sub' }, 'Loading details…'));
+      devOp(n, 'events.one', { log: ui.log, record: String(e.r) }, () => modal.open).then((d) => {
+        if (!d) return;
+        more.replaceChildren(
+          h('div', { class: 'grid2 small' }, h('div', {}, h('b', {}, 'User: '), d.user || '—'), h('div', {}, h('b', {}, 'Computer: '), d.computer || ''), h('div', {}, h('b', {}, 'Task: '), d.task || '—'), h('div', {}, h('b', {}, 'Keywords: '), d.kw || '—')),
+          h('details', { style: 'margin-top:10px' }, h('summary', {}, 'XML'), h('pre', { class: 'ev-full' }, d.x)));
+        if (e.more) modal.querySelector('.ev-full').textContent = d.m;
+      }).catch((err) => more.replaceChildren(h('p', { class: 'sub' }, err.message)));
+    }
+  };
+  wrap.append(h('div', { class: 'empty' }, 'Choose what to see and press Load.'));
+  load();
+}
+
+// Registry editor (Windows).
+const devRegState = {};
+const REG_TYPES = { String: 'REG_SZ', ExpandString: 'REG_EXPAND_SZ', DWord: 'REG_DWORD', QWord: 'REG_QWORD', MultiString: 'REG_MULTI_SZ', Binary: 'REG_BINARY', Unknown: 'REG_NONE', None: 'REG_NONE' };
+async function devRegistry(body, t, n) {
+  const st = devRegState[n.id] || (devRegState[n.id] = { path: '', filter: '' });
+  const alive = () => body.isConnected;
+  const pathIn = h('input', { type: 'text', class: 'mono', value: st.path, placeholder: 'Computer (choose a hive) — or paste a path like HKLM\\SOFTWARE\\Microsoft' });
+  const filter = h('input', { type: 'search', placeholder: 'Filter keys', value: st.filter, style: 'max-width:160px' });
+  const info = h('span', { class: 'sub' });
+  const keysEl = h('div', { class: 'reg-keys' }), valsEl = h('div', { class: 'tablewrap' });
+  const bNewKey = h('button', { class: 'sm' }, 'New key'), bDelKey = h('button', { class: 'sm danger' }, 'Delete key'), bNewVal = h('button', { class: 'sm' }, 'New value'), bExport = h('button', { class: 'sm' }, 'Export .reg');
+  body.append(h('div', { class: 'row', style: 'margin-bottom:10px;flex-wrap:nowrap' }, h('button', { title: 'Up one key', onclick: () => open(st.path.split('\\').slice(0, -1).join('\\')) }, '↑'), pathIn, h('button', { onclick: () => open(pathIn.value.trim()) }, 'Go'), filter),
+    h('div', { class: 'row', style: 'margin-bottom:10px' }, info, h('span', { style: 'flex:1' }), bNewKey, bNewVal, bExport, bDelKey, h('button', { class: 'sm', onclick: () => open(st.path) }, 'Refresh')),
+    h('div', { class: 'reg-split' }, h('div', { class: 'card reg-left' }, keysEl), h('div', { class: 'reg-right' }, valsEl)),
+    h('div', { class: 'hint', style: 'margin-top:8px' }, 'Changes run as SYSTEM and take effect at once, with no undo: Export .reg first if you may need to go back. HKEY_CURRENT_USER here is SYSTEM’s own; a signed-in user’s settings are under HKEY_USERS\\<their SID>.'));
+  async function open(p) {
+    const btns = (q) => { for (const x of [bNewKey, bNewVal, bExport, bDelKey]) x.disabled = !q || (x === bDelKey && q.split('\\').length <= 2) || (x === bNewVal && q.split('\\').length < 2); };
+    st.path = p; pathIn.value = p; btns(p);
+    keysEl.replaceChildren(h('div', { class: 'sub' }, 'Reading…'));
+    try {
+      const d = await devOp(n, 'reg.list', { path: p, filter: st.filter }, alive, (w) => { info.textContent = w; });
+      if (!d) return;
+      st.path = d.path; pathIn.value = d.path; btns(d.path);
+      info.textContent = d.path ? `${d.total} subkey${d.total === 1 ? '' : 's'}${d.keys.length < d.total ? ` (first ${d.keys.length}: filter to narrow)` : ''} · ${d.values.length} value${d.values.length === 1 ? '' : 's'}` : '';
+      keysEl.replaceChildren(...(d.keys.length ? d.keys.map((k) => h('a', { href: '#', class: 'reg-key', onclick: (e) => { e.preventDefault(); open(d.path ? `${d.path}\\${k}` : k); } }, `📁 ${k}`)) : [h('div', { class: 'sub' }, st.filter ? 'No keys match.' : 'No subkeys.')]));
+      const vals = d.values.slice().sort((a, b) => (a.n === '' ? -1 : b.n === '' ? 1 : a.n.localeCompare(b.n)));
+      valsEl.replaceChildren(d.path ? h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Type', 'Data', ''].map((x) => h('th', {}, x)))),
+        h('tbody', {}, vals.length ? vals.map((v) => h('tr', {},
+          h('td', {}, h('b', {}, v.n === '' ? '(Default)' : v.n)), h('td', { class: 'mono sub' }, REG_TYPES[v.k] || v.k),
+          h('td', { class: 'mono reg-data' }, v.k === 'DWord' || v.k === 'QWord' ? `0x${BigInt(v.d).toString(16).padStart(v.k === 'DWord' ? 8 : 16, '0')} (${v.d})` : v.d),
+          h('td', { style: 'text-align:right;white-space:nowrap' }, REG_TYPES[v.k] && v.k !== 'Unknown' ? h('button', { class: 'sm', onclick: () => valueModal(v) }, 'Edit') : null, ' ',
+            h('button', { class: 'sm danger', onclick: () => { if (confirm(`Delete the value ${v.n || '(Default)'} from ${st.path}?`)) op('reg.deleteValue', { path: st.path, name: v.n }, 'Value deleted'); } }, 'Delete'))))
+          : h('tr', {}, h('td', { colspan: 4, class: 'sub' }, 'No values.'))))
+        : h('div', { class: 'empty' }, 'Choose a hive on the left.'));
+    } catch (e) { keysEl.replaceChildren(h('div', { class: 'sub' }, `Couldn’t open ${p}: ${e.message}`)); valsEl.replaceChildren(); info.textContent = ''; }
+  }
+  const op = (name, args, msg) => action(async () => { await devOp(n, name, args, alive, (w) => { info.textContent = w; }); toast(msg); open(st.path); })();
+  function valueModal(v) {
+    const isNew = !v;
+    const err = h('div');
+    const name = h('input', { type: 'text', value: v ? v.n : '', disabled: !isNew, placeholder: '(leave empty for the Default value)' });
+    const kind = h('select', { disabled: !isNew }, Object.keys(REG_TYPES).filter((k) => !['Unknown', 'None'].includes(k)).map((k) => h('option', { value: k, selected: v ? v.k === k : k === 'String' }, `${REG_TYPES[k]} (${k})`)));
+    const data = h('textarea', { class: 'mono', rows: 4 }, v ? v.d : '');
+    const hint = h('div', { class: 'hint' });
+    const hints = () => { hint.textContent = { DWord: 'A number: decimal (1) or hex (0x1F).', QWord: 'A number: decimal or hex (0x…).', MultiString: 'One string per line.', Binary: 'Hex bytes, like 01 0A FF.', ExpandString: 'Text; %VARIABLES% are expanded when read.', String: 'Text.' }[kind.value]; };
+    kind.addEventListener('change', hints); hints();
+    openModal(isNew ? `New value in ${st.path}` : `Edit ${v.n || '(Default)'}`, err,
+      h('div', { class: 'field' }, h('label', {}, 'Name'), name), h('div', { class: 'field' }, h('label', {}, 'Type'), kind), h('div', { class: 'field' }, h('label', {}, 'Data'), data, hint),
+      h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: action(async () => {
+        await devOp(n, 'reg.set', { path: st.path, name: name.value, kind: kind.value, value: data.value }, () => true);
+        closeModal(); toast('Saved'); open(st.path);
+      }, err) }, 'Save')));
+    setTimeout(() => (isNew ? name : data).focus(), 0);
+  }
+  bNewVal.onclick = () => valueModal(null);
+  bNewKey.onclick = () => { const v = prompt(`Name of the new key under ${st.path}`); if (v) op('reg.newKey', { path: st.path, name: v }, `Created ${v}`); };
+  bDelKey.onclick = () => { if (confirm(`Delete ${st.path} and everything under it? This can’t be undone.`)) { const p = st.path; st.path = p.split('\\').slice(0, -1).join('\\'); op('reg.deleteKey', { path: p }, 'Key deleted'); } };
+  bExport.onclick = action(async () => {
+    const r = await api('POST', `/api/devices/${n.id}/files/download`, { regExport: st.path });
+    toast('Exporting… the .reg file downloads when it is ready');
+    for (;;) {
+      const x = (await api('GET', `/api/devices/${n.id}/transfers`)).find((y) => y.id === r.transferId);
+      if (!x || x.status === 'failed') { toast(`Export failed: ${x?.error || 'unknown'}`); return; }
+      if (x.status === 'done') { location.href = `/api/devices/${n.id}/transfers/${x.id}/file`; return; }
+      if (!alive()) return;
+      await new Promise((res) => setTimeout(res, 1500));
+    }
+  });
+  pathIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(pathIn.value.trim()); });
+  let ft; filter.addEventListener('input', () => { clearTimeout(ft); ft = setTimeout(() => { st.filter = filter.value.trim(); open(st.path); }, 500); });
+  await open(st.path);
 }
