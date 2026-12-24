@@ -1,0 +1,246 @@
+'use strict';
+// Built-in help: one article per part of Command Center. Shown in the Help center and used by
+// "Ask the Commander" to answer how-to questions. `who`: 'all' | 'staff' | 'sysadmin'.
+
+const A = (id, title, who, keywords, body) => ({ id, title, who, keywords, body: body.trim() });
+
+const ARTICLES = [
+  A('getting-started', 'Getting around Command Center', 'all', 'menu navigation sidebar layout start overview new', `
+**The left menu** has the main areas: Dashboard, Tickets, Alerts, Customers, Devices, Automation, Docs and Reports. **Admin** at the bottom holds Team, Billing, SLAs & Contracts, Auth keys, Audit log, Settings and Import from Atera (most are for System Administrators).
+
+**Tabs at the top** of a section show its pages, for example Automation has Scripts, Patch Management and Software; Docs has IT Documentation, Knowledge Base, Passwords and Assets; Tickets has Tickets and Help Desk.
+
+**The top bar** has:
+- **Search** (Ctrl+K, or ⌘K on a Mac): jump to any customer, device, ticket or page.
+- **Ask the Commander**: ask questions in plain words or ask it to do something.
+- **?**: this Help center.
+- **+ New**: a ticket, a remote support session, a customer, a document, a script or a contract.
+- **Your initials**: change your password or sign out.
+
+**Quick access** in the left menu is your own list of pinned pages: open a page and click **+** next to Quick access.`),
+
+  A('search-quick-access', 'Search (Ctrl+K) and Quick access', 'all', 'search find jump ctrl k command palette pin favorite bookmark quick access shortcut', `
+**Search**: press **Ctrl+K** (⌘K on a Mac) anywhere, or click the search box in the top bar. Type part of a customer name, a device name, an IP address, a signed-in user, a ticket number (like 1042) or words from a ticket subject, or the name of a page. Use ↑ ↓ and Enter to open.
+
+**Quick access** is your own list in the left menu:
+1. Open the page you want (a customer, a device tab, a ticket view, a report…).
+2. Click **+** next to "Quick access" and confirm the name.
+3. Click **✎** to rename, reorder or remove links, or paste the address of any page.
+Your list is saved to your account, so it follows you to any computer.`),
+
+  A('user-types', 'User types: System Administrator, Technician, Customer Administrator, Member', 'all', 'roles permissions user types team admin technician system administrator customer administrator member access who can', `
+- **System Administrator**: everything, including Billing, Settings, SLAs & Contracts, Import from Atera, the Team, and deleting customers.
+- **Technician**: runs every customer (devices, tickets, alerts, scripts, patches, software, documentation, passwords, reports, adding customers and their people) but not billing, settings or the team.
+- **Customer Administrator**: manages their own company (contacts, portal access, devices, settings). Usually the primary contact.
+- **Member**: their own devices and tickets.
+
+**To add staff** (System Administrators): Admin → **Team** → enter the email, choose Technician or System Administrator, **Add**. They get a temporary password (emailed if email is set up).
+**To give a customer's contact a login**: open the customer → **Contacts** → ⋯ next to the contact → **Give portal access…** → choose Member or Customer Administrator.`),
+
+  A('customers', 'Customers', 'staff', 'customer add new company client organization tabs more contacts logo address phone', `
+**Add a customer**: **+ New → Customer** (or Customers → Add). Enter the name; it gets its own private network range.
+
+**A customer's page** shows its name, phone and address (click "+ Add phone and address"), service switches (VPN, Remote, Backup, Network scan and add-ons), **Download installer**, and **+ New ticket**.
+Tabs: Overview, Devices, Assets, Tickets, Alerts, Documentation, Contacts, and **More ▾** (VPN, Remote, Software, Knowledge, Passwords, Backup, Patches, Network, Antivirus, Device Security, Settings).
+
+The **Overview** shows devices online, open alerts, tickets, backups, what needs attention, open tickets, and the **Contract & SLA**. Click the logo square to add the customer's logo.`),
+
+  A('contacts', 'Contacts and portal access', 'staff', 'contacts people users phone email portal login access customer administrator member primary email tickets', `
+Each customer's people are its **Contacts** (customer page → Contacts): first and last name, email, phone, extension, mobile, title, department, location, notes, and flags (primary, billing, VIP).
+
+- **Add**: Contacts → **+ Add contact**. Tick "Portal access" to give them a login at the same time.
+- **Portal access later**: ⋯ → **Give portal access…** → Member (own devices and tickets) or Customer Administrator (manages the company).
+- **Reset a password** or **Remove portal access** from ⋯.
+
+**Tickets by email** are accepted only from contacts (and logins and technicians) when "Only contacts can open tickets by email" is on (Settings → Ticket email). Others get a reply saying they don't have permission and should contact their administrator.`),
+
+  A('install-agent', 'Adding devices (the agent and the Windows installer)', 'all', 'install agent add device msi installer deploy windows linux mac computer enroll gpo intune silent', `
+**Windows**: open the customer → **Download installer** (or Devices → + Add device). It's a ready-made .msi for that customer: double-click it on the PC as an administrator, or deploy it silently with \`msiexec /i <file>.msi /qn\` (Group Policy, Intune or another RMM). The PC appears under the customer's Devices a few minutes later.
+
+The installer card also chooses which **services new devices start with** (VPN, Remote, Backup…). Each service that is on is billed.
+
+**Linux and Mac**: Devices → **+ Add device** shows the one-line install command with the customer's key.
+
+Agents update themselves when a new version is on the server.`),
+
+  A('devices', 'The Devices page', 'staff', 'devices list computers columns totals filter status patches reboot last logged in actions', `
+**Devices** lists every customer's devices with totals at the top (devices, online, and how many have each service).
+Columns: device, customer, services, IP, agent version, **last logged in**, alerts, **patches** waiting, **reboot** pending, last seen, and **Actions ▾**.
+Filters: customer, status (online, offline, with alerts, patches available, reboot pending, no agent) and search (name, IP, OS, user).
+
+Click a device to open its **device page**. **Actions ▾** runs a script, restarts, shuts down, restarts in Safe Mode with Networking, or cancels a pending restart.`),
+
+  A('device-page', 'The device page and its tabs', 'staff', 'device page tabs overview software scripts console powershell cmd services files event viewer registry activity domain ip reboot', `
+Click any device to open its page. **Actions ▾** at the top runs scripts and power actions.
+- **Overview**: machine name, domain, public and private IP, VPN IP, last login, last reboot, status, OS, agent version, date added, patches, restart pending; **Alerts** (acknowledge, resolve, forward); **Activity log** (technician actions, scripts, remote sessions, alerts, sign-ins); **Settings** (services, name, tags, VPN).
+- **Software**: what's installed (search, export CSV); on Windows also **Install from repository**.
+- **Scripts**: run a library script or a one-off; this device's runs.
+- **Console**: PowerShell or CMD (Bash on Linux/Mac), one command at a time, running as SYSTEM/root. The folder carries over between commands.
+- **Services**: start, stop, restart, change startup type.
+- **Files**: browse, upload (drag and drop), download files or whole folders (zip), new folder, rename, delete.
+- **Event viewer** (Windows) / **Logs** (Linux): filter by log, level, time, source, event ID, text.
+- **Registry** (Windows): browse, edit values of every type, new/delete keys, export .reg.
+Everything is recorded in the device's history and the audit log.`),
+
+  A('device-actions', 'Restart, shut down, Safe Mode', 'staff', 'restart reboot shutdown shut down safe mode networking cancel power', `
+On the Devices page (or a device page) click **Actions ▾**:
+- **Restart…** / **Shut down…**: choose when (now, which waits 15 seconds, or in 1, 5, 15 or 60 minutes) and the message shown on the screen (Windows).
+- **Restart in Safe Mode with Networking…** (Windows): only the next start is in Safe Mode; any restart after that goes back to normal Windows.
+- **Cancel pending restart or shutdown**: stops a countdown (including one from Windows Update).
+If the device is offline, the action waits until it comes back (up to a day).`),
+
+  A('tickets', 'Tickets', 'all', 'tickets ticket create new assign status priority time entry timer merge reply internal note views filter help desk', `
+**New ticket**: **+ New → Ticket** (or + Ticket on the Tickets page). Choose the customer, contact, device, subject, description, type, impact, priority, group, due date and assignee; you can log work time and attach files.
+
+**The ticket list** has views (All active, My tickets, Unassigned, Unread, Waiting on customer, Overdue, SLA at risk, SLA breached, Resolved & closed…), filters, search, and saved views. Change technician, priority and status right in the row; tick tickets for bulk delete, assign, status, priority or merge.
+
+**On a ticket**: reply to the customer, or add an **internal note** (technicians only). The **timer** keeps time per technician; pausing it opens a time entry. **Time entries** (newest on top) can be billable at a labor rate.
+
+Customers can open tickets in the portal, by email (if set up) and from "Request support" on the tray icon.`),
+
+  A('ticket-statuses', 'Ticket statuses', 'sysadmin', 'ticket status statuses custom add rename color waiting scheduled on hold', `
+Admin → **Settings** → **Ticket statuses** (System Administrators).
+- Rename and recolor any status; reorder with ↑ ↓.
+- **+ Add status**, then choose what it **counts as**: Open, In progress, Waiting on customer, Resolved or Closed. That decides whether tickets are active, reopen when the customer replies, and close on their own.
+- Delete your own statuses (their tickets show what they counted as). The five built-in ones can't be deleted.
+Click **Save statuses**.`),
+
+  A('sla', 'SLAs (service level agreements)', 'staff', 'sla service level response resolution target business hours breach at risk paused priority', `
+Admin → **SLAs & Contracts** → **SLA policies** (System Administrators set them up).
+A policy has **when the clock runs** (business hours with time zone, days, hours and holidays, or 24×7), a **first response** and **resolution** target for each priority, whether to **pause while waiting on the customer**, and when tickets become **at risk** (default 75% of the time).
+
+A customer's tickets follow the SLA of its **active contract**, or the **default policy**.
+- *First response* = the first public reply or status change by a technician.
+- *Resolution* = working time while Open or In progress, until resolved.
+The ticket list's **SLA** column shows time left, at risk, breached, paused or met; views **SLA at risk** and **SLA breached** list them. Customers never see SLA data.`),
+
+  A('contracts', 'Contracts', 'sysadmin', 'contract contracts managed services retainer block hours time materials project fixed fee renewal overage msp agreement', `
+Admin → **SLAs & Contracts** → **Contracts** → **+ New contract** (System Administrators).
+Types:
+- **Managed services**: monthly fee, per device, per user; labor included (unlimited, or cap the hours); overage rate.
+- **Monthly retainer**: monthly fee with hours included each month; overage rate.
+- **Block of hours**: prepaid hours over the term, billed once when it starts; overage rate.
+- **Time & materials**: break-fix, billed at the labor rates.
+- **Fixed-fee project**: one fee, optional hours budget.
+Each has an SLA policy, start and end dates, auto-renewal, a warning before it ends, and notes. The list shows value, **hours used**, and status (Ends in N days, Expired…).
+**Billing** adds the fees, credits covered labor, and bills overage at the contract rate.`),
+
+  A('billing', 'Billing', 'sysadmin', 'billing invoice prices labor rates monthly export csv services cost', `
+Admin → **Billing** (System Administrators).
+- **The monthly bill** per customer: each service (VPN, Remote, Backup, Network scan, add-ons) at the month's busiest day count, backup storage, billable **labor** from ticket time entries, and **contract** lines (fees, covered labor, overage).
+- **Prices**: the price of each service, add-ons, and **labor rates** (the first is the default for time entries). Special prices per customer.
+- **Export CSV** for your accounting system.`),
+
+  A('alerts', 'Alerts and monitoring', 'staff', 'alerts alert monitoring cpu disk memory offline service acknowledge resolve forward email ticket threshold', `
+**Alerts** lists every open alert across customers (filter by customer and severity). For each: **Acknowledge**, **Resolve**, **Ticket** (opens a ticket for it), and **Forward** (email it to the customer's contacts or any address).
+Alerts come from the agent's health reports: offline devices, CPU, memory, disk space, temperature, watched services, antivirus, backup failures and network devices.
+Thresholds (CPU, memory, disk, temperature, services, antivirus) are set per customer on the customer's **Alerts** tab.
+A device's alerts also show on its **Overview**.`),
+
+  A('scripts', 'Scripts and automations', 'staff', 'scripts script run powershell batch bash automation schedule library one-off arguments', `
+Automation → **Scripts**.
+- **The library**: PowerShell, Batch and Bash scripts (built-in SBS ones and your own). Add or edit scripts with a name, category, description, default arguments and time limit.
+- **Run**: pick a script → choose customers or devices → Run. Or **Type a one-off script**. Results (output and exit code) appear under Runs.
+- **Automations**: run a script on a schedule (daily, weekly, monthly, in each customer's time zone), or once on every **new device** when it first checks in.
+From a device: device page → **Scripts**, or **Actions ▾ → Run a script…**.`),
+
+  A('patches', 'Patch management', 'staff', 'patch patches windows update updates winget apps install scan reboot policy schedule security critical', `
+Automation → **Patch Management** (all customers) or a customer's **Patches** tab.
+- **Devices**: each Windows device's missing security, critical and other updates, apps with updates (winget), restart pending, last scan and install.
+- Tick devices → **Scan now** or **Install updates…** (choose categories, apps, and reboot: never, if needed, always).
+- **Automatic patching**: per customer, choose days and time, categories, apps, and reboot behavior.
+- **History** of installs.`),
+
+  A('software', 'Software repository', 'staff', 'software repository install deploy package msi exe winget uninstall', `
+Automation → **Software** (global or per customer).
+- **Add software**: upload an installer (.msi, .exe, .msix, .ps1, .zip), give a download link, or use a **winget** package ID. Set install arguments (silent defaults are filled in) and an uninstall command.
+- **Install**: on the package → Install → choose customers or devices. Or from a device: device page → **Software → Install from repository**.
+- Each install shows its result per device.`),
+
+  A('documentation', 'IT Documentation (templates)', 'staff', 'documentation docs it glue template templates network internet firewall wifi microsoft 365 servers active directory vendor expiration', `
+Docs → **IT Documentation** (all customers) or a customer's **Documentation** tab.
+**Using a template for a customer**: open the customer → **Documentation** → click a template on the left (or **+ add** on the overview) → **+ New …** → fill in the form → Save.
+- **Secret** fields (Wi-Fi keys, admin passwords) are encrypted.
+- **Link** fields connect the document to devices, assets, passwords, contacts or other documents.
+- **Date** fields feed **Expirations** (renewals, domains, licenses).
+**Manage templates** changes fields or adds your own templates (they apply to every customer). Documents keep a revision history.`),
+
+  A('knowledge-base', 'Knowledge Base', 'all', 'knowledge base kb article how to guide procedure', `
+Docs → **Knowledge Base** for articles shared with every customer, or a customer's **Knowledge** tab for theirs. Write articles with headings, lists, links and attachments. Customers see articles shared with them in their portal.`),
+
+  A('passwords', 'Password vault', 'staff', 'password vault passwords credentials secret lastpass unlock export', `
+Docs → **Passwords** (global) or a customer's **Passwords** tab.
+- **Unlock** the vault with your own password; it locks again after a while.
+- Add entries (name, username, password, URL, notes), reveal or copy passwords; every view is logged.
+- **Export** is for System Administrators only.
+Ask the Commander never shows passwords: open the vault instead.`),
+
+  A('assets', 'Assets and inventory', 'staff', 'assets inventory hardware stock warranty serial cost', `
+Docs → **Assets** (all customers) or a customer's **Assets** tab: hardware and inventory with type, status (in stock, ordered, in use…), serial number, quantity, cost, sell price, warranty, folder, customer and linked device. Custom fields and types are configurable. Export to CSV.`),
+
+  A('reports', 'Reports', 'staff', 'reports report custom writer inventory health tickets time summary export', `
+**Reports** has ready-made reports (inventory, patch and backup health, tickets and time, customer summary) and the **custom report writer**: choose a dataset (devices, tickets, time, alerts, patches, backups, sessions, scripts, assets, customers, people, antivirus, network, audit), pick columns, filters, grouping and totals, save it, and export to CSV.`),
+
+  A('backup', 'Backup', 'staff', 'backup backups restore snapshot storage s3 schedule files', `
+A customer's **Backup** tab (under More ▾): backup plans (folders, schedule, retention), each device's runs and snapshots; browse a snapshot and download files. **Back up now** runs immediately.
+Backup storage (S3-compatible) is set by a System Administrator in Admin → **Settings**.`),
+
+  A('vpn-remote', 'VPN, remote desktop and Help Desk', 'staff', 'vpn remote desktop rdp screen sharing help desk quick support code routes access rules sites', `
+- **VPN** (customer → More ▾ → VPN): each customer has its own private network. **Sites & routes** approve subnet routes; **Access rules** control who reaches what.
+- **Remote** (customer → More ▾ → Remote): remote desktop and screen sharing to the customer's devices with Remote on.
+- **Help Desk** (Tickets → Help Desk, or **+ New → Remote support session**): give a customer a 9-digit code; they enter it at /support and run SBS Quick Support so you can see their screen, even without the agent.`),
+
+  A('network', 'Network scan and topology', 'staff', 'network scan topology map discovery snmp devices switches printers', `
+A customer's **Network** tab: devices found on the site's network (by a device with **Network scan** on), their status and type, alerts for new devices, and the **topology map** (switches and what's connected where, from SNMP and the gateway).`),
+
+  A('email-setup', 'Ticket email (Postmark)', 'sysadmin', 'email postmark smtp inbound outbound ticket email forward alerts notifications from address', `
+Admin → **Settings** → **Ticket email** (System Administrators). Command Center sends and receives email through Postmark:
+1. In Postmark, create a server and verify your sending domain or From address (e.g. support@yourcompany.com).
+2. Paste the **Server API token** and the **From address**; send a test.
+3. For tickets by email, set Postmark's inbound webhook to the address shown, and forward your support mailbox to the inbound address.
+Email is needed for ticket notifications, emailed temporary passwords, and forwarding alerts.`),
+
+  A('atera-import', 'Import from Atera', 'sysadmin', 'atera import migrate customers contacts tickets', `
+Admin → **Import from Atera** (System Administrators): enter your Atera API key, preview, and import customers, their contacts, devices and tickets (with comments). It's safe to run again: records are matched to what was imported before.`),
+
+  A('admin', 'Admin: Team, Auth keys, Audit log, Settings', 'staff', 'admin settings auth keys audit log team', `
+- **Team** (System Administrators): add staff as Technician or System Administrator; reset passwords.
+- **Auth keys**: keys that enroll devices into your own organization.
+- **Audit log**: who did what, when.
+- **Settings** (System Administrators): provider settings, ticket email, ticket statuses, backup storage, and the AI key for Ask the Commander.`),
+
+  A('commander', 'Ask the Commander (AI assistant)', 'all', 'commander ai assistant ask question chat help claude anthropic key', `
+**Ask the Commander** (top bar) answers questions in plain words and can look things up or do things for you:
+- *How do I…?* ("How do I give a contact portal access?")
+- *Look up information* ("Which of Acme's devices need a restart?", "What's breached its SLA today?", "Show me ticket 1042")
+- *Do something*: it proposes the action (open a ticket, change a status, acknowledge an alert, restart a device, run a script) and does it only when you click **Confirm**.
+It only sees what you're allowed to see, and it never shows passwords.
+
+**Setting it up** (System Administrators): Admin → **Settings** → **Ask the Commander**: paste an Anthropic API key (from console.anthropic.com), choose the model, and turn it on.`),
+];
+
+function visible(user) {
+  return ARTICLES.filter((a) => a.who === 'all' || (a.who === 'staff' && user.staff) || (a.who === 'sysadmin' && (user.sysadmin || user.staff)));
+}
+function search(list, q, n = 3) {
+  const words = String(q || '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1);
+  if (!words.length) return list.slice(0, n);
+  return list.map((a) => {
+    const t = a.title.toLowerCase(), k = a.keywords, b = a.body.toLowerCase();
+    let score = 0;
+    for (const w of words) score += (t.includes(w) ? 6 : 0) + (k.includes(w) ? 4 : 0) + Math.min(3, b.split(w).length - 1);
+    return { a, score };
+  }).filter((x) => x.score > 0).sort((x, y) => y.score - x.score).slice(0, n).map((x) => x.a);
+}
+
+function install({ route, requireUser, providerRole }) {
+  const who = (u) => ({ staff: !!u.is_superadmin || !!providerRole(u), sysadmin: !!u.sysadmin });
+  route('GET', '/api/help', ({ req, url }) => {
+    const u = requireUser(req);
+    const list = visible(who(u));
+    const q = url.searchParams.get('q');
+    return { articles: (q ? search(list, q, 10) : list).map(({ id, title, who: w, body }) => ({ id, title, who: w, body })) };
+  });
+}
+
+module.exports = { install, ARTICLES, visible, search };
