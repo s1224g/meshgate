@@ -243,7 +243,7 @@ Out-J @{ path = ${psq(p)}; keys = @($all | Select-Object -First 3000); total = $
       const kind = String(a.kind || '');
       if (!REG_KINDS.includes(kind)) throw new Error('choose a type');
       const name = clean(a.name || '', 255);
-      return { shell: 'powershell', body: `${PS_HEAD}\nNew-ItemProperty -LiteralPath ${psq(`Registry::${p}`)} -Name ${psq(name || '(default)')} -PropertyType ${kind} -Value ${regLiteral(kind, a.value)} -Force | Out-Null\nOut-J @{ ok = $true }` };
+      return { shell: 'powershell', body: `${PS_HEAD}\nNew-ItemProperty -LiteralPath ${psq(`Registry::${p}`)} -Name ${psq(name || '(default)')} -PropertyType ${kind} -Value (${regLiteral(kind, a.value)}) -Force | Out-Null\nOut-J @{ ok = $true }` };
     }
     if (op === 'reg.deleteValue') return { shell: 'powershell', body: `${PS_HEAD}\nRemove-ItemProperty -LiteralPath ${psq(`Registry::${p}`)} -Name ${psq(clean(a.name || '', 255) || '(default)')}\nOut-J @{ ok = $true }` };
     if (op === 'reg.newKey') {
