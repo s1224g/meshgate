@@ -2204,6 +2204,42 @@ async function allDevicesPage(main, t) {
   draw();
 }
 
+// Forward an alert by email: the customer's contacts and/or typed addresses.
+async function forwardAlertModal(tid, customer, a) {
+  const err = h('div');
+  const d = await api('GET', `/api/t/${tid}/contacts`).catch(() => ({ contacts: [] }));
+  const people = d.contacts.filter((c) => c.email);
+  const boxes = new Map();
+  let q = '';
+  const listEl = h('div', { class: 'tp-list fwd-list' });
+  const fill = () => listEl.replaceChildren(...(people.filter((c) => !q || `${c.name} ${c.email} ${c.title || ''}`.toLowerCase().includes(q)).map((c) => {
+    const box = boxes.get(c.email) || h('input', { type: 'checkbox', value: c.email });
+    boxes.set(c.email, box);
+    return h('label', { class: 'tp-row fwd-row' }, box, h('span', { style: 'flex:1;min-width:0' }, h('b', {}, c.name || c.email), c.primary ? h('span', { class: 'chip ok', style: 'margin-left:6px' }, 'primary') : null,
+      h('div', { class: 'sub' }, [c.email, c.title].filter(Boolean).join(' · '))));
+  })));
+  fill();
+  const search = h('input', { type: 'search', placeholder: `Search ${people.length} contacts` });
+  search.addEventListener('input', () => { q = search.value.toLowerCase(); fill(); });
+  const other = h('input', { type: 'text', placeholder: 'name@example.com, another@example.com' });
+  const note = h('textarea', { rows: 3, placeholder: 'Optional: a note at the top of the email' });
+  const send = action(async () => {
+    const to = [...[...boxes.values()].filter((b) => b.checked).map((b) => b.value), ...other.value.split(/[,;\s]+/).filter(Boolean)];
+    const r = await api('POST', `/api/t/${tid}/alerts/${a.id}/forward`, { to, note: note.value });
+    closeModal();
+    toast(`Alert sent to ${r.sent.join(', ')}${r.failed.length ? ` · couldn't send to ${r.failed.join(', ')}` : ''}`);
+  }, err);
+  openModal('Forward alert',
+    h('div', { class: 'fwd-alert' }, h('span', { class: `chip ${a.severity === 'critical' ? 'bad' : 'warn'}` }, a.severity === 'critical' ? 'Critical' : 'Warning'), ' ', h('b', {}, a.message),
+      h('div', { class: 'sub' }, `${a.nodeName || ''}${a.nodeName ? ' · ' : ''}${customer}`)),
+    err,
+    h('div', { class: 'field' }, h('label', {}, `${customer} contacts`),
+      people.length ? [people.length > 6 ? search : null, listEl] : h('div', { class: 'sub' }, 'This customer has no contacts with an email address yet.')),
+    h('div', { class: 'field' }, h('label', {}, 'Other email addresses'), other, h('div', { class: 'hint' }, 'Separate several with commas.')),
+    h('div', { class: 'field' }, h('label', {}, 'Note'), note),
+    h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: send }, 'Send')));
+}
+
 // ---------- every open alert (provider staff) ----------
 const alUI = { customer: '', sev: '' };
 async function allAlertsPage(main, t) {
@@ -2230,7 +2266,8 @@ async function allAlertsPage(main, t) {
         h('td', { style: 'white-space:nowrap;text-align:right' },
           !a.ackedBy && h('button', { class: 'sm', onclick: act(a, 'ack') }, 'Acknowledge'),
           h('button', { class: 'sm', style: 'margin-left:6px', onclick: act(a, 'resolve') }, 'Resolve'),
-          h('button', { class: 'sm ghost', style: 'margin-left:6px', title: 'Open a ticket for this alert', onclick: action(async () => { const k = await api('POST', `/api/t/${a.tenantId}/alerts/${a.id}/ticket`, {}); toast(`Ticket #${k.number} opened`); }) }, 'Ticket'))))))
+          h('button', { class: 'sm ghost', style: 'margin-left:6px', title: 'Open a ticket for this alert', onclick: action(async () => { const k = await api('POST', `/api/t/${a.tenantId}/alerts/${a.id}/ticket`, {}); toast(`Ticket #${k.number} opened`); }) }, 'Ticket'),
+          h('button', { class: 'sm ghost', style: 'margin-left:6px', title: 'Email this alert to someone', onclick: () => forwardAlertModal(a.tenantId, a.customer, { ...a, nodeName: a.machine }) }, 'Forward'))))))
       : h('div', { class: 'empty' }, d.alerts.length ? 'No alerts match.' : 'No open alerts at any customer. 🎉'));
   };
   cust.addEventListener('change', draw); sev.addEventListener('change', draw);
@@ -6298,7 +6335,8 @@ async function devOverview(body, t, n, admin) {
           h('div', { class: 'sub' }, `${a.rule} · opened ${ago(a.openedAt)}`, a.resolvedAt ? ` · resolved ${ago(a.resolvedAt)}${a.resolvedBy ? ` by ${a.resolvedBy}` : ''}` : a.ackedAt ? ` · acknowledged by ${a.ackedBy} ${ago(a.ackedAt)}` : '')),
         !a.resolvedAt && canAct ? h('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' },
           !a.ackedAt ? h('button', { class: 'sm', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/ack`); toast('Acknowledged'); render(); }) }, 'Acknowledge') : null,
-          h('button', { class: 'sm', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/resolve`); toast('Resolved'); render(); }) }, 'Resolve')) : null));
+          h('button', { class: 'sm', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/resolve`); toast('Resolved'); render(); }) }, 'Resolve'),
+          h('button', { class: 'sm ghost', onclick: () => forwardAlertModal(t.id, t.name, { ...a, nodeName: n.name }) }, 'Forward')) : null));
     alertsCard = h('div', { class: 'card' }, h('h3', {}, `Alerts${open.length ? ` (${open.length} open)` : ''}`),
       open.length ? open.map(alertRow) : h('div', { class: 'okline' }, '✓ No open alerts'),
       done.length ? h('details', { style: 'margin-top:10px' }, h('summary', { class: 'sub' }, `Resolved in the last 7 days (${done.length})`), done.map(alertRow)) : null);

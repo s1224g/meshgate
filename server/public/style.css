@@ -988,3 +988,7 @@ td .bar span { display: block; height: 100%; background: var(--accent); }
 .dev-activity .drow { display: grid; grid-template-columns: 120px 82px 1fr auto; }
 .dev-when { white-space: nowrap; }
 .dev-what { white-space: normal; overflow-wrap: anywhere; }
+.fwd-list { max-height: 34vh; }
+.fwd-row { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.fwd-row input { margin-top: 3px; width: auto; }
+.fwd-alert { background: var(--soft); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; }

@@ -178,3 +178,25 @@ test('new accounts and password resets get their temporary password by email', a
   assert.ok(q.data.tempPassword && !q.data.emailed);
   assert.equal(sent.length, n);
 });
+
+test('an alert can be forwarded to contacts and typed addresses; customers\' members cannot', async () => {
+  app.db.run(`INSERT INTO mon_alerts (id, tenant_id, node_id, node_name, rule, key, severity, message, opened_at, updated_at) VALUES ('alr_fwd', ?, NULL, 'front-pc', 'disk', 'disk:C:', 'critical', 'Disk C: is 97% full', ?, ?)`, acme, Date.now(), Date.now());
+  await owner.post(`/api/t/${acme}/contacts`, { firstName: 'Office', lastName: 'Manager', email: 'office@acme-dental.com' });
+  assert.equal((await owner.post(`/api/t/${acme}/alerts/alr_fwd/forward`, { to: [] })).status, 400);
+  assert.equal((await owner.post(`/api/t/${acme}/alerts/alr_fwd/forward`, { to: ['not-an-email'] })).status, 400);
+  assert.equal((await owner.post(`/api/t/${acme}/alerts/nope/forward`, { to: ['a@b.com'] })).status, 404);
+  const n = sent.length;
+  const r = await owner.post(`/api/t/${acme}/alerts/alr_fwd/forward`, { to: ['office@acme-dental.com', 'Tech@Partner.com', 'office@acme-dental.com'], note: 'Please clear some space.' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.deepEqual(r.data.sent, ['office@acme-dental.com', 'tech@partner.com'], 'deduplicated, lower-cased');
+  const mails = sent.slice(n);
+  assert.equal(mails.length, 2);
+  assert.equal(mails[0].Subject, '[Critical] front-pc: Disk C: is 97% full');
+  assert.match(mails[0].TextBody, /Please clear some space\./);
+  assert.match(mails[0].TextBody, /Customer:\s+Acme Dental/);
+  assert.match(mails[0].TextBody, /https:\/\/command\.example\.com\/#\/t\/.+\/alerts/);
+  assert.ok(app.db.get("SELECT 1 FROM audit WHERE action = 'alert.forward' AND detail LIKE '%tech@partner.com%'"), 'audited');
+  const clerkPw = (await owner.post(`/api/t/${acme}/members`, { email: 'clerk2@acme.com', role: 'member', sendEmail: false })).data.tempPassword;
+  const clerk = await login('clerk2@acme.com', clerkPw);
+  assert.equal((await clerk.post(`/api/t/${acme}/alerts/alr_fwd/forward`, { to: ['x@y.com'] })).status, 403, 'members cannot forward');
+});
