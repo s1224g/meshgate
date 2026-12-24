@@ -5,6 +5,7 @@
  * Windows (PowerShell, as SYSTEM, every user profile) and Linux / Mac (Bash, as root).
  * Files that are in use are skipped, never forced.
  */
+const crypto = require('node:crypto');
 const MARK = '@@MGJ@@';
 
 // key, label, description, ticked by default, warning (shown in amber), group
@@ -136,9 +137,24 @@ ${REG_PS}
 ${tail}`;
 }
 
-function winScript(mode, keys) {
+function winScript(mode, keys, progressUrl = '') {
   return `$ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$mgUrl = '${progressUrl}'
+$mgLast = [datetime]::MinValue
+# Progress for the page: each step's start and end, and every 2 seconds while deleting files.
+function Report($i, $k, $done, $total, $end, $secs) {
+  if (-not $mgUrl) { return }
+  if (-not $end -and $done -gt 0 -and ((Get-Date) - $script:mgLast).TotalSeconds -lt 2) { return }
+  $script:mgLast = Get-Date
+  $b = '{"i":' + $i + ',"key":"' + $k + '","done":' + [int64]$done + ',"total":' + [int64]$total + ',"end":' + $(if ($end) { 'true' } else { 'false' }) + ',"secs":' + [int64][math]::Round([double]$secs) + '}'
+  try {
+    $rq = [Net.WebRequest]::Create($mgUrl); $rq.Method = 'POST'; $rq.ContentType = 'application/json'; $rq.Timeout = 5000
+    $by = [Text.Encoding]::UTF8.GetBytes($b); $rq.ContentLength = $by.Length
+    $st = $rq.GetRequestStream(); $st.Write($by, 0, $by.Length); $st.Close(); $rq.GetResponse().Close()
+  } catch { }
+}
 $mode = '${mode}'
 $want = @(${keys.map((k) => `'${k}'`).join(',')})
 $day = (Get-Date).AddHours(-24)
@@ -176,8 +192,12 @@ $sys = $env:SystemDrive.TrimEnd(':')
 function Disks { @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { [ordered]@{ drive = $_.DeviceID; size = [int64]$_.Size; free = [int64]$_.FreeSpace } }) }
 $before = (Get-PSDrive $sys).Free
 $out = @()
-foreach ($k in $want) {
+for ($i = 0; $i -lt $want.Count; $i++) {
+  $k = $want[$i]
   if (-not $cats.Contains($k)) { continue }
+  $sw = [Diagnostics.Stopwatch]::StartNew(); $n0 = $out.Count
+  Report $i $k 0 0 $false 0
+  do {
   $files = @(& $cats[$k])
   if ($mode -eq 'analyze') {
     if ($k -eq 'regfix') { $ri = RegIssues; $out += [ordered]@{ key = $k; bytes = 0; files = $ri.Count; issues = $ri.Count }; continue }
@@ -213,9 +233,11 @@ foreach ($k in $want) {
     $out += [ordered]@{ key = $k; freed = [int64]($sz - $left); files = $files.Count; skipped = 0; note = '' }
     continue
   }
+  $c = 0
   foreach ($f in $files) {
-    $len = $f.Length
+    $len = $f.Length; $c++
     try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; $freed += $len; $n++ } catch { $skipped++ }
+    Report $i $k $c $files.Count $false 0
   }
   if ($k -eq 'wucache') { Start-Service bits, wuauserv }
   if ($k -eq 'dns') { Clear-DnsClientCache; $note = 'DNS cache flushed' }
@@ -228,13 +250,18 @@ foreach ($k in $want) {
   if ($k -eq 'winold') { foreach ($w in (Join-Path $env:SystemDrive 'Windows.old'), (Join-Path $env:SystemDrive '$Windows.~BT'), (Join-Path $env:SystemDrive '$Windows.~WS')) { Remove-Item -LiteralPath $w -Recurse -Force } }
   if ($skipped) { $note = "$skipped in use, skipped" }
   $out += [ordered]@{ key = $k; freed = $freed; files = $n; skipped = $skipped; note = $note }
+  } while ($false)
+  if ($out.Count -gt $n0) { $out[-1].secs = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+  Report $i $k $files.Count $files.Count $true $sw.Elapsed.TotalSeconds
 }
 '${MARK}' + (ConvertTo-Json -InputObject ([ordered]@{ mode = $mode; items = @($out); disks = (Disks); systemFreeBefore = [int64]$before; systemFreeAfter = [int64](Get-PSDrive $sys).Free }) -Compress -Depth 4)`;
 }
 
-function nixScript(mode, keys) {
+function nixScript(mode, keys, progressUrl = '') {
   return `#!/bin/bash
 export LC_ALL=C
+mg_url='${progressUrl}'
+report() { [ -n "$mg_url" ] && command -v curl >/dev/null && curl -s -m 5 -o /dev/null -X POST -H 'content-type: application/json' -d "{\\"i\\":$1,\\"key\\":\\"$2\\",\\"done\\":0,\\"total\\":0,\\"end\\":$3,\\"secs\\":$4}" "$mg_url"; true; }
 mode='${mode}'
 want='${keys.join(' ')}'
 homes() { for d in /home/* /root /Users/*; do [ -d "$d" ] && echo "$d"; done; }
@@ -273,15 +300,18 @@ clean() {
 free_kb() { df -Pk / | awk 'NR==2 {print $4}'; }
 before=$(free_kb)
 items=''
+i=0
 for k in $want; do
+  t0=$(date +%s); report $i $k false 0
   kb=$(measure $k); kb=\${kb:-0}
   if [ "$mode" = analyze ]; then
-    items="$items{\\"key\\":\\"$k\\",\\"bytes\\":$((kb * 1024)),\\"files\\":null},"
+    items="$items{\\"key\\":\\"$k\\",\\"bytes\\":$((kb * 1024)),\\"files\\":null,\\"secs\\":$(( $(date +%s) - t0 ))},"
   else
     note=''; clean $k; after=$(measure $k); after=\${after:-0}
     freed=$(( (kb - after) * 1024 )); [ $freed -lt 0 ] && freed=0
-    items="$items{\\"key\\":\\"$k\\",\\"freed\\":$freed,\\"files\\":null,\\"skipped\\":0,\\"note\\":\\"\${note//\\\\/}\\"},"
+    items="$items{\\"key\\":\\"$k\\",\\"freed\\":$freed,\\"files\\":null,\\"skipped\\":0,\\"note\\":\\"\${note//\\\\/}\\",\\"secs\\":$(( $(date +%s) - t0 ))},"
   fi
+  report $i $k true $(( $(date +%s) - t0 )); i=$((i + 1))
 done
 disks=$(df -Pk -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null || df -Pk)
 dj=$(echo "$disks" | awk 'NR>1 && $1 ~ /^\\// {printf "{\\"drive\\":\\"%s\\",\\"size\\":%.0f,\\"free\\":%.0f},", $6, $2*1024, $4*1024}')
@@ -299,8 +329,51 @@ function parse(output) {
   } catch { return null; }
 }
 
+// Expected seconds per step, for the progress bar's time left (before this device has a history).
+const SLOW = { optimize: 300, sfc: 1500, compstore: 600, chkdsk: 90, winold: 180, regfix: 20, spooler: 5, dns: 1, delivery: 10, wucache: 15, autoremove: 60, trim: 30, journal: 5, pkgcache: 5 };
+const FIXED = ['optimize', 'sfc', 'compstore', 'chkdsk', 'regfix', 'spooler', 'dns', 'autoremove', 'trim', 'journal', 'pkgcache'];
+function expected(mode, key, lastAnalyze, lastClean) {
+  const was = (r) => (r?.items || []).find((i) => i.key === key);
+  if (mode === 'analyze') {
+    const a = was(lastAnalyze);
+    if (a && a.secs > 0) return Math.max(1, a.secs);
+    return key === 'regfix' ? 15 : ['usertemp', 'browsercache', 'teams', 'recycle', 'winold'].includes(key) ? 4 : 2;
+  }
+  const c = was(lastClean);
+  if (FIXED.includes(key) && c && c.secs > 0) return Math.max(1, c.secs); // learned on this device
+  if (SLOW[key]) return SLOW[key];
+  const a = was(lastAnalyze);
+  return a && a.files != null ? Math.max(2, Math.round(2 + a.files / 300)) : 8; // deleting ~300 files a second
+}
+// Where a run is: percent, time left, and each step.
+function progressOf(row, now = Date.now()) {
+  const steps = JSON.parse(row.steps), st = JSON.parse(row.state || '{}');
+  const total = steps.reduce((a, x) => a + x.w, 0) || 1;
+  const durations = st.durations || {};
+  const view = steps.map((x, i) => ({ key: x.key, label: x.label, state: durations[i] != null ? 'done' : i === st.i ? 'running' : 'todo', secs: durations[i] ?? null }));
+  if (!row.started_at) return { waiting: true, percent: 0, etaSecs: Math.round(total), elapsedSecs: 0, steps: view, current: null };
+  let doneW = 0;
+  steps.forEach((x, i) => { if (durations[i] != null) doneW += x.w; });
+  const cur = st.i != null && durations[st.i] == null ? st.i : null;
+  let partW = 0;
+  if (cur != null) {
+    const w = steps[cur].w, inStep = (now - (st.stepAt || now)) / 1000;
+    const frac = st.total > 0 ? Math.min(0.98, st.done / st.total) : Math.min(0.9, inStep / w);
+    partW = w * frac;
+  }
+  const elapsed = (now - row.started_at) / 1000;
+  const fDone = Math.min(0.99, (doneW + partW) / total);
+  // Scale the estimate by how fast this run is actually going compared to expected.
+  const rate = doneW + partW > 0 && elapsed > 3 ? Math.min(5, Math.max(0.2, elapsed / (doneW + partW))) : 1;
+  return {
+    waiting: false, percent: Math.round(fDone * 100), elapsedSecs: Math.round(elapsed), etaSecs: Math.max(0, Math.round((total - doneW - partW) * rate)), steps: view,
+    current: cur != null ? { i: cur, key: steps[cur].key, label: steps[cur].label, done: st.done || 0, total: st.total || 0 } : null,
+  };
+}
+
 function install(deps) {
-  const { route, db, requireUser, providerRole, HttpError, bad, audit, automation } = deps;
+  const { route, db, cfg, U, requireUser, providerRole, HttpError, bad, audit, automation } = deps;
+  const baseUrl = (req) => cfg?.publicUrl || `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`;
   const tech = (req) => {
     const u = requireUser(req);
     if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'only the provider\'s technicians use Clean up');
@@ -325,24 +398,51 @@ function install(deps) {
     const regScan = d.windows ? pubRun(last(NAME.scan)) : null;
     const regLast = d.windows ? pubRun(db.get(`SELECT * FROM script_runs WHERE node_id = ? AND script_name IN (?,?,?) AND status NOT IN ('queued','sent','running') ORDER BY created_at DESC LIMIT 1`, d.id, NAME.scan, NAME.fix, NAME.restore)) : null;
     const history = db.all("SELECT * FROM script_runs WHERE node_id = ? AND script_name = ? AND status NOT IN ('queued','sent','running') ORDER BY created_at DESC LIMIT 10", d.id, NAME.clean).map(pubRun);
+    let progress = null;
+    if (pending) { const row = db.get('SELECT * FROM cleanup_progress WHERE run_id = ?', pending.id); if (row) progress = progressOf(row); }
+    db.run('DELETE FROM cleanup_progress WHERE created_at < ?', Date.now() - 7 * 86400_000);
     return { windows: d.windows, online: d.online, categories: pub(d.windows ? WIN : NIX), analyze: pubRun(last(NAME.analyze)), clean: pubRun(last(NAME.clean)), history,
       registry: d.windows ? { scan: regScan, last: regLast, backups: regLast?.result?.backups || [] } : null,
-      pending: pending ? { runId: pending.id, kind: Object.keys(NAME).find((k) => NAME[k] === pending.script_name) } : null };
+      pending: pending ? { runId: pending.id, kind: Object.keys(NAME).find((k) => NAME[k] === pending.script_name), progress } : null };
   });
-  const run = (u, d, mode, keys, script) => {
+  const run = (u, d, mode, keys, script, req) => {
     if (d.disabled) throw bad('this device is disabled');
     if (db.get(`SELECT 1 FROM script_runs WHERE node_id = ? AND script_name IN ${IN} AND status IN ('queued','sent','running')`, d.id, ...NAMES)) throw bad('a clean up is already running on this device');
-    const body = script || (d.windows ? winScript(mode, keys) : nixScript(mode, keys));
+    const token = script ? null : crypto.randomBytes(18).toString('base64url');
+    const url = token ? `${baseUrl(req)}/api/agent/v1/cleanup/progress/${token}` : '';
+    const body = script || (d.windows ? winScript(mode, keys, url) : nixScript(mode, keys, url));
     const timeout = mode === 'clean' ? (keys.some((k) => LONG.includes(k)) ? 180 : 30) : 15;
     const out = automation.queue({ id: null, name: NAME[mode], shell: d.windows ? 'powershell' : 'bash', body, timeout_min: timeout }, { nodeIds: [d.id] }, u.name || u.email, null);
     if (!out.runs) throw bad(out.skipped[0]?.why || 'this device can\'t run that');
     const r = db.get('SELECT id, status, message FROM script_runs WHERE batch_id = ?', out.batchId);
+    if (token) {
+      const lastOf = (name) => parse(db.get("SELECT output FROM script_runs WHERE node_id = ? AND script_name = ? AND status = 'success' ORDER BY created_at DESC LIMIT 1", d.id, name)?.output);
+      const la = lastOf(NAME.analyze), lc = lastOf(NAME.clean), list = d.windows ? WIN : NIX;
+      const steps = keys.map((k) => ({ key: k, label: list.find((x) => x[0] === k)?.[1] || k, w: expected(mode, k, la, lc) }));
+      db.run('INSERT INTO cleanup_progress (run_id, token, node_id, mode, steps, created_at) VALUES (?,?,?,?,?,?)', r.id, token, d.id, mode, JSON.stringify(steps), Date.now());
+    }
     return { runId: r.id, status: r.status, message: r.message };
   };
+  // The running script's progress (one-time link; no other access).
+  route('POST', '/api/agent/v1/cleanup/progress/:token', ({ p, body }) => {
+    const row = db.get('SELECT * FROM cleanup_progress WHERE token = ?', String(p.token));
+    if (!row) throw new HttpError(404, 'not found');
+    const run = db.get('SELECT status FROM script_runs WHERE id = ?', row.run_id);
+    if (!run || !['queued', 'sent', 'running'].includes(run.status)) return { ok: false };
+    const steps = JSON.parse(row.steps), st = JSON.parse(row.state || '{}');
+    const i = Number(body.i);
+    if (!Number.isInteger(i) || i < 0 || i >= steps.length || steps[i].key !== body.key) throw bad('bad step');
+    const now = Date.now();
+    if (st.i !== i) { st.i = i; st.stepAt = now; }
+    st.done = Math.max(0, Math.round(+body.done || 0)); st.total = Math.max(0, Math.round(+body.total || 0));
+    if (body.end === true) { st.durations = { ...(st.durations || {}), [i]: Math.max(0, Math.round(+body.secs || 0)) }; }
+    db.run('UPDATE cleanup_progress SET state = ?, started_at = COALESCE(started_at, ?), updated_at = ? WHERE run_id = ?', JSON.stringify(st), now, now, row.run_id);
+    return { ok: true };
+  }, { maxBody: 2000 });
   route('POST', '/api/devices/:nid/cleanup/analyze', ({ req, p }) => {
     const u = tech(req);
     const d = device(p.nid);
-    return run(u, d, 'analyze', keysOf(d.windows));
+    return run(u, d, 'analyze', keysOf(d.windows), null, req);
   });
   route('POST', '/api/devices/:nid/cleanup/clean', ({ req, p, body }) => {
     const u = tech(req);
@@ -352,7 +452,7 @@ function install(deps) {
     if (!keys.length) throw bad('tick at least one thing to clean');
     const badKey = keys.find((k) => !all.includes(k));
     if (badKey) throw bad(`unknown item: ${badKey}`);
-    const r = run(u, d, 'clean', all.filter((k) => keys.includes(k)));
+    const r = run(u, d, 'clean', all.filter((k) => keys.includes(k)), null, req);
     const labels = (d.windows ? WIN : NIX).filter((x) => keys.includes(x[0])).map((x) => x[1]);
     audit(d.tenantId, u.email, 'device.cleanup', `${d.name}: ${labels.join(', ')}`.slice(0, 400));
     return r;
@@ -384,4 +484,4 @@ function install(deps) {
   });
 }
 
-module.exports = { install, winScript, nixScript, regScript, parse, WIN, NIX };
+module.exports = { install, winScript, nixScript, regScript, parse, progressOf, expected, WIN, NIX };

@@ -850,6 +850,18 @@ CREATE TABLE IF NOT EXISTS eventscan_findings (
   updated_at INTEGER NOT NULL,
   UNIQUE (node_id, log, source, event_id)
 );
+-- Clean up progress: the script reports each step to a one-time link while it runs.
+CREATE TABLE IF NOT EXISTS cleanup_progress (
+  run_id TEXT PRIMARY KEY,
+  token TEXT NOT NULL UNIQUE,
+  node_id TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  steps TEXT NOT NULL,          -- [{ key, label, w }] w: expected seconds
+  state TEXT NOT NULL DEFAULT '{}',
+  started_at INTEGER,
+  updated_at INTEGER,
+  created_at INTEGER NOT NULL
+);
 -- In-app notifications (the bell) and which reminders were already sent.
 CREATE TABLE IF NOT EXISTS notifications (
   id TEXT PRIMARY KEY,

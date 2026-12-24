@@ -6986,8 +6986,20 @@ async function devCleanup(body, t, n) {
   };
   if (busy) {
     const what = { analyze: 'Analyzing', clean: 'Cleaning', scan: 'Scanning the registry', fix: 'Fixing the registry', restore: 'Restoring the registry' }[d.pending.kind] || 'Working';
-    status.replaceChildren(h('span', { class: 'spinner' }), ` ${what} on ${n.name}… `, h('span', { class: 'sub' }, n.online ? 'This can take a few minutes (longer for drive optimization or system file repair).' : `${n.name} is offline: this runs when it comes back.`));
-    devWait(n, d.pending.runId, alive).then((r) => { if (r && alive()) render(); });
+    if (d.pending.progress) cuProgress(status, n, what, d.pending.progress);
+    else status.replaceChildren(h('span', { class: 'spinner' }), ` ${what} on ${n.name}… `, h('span', { class: 'sub' }, n.online ? 'This can take a few minutes.' : `${n.name} is offline: this runs when it comes back.`));
+    // Refresh the progress every 2 seconds; the whole tab once it is done.
+    const runId = d.pending.runId;
+    (async () => {
+      while (alive()) {
+        await new Promise((z) => setTimeout(z, 2000));
+        if (!alive()) return;
+        const x = await api('GET', `/api/devices/${n.id}/cleanup`).catch(() => null);
+        if (!x) continue;
+        if (!x.pending || x.pending.runId !== runId) { if (alive()) render(); return; }
+        if (x.pending.progress) cuProgress(status, n, what, x.pending.progress);
+      }
+    })();
   }
   // Disks
   const disks = (d.clean?.result || d.analyze?.result)?.disks || [];
@@ -7040,6 +7052,25 @@ async function devCleanup(body, t, n) {
         h('td', {}, fmtDate(x.at)), h('td', { class: 'sub' }, x.by), h('td', { style: 'text-align:right' }, x.result ? gb(x.result.items.reduce((a, i) => a + (i.freed || 0), 0)) : x.status)))))) : null));
   }
   if (d.registry) body.append(devRegistryCleaner(n, d, ui, busy, start, err));
+}
+// The progress bar: percent, the step it is on, time left, and every step with how long it took.
+const cuDur = (s) => (s == null ? '' : s < 60 ? `${s} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`);
+function cuProgress(box, n, what, p) {
+  const cur = p.current;
+  const nSteps = p.steps.length, doneSteps = p.steps.filter((x) => x.state === 'done').length;
+  const left = p.waiting ? null : p.etaSecs <= 10 ? 'Almost done' : `About ${cuDur(p.etaSecs < 60 ? Math.max(10, Math.round(p.etaSecs / 10) * 10) : p.etaSecs)} left`;
+  const detail = !cur ? '' : cur.total > 0 ? ` · ${cur.done.toLocaleString()} of ${cur.total.toLocaleString()} files` : { sfc: ' · usually 15 to 45 minutes', optimize: ' · can take a while on hard drives', compstore: ' · can take 10 minutes or more' }[cur.key] || '';
+  box.className = 'cu-progress';
+  box.replaceChildren(
+    h('div', { class: 'row', style: 'justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap' },
+      h('b', {}, `${what} ${n.name}`),
+      h('span', { class: 'cu-eta' }, p.waiting ? (n.online ? `Starting… (about ${cuDur(p.etaSecs)} in all)` : `${n.name} is offline: this starts when it comes back`) : left)),
+    h('div', { class: 'cu-pbar', role: 'progressbar', 'aria-valuenow': p.percent, 'aria-valuemin': 0, 'aria-valuemax': 100 }, h('div', { class: p.waiting ? 'waiting' : '', style: `width:${p.waiting ? 100 : Math.max(2, p.percent)}%` })),
+    h('div', { class: 'row', style: 'justify-content:space-between;gap:10px;flex-wrap:wrap' },
+      h('span', {}, cur ? h('span', {}, h('span', { class: 'spinner' }), ` Step ${cur.i + 1} of ${nSteps}: `, h('b', {}, cur.label), detail) : p.waiting ? 'Waiting for the device to pick it up' : `${doneSteps} of ${nSteps} steps done`),
+      h('span', { class: 'sub' }, p.waiting ? '' : `${p.percent}% · ${cuDur(p.elapsedSecs)} so far`)),
+    h('div', { class: 'cu-steps' }, p.steps.map((x) => h('span', { class: `cu-step ${x.state}`, title: x.secs != null ? `took ${cuDur(x.secs)}` : '' },
+      x.state === 'done' ? '✓ ' : x.state === 'running' ? '● ' : '', x.label, x.secs != null && x.secs >= 1 ? h('small', {}, ` ${cuDur(x.secs)}`) : null))));
 }
 function devRegistryCleaner(n, d, ui, busy, start, err) {
   const scan = d.registry.scan?.result;

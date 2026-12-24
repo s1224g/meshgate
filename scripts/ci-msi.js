@@ -75,6 +75,8 @@ async function main() {
       const r = await call(`/api/devices/${pc.id}/cleanup${path}`, body || {}, cookie);
       if (!r.r.ok) throw new Error(`${path} not started: ${JSON.stringify(r.data)}`);
       for (const t0 = Date.now(); ;) {
+        const pg = (await call(`/api/devices/${pc.id}/cleanup`, null, cookie)).data.pending?.progress;
+        if (pg && !pg.waiting) seen[path] = Math.max(seen[path] || 0, pg.steps.filter((s) => s.state === 'done').length + (pg.current ? 0.5 : 0));
         const x = (await call(`/api/devices/${pc.id}/runs/${r.data.runId}`, null, cookie)).data;
         if (x.finishedAt) { if (x.status !== 'success') throw new Error(`${path}: ${x.status} ${x.message} ${String(x.output).slice(-3000)}`); break; }
         if (Date.now() - t0 > 15 * 60_000) throw new Error(`${path} did not finish`);
@@ -83,6 +85,7 @@ async function main() {
       return (await call(`/api/devices/${pc.id}/cleanup`, null, cookie)).data;
     };
     const out = {};
+    const seen = {}; // progress the page saw while each run was going
     let d = await go('/analyze');
     const a = Object.fromEntries(d.analyze.result.items.map((i) => [i.key, i]));
     must(a.wintemp.bytes >= 1_000_000, `planted temp file not counted: ${JSON.stringify(a.wintemp)}`);
@@ -112,6 +115,9 @@ async function main() {
     must(c.regfix.files >= 2, `registry not fixed: ${JSON.stringify(c.regfix)}`);
     must(/No problems found|Problems found/.test(c.chkdsk.note), `chkdsk: ${JSON.stringify(c.chkdsk)}`);
     must(/spooler restarted/.test(c.spooler.note), `spooler: ${JSON.stringify(c.spooler)}`);
+    must(seen['/clean'] >= 0.5, `no progress came from the device during the clean: ${JSON.stringify(seen)}`);
+    must(d.clean.result.items.every((i) => Number.isFinite(i.secs)), 'step times missing');
+    out.progress = JSON.stringify(seen);
     out.clean = d.clean.result.items.map((i) => `${i.key}: freed ${i.freed}${i.note ? ` (${i.note})` : ''}`).join(' | ');
     console.log(JSON.stringify(out, null, 1));
     return;
