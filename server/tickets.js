@@ -316,6 +316,12 @@ function install(deps) {
   });
 
   // ---------- statuses ----------
+  // Technicians and labor rates, for dialogs that log time (e.g. converting an alert to a ticket).
+  route('GET', '/api/tickets/options', ({ req }) => {
+    const u = requireUser(req);
+    if (!isTech(u)) throw new HttpError(403, 'technicians only');
+    return { technicians: technicians(), rates: laborRates(), me: u.id };
+  });
   route('GET', '/api/tickets/statuses', ({ req }) => {
     const user = requireUser(req);
     const list = statusList();
@@ -616,21 +622,34 @@ function install(deps) {
   });
 
   // One click from a monitoring alert (technicians).
-  route('POST', '/api/t/:tid/alerts/:aid/ticket', ({ req, p }) => {
+  route('POST', '/api/t/:tid/alerts/:aid/ticket', ({ req, p, body }) => {
     requireRole(req, p.tid, 'member');
     if (!isTech(req.user, p.tid)) throw new HttpError(403, 'only technicians open tickets from alerts');
     const a = db.get('SELECT * FROM mon_alerts WHERE id = ? AND tenant_id = ?', p.aid, p.tid);
     if (!a) throw new HttpError(404, 'alert not found');
     const existing = db.get(`SELECT t.*, n.name AS tenant_name FROM tickets t JOIN tenants n ON n.id = t.tenant_id WHERE t.alert_id = ? AND t.status IN ${ACTIVE}`, a.id);
     if (existing) return { ...publicTicket(existing, true), existing: true };
-    const priority = a.severity === 'critical' ? 'high' : 'normal';
+    // Optional (the Convert to ticket dialog): subject, priority, technician, a note, time worked, and what to do with the alert.
+    const priority = PRIORITIES.includes(body.priority) ? body.priority : a.severity === 'critical' ? 'high' : 'normal';
+    const subject = String(body.subject || '').trim().slice(0, 200) || `${a.node_name}: ${a.message}`.slice(0, 200);
+    let assigneeId = req.user.id;
+    if (body.assigneeId !== undefined) {
+      assigneeId = body.assigneeId || null;
+      if (assigneeId && !technicians().some((x) => x.id === assigneeId)) throw bad('unknown technician');
+    }
+    const note = String(body.note || '').trim().slice(0, 5000);
+    const time = body.time && +body.time.minutes > 0 ? { seconds: Math.round(+body.time.minutes * 60), billable: body.time.billable !== false, rateId: body.time.rateId, note: String(body.time.note || '').slice(0, 500) } : null;
+    if (time) readTime(time); // check it before creating anything
     const t = create({
-      tid: p.tid, subject: `${a.node_name}: ${a.message}`.slice(0, 200), priority, nodeId: db.get('SELECT id FROM nodes WHERE id = ?', a.node_id)?.id || null,
-      body: `Opened from a ${a.severity} alert (${a.rule}) raised ${new Date(a.opened_at).toISOString().replace('T', ' ').slice(0, 16)} UTC:\n${a.message}`,
-      requester: { name: 'Monitoring', email: '' }, source: 'alert', alertId: a.id, assigneeId: req.user.id, author: { name: 'Monitoring', email: '' },
+      tid: p.tid, subject, priority, nodeId: db.get('SELECT id FROM nodes WHERE id = ?', a.node_id)?.id || null,
+      body: `Opened from a ${a.severity} alert (${a.rule}) raised ${new Date(a.opened_at).toISOString().replace('T', ' ').slice(0, 16)} UTC:\n${a.message}${note ? `\n\n${note}` : ''}`,
+      requester: { name: 'Monitoring', email: '' }, source: 'alert', alertId: a.id, assigneeId, author: { name: 'Monitoring', email: '' },
     });
-    audit(p.tid, req.user.email, 'ticket.from_alert', `#${t.number}`, a.message);
-    return publicTicket(t, true);
+    if (time) { addTime(t, req.user, time); touch(t.id); }
+    if (body.alert === 'resolve' && !a.resolved_at) db.run('UPDATE mon_alerts SET resolved_at = ?, resolved_by = ? WHERE id = ?', U.now(), req.user.email, a.id);
+    else if (body.alert !== 'keep' && !a.resolved_at && !a.acked_at) db.run('UPDATE mon_alerts SET acked_at = ?, acked_by = ? WHERE id = ?', U.now(), req.user.email, a.id);
+    audit(p.tid, req.user.email, 'ticket.from_alert', `#${t.number}`, `${a.message}${time ? ` · ${Math.round(time.seconds / 60)} min${time.billable ? ' billable' : ''}` : ''}`);
+    return publicTicket(db.get('SELECT t.*, n.name AS tenant_name FROM tickets t JOIN tenants n ON n.id = t.tenant_id WHERE t.id = ?', t.id), true);
   });
 
   // ---------- agent: "Request support" from the tray icon ----------

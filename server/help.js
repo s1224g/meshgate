@@ -105,6 +105,22 @@ Admin → **Settings** → **Ticket statuses** (System Administrators).
 - Delete your own statuses (their tickets show what they counted as). The five built-in ones can't be deleted.
 Click **Save statuses**.`),
 
+  A('event-log-scans', 'Event log scans and suggested fixes', 'staff', 'event log scan scans event viewer errors windows schedule daily weekly monthly fix suggested approve run ai problems', `
+Automation → **Event log scans** checks each Windows device's **System** and **Application** logs and lists the problems that need fixing.
+
+**Schedules**: click **+ Schedule**. Choose every customer or one, **daily**, **weekly** or **monthly**, the time (Eastern), and whether to include warnings. Each run looks back over its period. **Scan now** runs one right away.
+
+**The To fix list**: repeats of the same event are grouped (with how many times and when). Each one is explained in plain words, with how serious it is, the likely cause and the steps to fix it. Harmless noise goes to **Done** as "No action needed". Suggestions use Ask the Commander, so it must be turned on in Admin → Settings.
+
+**Fixing**: open a problem and read the **fix script** (PowerShell, runs as SYSTEM). **Edit script** to change it. **Approve & run** sends it to the device; the result shows as **Fixed** or **Fix failed** with the output. Nothing runs without a technician approving it. If the problem comes back after a fix it returns to the list marked **Came back**.
+
+Other buttons: **Make ticket** (for work that needs a person, or to bill it), **Mark fixed**, **Ignore** (keeps it off the list), **Suggest again**, **Rescan device**.`),
+
+  A('alert-to-ticket', 'Convert an alert to a ticket (billable)', 'staff', 'alert ticket convert billable bill time worked create ticket from alert', `
+On **Alerts** (or a customer's Alerts tab) click **Convert to ticket**. You can set the subject, priority and technician, add a note, and log **time worked**: tick **Billable** and pick the labor rate so it goes on the customer's bill. Then choose what happens to the alert: acknowledge it, resolve it, or leave it.
+
+Resolved alerts can be converted too, for work you already did. If a ticket is already open for that alert, it opens instead of making a second one.`),
+
   A('notifications', 'Notifications: SLA warnings and contract reminders', 'staff', 'notification notifications bell alert warning sla at risk breached contract renewal reminder expiring email', `
 **The bell** in the top bar shows your notifications; the red number is how many are unread. Click one to open the ticket or contract; **Mark all read** clears the number.
 

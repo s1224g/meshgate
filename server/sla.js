@@ -419,4 +419,4 @@ function install(deps) {
   return { ticketSla, logStatus, billingLines, policyFor, businessMs, addBusiness, contractsDue };
 }
 
-module.exports = { install, businessMs, addBusiness, zonedToUtc, PRIORITIES, TYPES };
+module.exports = { install, businessMs, addBusiness, zonedToUtc, partsIn, PRIORITIES, TYPES };
