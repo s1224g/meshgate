@@ -326,6 +326,24 @@ rt.listenOrExplain(server, port, undefined, async () => {
     db.run("UPDATE tickets SET status = 'waiting' WHERE subject = 'Wi-Fi slow in the back office'");
     db.run("INSERT OR REPLACE INTO platform_settings (key, value) VALUES ('portal_settings', ?)", JSON.stringify({ welcome: 'Need something? Open a ticket below or give us a call. For anything urgent, please call.', phone: '(804) 555-0100', email: 'support@acme.example', hours: 'Mon–Fri 8am–6pm ET' }));
   }
+  { // event log scans: a weekly schedule and what the last scan found
+    const now = Date.now(), H = 3600_000;
+    db.run("INSERT INTO eventscan_schedules (id, name, tenant_id, frequency, at, day, levels, next_run_at, created_by, created_at) VALUES ('evs_demo', 'Weekly event log scan', NULL, 'weekly', '06:00', 1, 'errors', ?, 'admin@acme.com', ?)", now + 4 * 86400_000, now);
+    const pos = db.get("SELECT id, tenant_id, name FROM nodes WHERE name = 'globex-pos-01'");
+    const f = (id, log, source, ev, level, count, msg, ai, status = 'open') => db.run(`INSERT INTO eventscan_findings (id, tenant_id, node_id, node_name, log, source, event_id, level, count, first_seen, last_seen, message, status, ai, ai_at, created_at, updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, pos.tenant_id, pos.id, pos.name, log, source, ev, level, count, now - 140 * H, now - 3 * H, msg, status, ai && JSON.stringify(ai), now, now, now);
+    if (pos) {
+      f('evf_d1', 'System', 'Microsoft-Windows-WindowsUpdateClient', 20, 2, 14, 'Installation Failure: Windows failed to install the following update with error 0x80070643: 2024-01 Security Update for Windows (KB5034441).',
+        { severity: 'high', title: 'Windows Update keeps failing to install KB5034441', explanation: 'This security update has failed 14 times this week. The Windows Recovery partition is too small to hold the new recovery image, so the install rolls back every time.', cause: 'The WinRE recovery partition has less than 250 MB free.', fix: '1. Check WinRE status and the recovery partition size.\n2. Hide KB5034441 until the partition is resized (Microsoft\'s documented workaround).\n3. Resize the recovery partition during a maintenance window.', script: "reagentc /info\n$kb = 'KB5034441'\n$s = New-Object -ComObject Microsoft.Update.Session\n$u = $s.CreateUpdateSearcher().Search(\"IsInstalled=0\").Updates | Where-Object { $_.Title -match $kb }\nforeach ($x in $u) { $x.IsHidden = $true; Write-Output \"Hid $($x.Title)\" }", risk: 'low', reboot: false });
+      f('evf_d2', 'System', 'Disk', 7, 2, 6, 'The device, \\Device\\Harddisk0\\DR0, has a bad block.',
+        { severity: 'critical', title: 'The main disk is reporting bad blocks', explanation: 'Windows found unreadable sectors on the system disk 6 times. This often means the drive is starting to fail and data could be lost.', cause: 'A failing SSD or hard drive.', fix: '1. Make sure the backup is current.\n2. Check the drive\'s SMART health.\n3. Plan to replace the drive.', script: '', risk: 'low', reboot: false });
+      f('evf_d3', 'Application', 'Application Error', 1000, 2, 9, 'Faulting application name: POSClient.exe, version: 8.2.1.0, faulting module name: ntdll.dll',
+        { severity: 'medium', title: 'The POS app crashes several times a day', explanation: 'POSClient.exe crashed 9 times. Staff likely have to reopen it at the register.', cause: 'An outdated POS client, or a corrupted local cache.', fix: '1. Clear the POS client cache.\n2. Update POSClient to the vendor\'s latest version.', script: "Stop-Process -Name POSClient -ErrorAction SilentlyContinue\nRemove-Item \"$env:ProgramData\\POSClient\\cache\\*\" -Recurse -Force -ErrorAction SilentlyContinue\nWrite-Output 'POS cache cleared'", risk: 'medium', reboot: false });
+      f('evf_d4', 'System', 'Microsoft-Windows-DistributedCOM', 10016, 2, 40, 'The application-specific permission settings do not grant Local Activation permission…',
+        { severity: 'noise', title: 'Harmless DCOM permission messages', explanation: 'Microsoft documents these as expected and safe to ignore.', cause: '', fix: '', script: '', risk: 'low', reboot: false }, 'info');
+      db.run("INSERT INTO eventscan_scans (id, schedule_id, tenant_id, node_id, node_name, hours, status, found, requested_by, created_at, finished_at) VALUES ('esc_demo', 'evs_demo', ?, ?, ?, 168, 'done', 4, 'Schedule: Weekly event log scan', ?, ?)", pos.tenant_id, pos.id, pos.name, now - 3 * H, now - 3 * H);
+    }
+  }
   { // remote access history, so the Remote tab shows accessed dates
     const nodes = db.all("SELECT id, tenant_id, name FROM nodes WHERE managed = 1 ORDER BY name");
     nodes.slice(0, 4).forEach((n, i) => db.run(`INSERT INTO screen_sessions (id, tenant_id, node_id, node_name, user_email, requested_at, connected_at, ended_at, end_reason)

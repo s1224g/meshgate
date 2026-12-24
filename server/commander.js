@@ -236,6 +236,9 @@ How to help:
     audit(ctx.tenantId || prov || null, u.email, 'commander.ask', history.at(-1).content.slice(0, 200), actions.length ? { proposed: actions.map((a) => a.kind) } : '');
     return { reply: reply || 'I could not come up with an answer to that.', actions };
   }, { maxBody: 100_000 });
+
+  // For other parts of Command Center (event log scan suggestions): the same key and model.
+  return { enabled, model: () => getS().model || DEFAULT_MODEL, claude };
 }
 
 module.exports = { install, ACTIONS, CATALOG, NEVER, DEFAULT_MODEL };

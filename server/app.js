@@ -1400,7 +1400,8 @@ function createApp(opts = {}) {
   require('./devicelive').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation });
   require('./help').install({ route, requireUser, providerRole });
   require('./notices').install({ route, db, cfg, requireUser, providerId, HttpError, bad, audit, U, sla, mailer });
-  require('./commander').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, server });
+  const commander = require('./commander').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, server });
+  const eventscan = require('./eventscan').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation, tickets, commander });
   require('./reportbuilder').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, ONLINE_MS });
   require('./reports').install({ route, db, requireUser, requireRole, providerId, providerRole, HttpError, bad, U, ONLINE_MS, deviceFeatures, patches, backup, billing });
 
@@ -1435,7 +1436,7 @@ function createApp(opts = {}) {
   sweeper.unref();
   server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); support.shutdown(); security.shutdown(); backup.shutdown(); network.shutdown(); billing.shutdown(); });
 
-  return { server, db, cfg, sweep, monitor, backup, network, automation, support };
+  return { server, db, cfg, sweep, monitor, backup, network, automation, support, eventscan };
 }
 
 module.exports = { createApp };

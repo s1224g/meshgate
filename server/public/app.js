@@ -128,7 +128,7 @@ async function render() {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
     state.routeArg2 = m[4] || null;
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
+    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -226,7 +226,7 @@ const ROLE_HELP = {
   customer: { owner: 'Manages the organization: contacts, devices and settings', admin: 'Manages the organization: contacts, devices and settings', member: 'Their own devices and tickets' },
 };
 const userTypeLabel = (t) => (state.me.user.sysadmin ? 'System Administrator' : state.me.user.type === 'technician' ? 'Technician' : t ? roleName(t.role, t.isProvider) : '');
-const MAIN_PAGES = new Set(['help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -334,7 +334,7 @@ async function customerFrame(main, t, page, admin) {
 // Pages grouped under one menu item, shown as tabs at the top.
 const SECTIONS = {
   tickets: [['tickets', 'Tickets'], ['helpdesk', 'Help Desk']],
-  automation: [['automation', 'Scripts'], ['patches', 'Patch Management'], ['software', 'Software']],
+  automation: [['automation', 'Scripts'], ['eventscan', 'Event log scans'], ['patches', 'Patch Management'], ['software', 'Software']],
   docs: [['docs', 'IT Documentation'], ['kb', 'Knowledge Base'], ['vault', 'Passwords'], ['assets', 'Assets']],
 };
 const sectionPage = (page) => (page === 'newticket' || page === 'ticket' ? 'tickets' : page);
@@ -402,6 +402,179 @@ function bell() {
     if (open) { fill(); box.style.display = ''; await loadNotes(); fill(); }
   } }, icon('bell'), h('span', { class: 'count', style: n ? '' : 'display:none' }, n > 99 ? '99+' : String(n)));
   return h('div', { class: 'tb-wrap' }, btn, box);
+}
+
+// ---------- Event log scans (Automation) ----------
+const esUI = { tab: 'todo', customer: '', open: new Set(), edit: {} };
+const ES_STATUS = { open: ['warn', 'To fix'], fixing: ['', 'Fix running…'], fixed: ['ok', 'Fixed'], failed: ['bad', 'Fix failed'], ignored: ['', 'Ignored'], info: ['', 'No action needed'] };
+const ES_SEV = { critical: ['bad', 'Critical'], high: ['bad', 'High'], medium: ['warn', 'Medium'], low: ['', 'Low'], noise: ['', 'Noise'] };
+const DOW_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const esWhen = (s) => (s.frequency === 'daily' ? `Every day at ${s.at}` : s.frequency === 'weekly' ? `Every ${DOW_LONG[s.day]} at ${s.at}` : `Monthly on day ${s.day} at ${s.at}`);
+async function eventScanPage(main) {
+  const q = new URLSearchParams({ status: esUI.tab === 'done' ? 'done' : 'todo' });
+  if (esUI.customer) q.set('tenantId', esUI.customer);
+  const d = await api('GET', `/api/eventscan?${q}`);
+  const c = d.counts, todo = (c.open || 0) + (c.fixing || 0) + (c.failed || 0), done = (c.fixed || 0) + (c.ignored || 0) + (c.info || 0);
+  main.append(h('div', { class: 'row', style: 'justify-content:space-between;align-items:flex-start' },
+    header('Event log scans', 'Each Windows device\'s System and Application logs are checked on a schedule. Problems that need fixing are listed with a suggested fix; nothing runs until you approve it.'),
+    h('div', { class: 'row' }, h('button', { onclick: () => esScheduleModal() }, '+ Schedule'), h('button', { class: 'primary', onclick: () => esScanModal(d.customers) }, 'Scan now'))));
+  if (!d.aiEnabled) main.append(h('div', { class: 'secret', style: 'margin-bottom:14px' }, 'Suggested fixes use Ask the Commander, which is off. ', isSysAdmin() ? h('a', { href: `#/t/${state.me.provider.id}/settings` }, 'Turn it on in Admin → Settings') : 'Ask a System Administrator to turn it on in Admin → Settings', '. Scans still run and list what they find.'));
+  if (!d.schedules.length) main.append(h('div', { class: 'card', style: 'display:flex;gap:14px;align-items:center' }, h('div', { style: 'font-size:26px' }, '🗓'),
+    h('div', { style: 'flex:1' }, h('b', {}, 'No scan schedule yet'), h('div', { class: 'sub' }, 'Add a daily, weekly or monthly schedule, for every customer or just one.')), h('button', { class: 'primary', onclick: () => esScheduleModal() }, 'Add a schedule')));
+  const tabs = [['todo', 'To fix', todo], ['done', 'Done', done], ['schedules', 'Schedules', d.schedules.length], ['history', 'Scan history', null]];
+  const cust = h('select', { style: 'width:auto', onchange: (e) => { esUI.customer = e.target.value; render(); } }, h('option', { value: '' }, 'All customers'), d.customers.map((x) => h('option', { value: x.id, selected: x.id === esUI.customer }, x.name)));
+  main.append(h('div', { class: 'row', style: 'justify-content:space-between;margin:6px 0 14px' },
+    h('div', { class: 'bk-tabs', style: 'padding:0;margin:0' }, tabs.map(([k, l, n]) => h('button', { class: `bk-tab ${esUI.tab === k ? 'on' : ''}`, onclick: () => { esUI.tab = k; render(); } }, l, n ? h('span', { class: 'count' }, n) : null))),
+    ['todo', 'done'].includes(esUI.tab) ? cust : null));
+  if (esUI.tab === 'schedules') return esSchedules(main, d);
+  if (esUI.tab === 'history') return esHistory(main, d);
+  if (!d.findings.length) {
+    main.append(h('div', { class: 'empty' }, esUI.tab === 'todo' ? (d.scans.length ? 'Nothing to fix. 🎉 The last scans found nothing that needs action.' : 'No scans yet. Click Scan now, or add a schedule.') : 'Nothing here yet.'));
+  } else main.append(h('div', { class: 'es-list' }, d.findings.map((f) => esFinding(f))));
+  if (d.findings.some((f) => f.status === 'fixing') || d.scans.some((x) => x.status === 'queued')) state.timer = setInterval(() => { if (!modal.open && !document.activeElement?.closest?.('.es-script')) render(); }, 15_000);
+}
+function esFinding(f) {
+  const open = esUI.open.has(f.id);
+  const ai = f.ai;
+  const [sc, sl] = ai ? ES_SEV[ai.severity] || ['', ai.severity] : [f.level === 'Critical' ? 'bad' : f.level === 'Error' ? 'warn' : '', f.level];
+  const [stc, stl] = ES_STATUS[f.status] || ['', f.status];
+  const err = h('div');
+  const toggle = () => { if (open) esUI.open.delete(f.id); else esUI.open.add(f.id); render(); };
+  const head = h('div', { class: 'es-head', onclick: toggle },
+    h('span', { class: `chip ${sc}`, style: 'min-width:64px;text-align:center' }, sl),
+    h('div', { style: 'min-width:0;flex:1' },
+      h('div', { class: 'name' }, ai?.title || `${f.source} · event ${f.eventId}`),
+      h('div', { class: 'sub' }, `${f.device} · ${f.customer} · ${f.log} · seen ${f.count}× · last ${ago(f.lastSeen)}`)),
+    f.recurred ? h('span', { class: 'chip bad', title: 'It happened again after it was fixed' }, 'Came back') : null,
+    f.ticket ? h('a', { class: 'chip', href: `#/t/${f.ticket.tenantId}/ticket/${f.ticket.id}`, onclick: (e) => e.stopPropagation() }, `Ticket #${f.ticket.number}`) : null,
+    h('span', { class: `chip ${stc}` }, stl), h('span', { class: 'sub' }, open ? '▴' : '▾'));
+  if (!open) return h('div', { class: `card es-item ${f.status}` }, head);
+  const script = ai?.script || '';
+  const editing = esUI.edit[f.id] !== undefined;
+  const box = editing ? h('textarea', { class: 'es-script mono', rows: 14, oninput: (e) => { esUI.edit[f.id] = e.target.value; } }, esUI.edit[f.id]) : script ? h('pre', { class: 'es-script' }, script) : null;
+  const call = (path, body, msg) => action(async () => { await api('POST', `/api/eventscan/findings/${f.id}/${path}`, body || {}); if (msg) toast(msg); render(); }, err);
+  const approve = action(async () => {
+    const body = editing ? { script: esUI.edit[f.id] } : {};
+    if (!confirm(`Run this ${editing ? 'edited ' : ''}script on ${f.device} now?${ai?.reboot ? '\n\nThe fix needs a restart afterwards; the script will not restart the computer.' : ''}`)) return;
+    await api('POST', `/api/eventscan/findings/${f.id}/approve`, body);
+    delete esUI.edit[f.id]; toast(`Fix sent to ${f.device}`); render();
+  }, err);
+  return h('div', { class: `card es-item ${f.status} open` }, head, h('div', { class: 'es-body' }, err,
+    ai ? h('div', { class: 'es-ai' },
+      h('p', {}, ai.explanation),
+      ai.cause ? h('p', {}, h('b', {}, 'Likely cause: '), ai.cause) : null,
+      ai.fix ? h('div', {}, h('b', {}, 'Suggested fix'), cmdMd(ai.fix)) : null,
+      script ? h('div', { class: 'row', style: 'gap:8px;margin:10px 0 6px;flex-wrap:wrap' }, h('b', {}, 'Fix script'),
+        h('span', { class: `chip ${ai.risk === 'high' ? 'bad' : ai.risk === 'medium' ? 'warn' : 'ok'}` }, `${ai.risk} risk`),
+        ai.reboot ? h('span', { class: 'chip warn' }, 'Needs a restart after') : null,
+        h('span', { class: 'sub' }, 'PowerShell, runs as SYSTEM. Read it before you approve.'),
+        ['open', 'failed'].includes(f.status) ? h('button', { class: 'linkbtn', style: 'margin-left:auto', onclick: () => { if (editing) delete esUI.edit[f.id]; else esUI.edit[f.id] = script; render(); } }, editing ? 'Undo edits' : 'Edit script') : null) : h('div', { class: 'sub', style: 'margin:8px 0' }, ai.severity === 'noise' ? 'No action needed.' : 'No script: this needs a person to fix (see the steps above). Make a ticket to track it.'),
+      box)
+      : h('div', { class: 'sub', style: 'margin-bottom:8px' }, f.aiError ? `No suggestion yet: ${f.aiError}` : 'No suggestion yet.'),
+    f.fixOutput ? h('details', { open: f.status === 'failed' }, h('summary', {}, f.status === 'failed' ? 'Fix failed: output' : `Fix ran ${f.fixAt ? ago(f.fixAt) : ''}${f.fixBy ? ` (approved by ${f.fixBy})` : ''}: output`), h('pre', { class: 'es-out' }, f.fixOutput)) : null,
+    f.status === 'fixing' ? h('div', { class: 'sub', style: 'margin:8px 0' }, `Running on ${f.device}… `, f.fixRunId ? h('a', { href: `#/t/${state.me.provider.id}/automation` }, 'see it in Scripts') : null) : null,
+    h('details', {}, h('summary', {}, 'The event'), h('div', { class: 'sub' }, `${f.log} log · ${f.source} · event ID ${f.eventId} · ${f.level} · first seen ${fmtDate(f.firstSeen)}`), h('pre', { class: 'es-out' }, f.message)),
+    h('div', { class: 'row', style: 'margin-top:12px;flex-wrap:wrap' },
+      script && ['open', 'failed'].includes(f.status) ? h('button', { class: 'primary', onclick: approve }, editing ? 'Approve & run edited script' : 'Approve & run') : null,
+      ['open', 'failed', 'info'].includes(f.status) ? h('button', { onclick: call('suggest', null, 'Suggestion updated') }, ai ? 'Suggest again' : 'Suggest a fix') : null,
+      !f.ticket ? h('button', { onclick: action(async () => { const r = await api('POST', `/api/eventscan/findings/${f.id}/ticket`); toast(`Ticket #${r.ticket.number} opened`); render(); }, err) }, 'Make ticket') : null,
+      ['open', 'failed'].includes(f.status) ? h('button', { onclick: call('status', { status: 'fixed' }, 'Marked fixed') }, 'Mark fixed') : null,
+      ['open', 'failed', 'info'].includes(f.status) ? h('button', { class: 'ghost', onclick: call('status', { status: 'ignored' }, 'Ignored: it stays off the list') }, 'Ignore') : null,
+      ['fixed', 'ignored', 'info'].includes(f.status) ? h('button', { onclick: call('status', { status: 'open' }, 'Back on the list') }, 'Reopen') : null,
+      h('button', { class: 'ghost', onclick: action(async () => { await api('POST', '/api/eventscan/scan', { nodeId: f.nodeId, period: 'daily' }); toast(`Scanning ${f.device}`); }, err) }, 'Rescan device'))));
+}
+function esSchedules(main, d) {
+  main.append(d.schedules.length ? h('div', { class: 'card', style: 'padding:0' }, h('table', {}, h('thead', {}, h('tr', {}, ['Schedule', 'Customers', 'When', 'Checks', 'Next run', 'Last run', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.schedules.map((s) => h('tr', {},
+      h('td', { class: 'name' }, s.name), h('td', {}, s.customer), h('td', {}, esWhen(s), h('div', { class: 'sub' }, s.tz.replace('_', ' '))), h('td', {}, s.levels === 'warnings' ? 'Errors and warnings' : 'Errors'),
+      h('td', {}, s.enabled ? (s.nextRunAt ? fmtDate(s.nextRunAt) : '—') : h('span', { class: 'chip' }, 'Off')), h('td', { class: 'sub' }, s.lastRunAt ? ago(s.lastRunAt) : 'Never'),
+      h('td', { style: 'white-space:nowrap;text-align:right' },
+        h('button', { class: 'sm', onclick: action(async () => { await api('PUT', `/api/eventscan/schedules/${s.id}`, { enabled: !s.enabled }); render(); }) }, s.enabled ? 'Turn off' : 'Turn on'),
+        h('button', { class: 'sm', style: 'margin-left:6px', onclick: () => esScheduleModal(s) }, 'Edit'),
+        h('button', { class: 'sm danger', style: 'margin-left:6px', onclick: action(async () => { if (!confirm(`Delete the schedule "${s.name}"?`)) return; await api('DELETE', `/api/eventscan/schedules/${s.id}`); render(); }) }, 'Delete')))))))
+    : h('div', { class: 'empty' }, 'No schedules yet.'));
+}
+function esHistory(main, d) {
+  main.append(d.scans.length ? h('div', { class: 'card', style: 'padding:0' }, h('table', {}, h('thead', {}, h('tr', {}, ['Device', 'Customer', 'Period', 'Result', 'Started by', 'When'].map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.scans.map((x) => h('tr', {},
+      h('td', { class: 'name' }, x.device), h('td', {}, x.customer), h('td', {}, x.hours <= 24 ? 'Last day' : x.hours <= 168 ? 'Last week' : 'Last month'),
+      h('td', {}, x.status === 'queued' ? h('span', { class: 'chip' }, 'Waiting for the device') : x.status === 'failed' ? h('span', { class: 'chip bad', title: x.message }, 'Failed') : `${x.found} kind${x.found === 1 ? '' : 's'} of problem`),
+      h('td', { class: 'sub' }, x.requestedBy), h('td', { class: 'sub' }, ago(x.createdAt))))))) : h('div', { class: 'empty' }, 'No scans yet.'));
+}
+function esScanModal(customers) {
+  const err = h('div');
+  const cust = h('select', {}, h('option', { value: '' }, 'Every customer'), customers.map((x) => h('option', { value: x.id, selected: x.id === esUI.customer }, x.name)));
+  const period = h('select', {}, [['daily', 'The last day'], ['weekly', 'The last week'], ['monthly', 'The last month']].map(([v, l]) => h('option', { value: v }, l)));
+  const levels = h('select', {}, h('option', { value: 'errors' }, 'Errors and critical'), h('option', { value: 'warnings' }, 'Errors, critical and warnings'));
+  openModal('Scan event logs now', err, h('p', { class: 'muted small' }, 'Each Windows device with the agent checks its System and Application logs. Offline devices scan when they come back. Results show up here in a few minutes, with suggested fixes.'),
+    h('div', { class: 'field' }, h('label', {}, 'Customers'), cust), h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Look back over'), period), h('div', { class: 'field' }, h('label', {}, 'Include'), levels)),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => {
+      const r = await api('POST', '/api/eventscan/scan', { tenantId: cust.value || undefined, period: period.value, levels: levels.value });
+      closeModal(); esUI.tab = 'history'; toast(`Scanning ${r.queued} device${r.queued === 1 ? '' : 's'}${r.devices > r.queued ? ` (${r.devices - r.queued} already had a scan waiting)` : ''}`); render();
+    }, err) }, 'Scan'), h('button', { onclick: closeModal }, 'Cancel')));
+}
+async function esScheduleModal(s) {
+  const d = await api('GET', '/api/eventscan?status=todo');
+  const err = h('div');
+  const name = h('input', { type: 'text', value: s?.name || '', placeholder: 'e.g. Weekly event log scan' });
+  const cust = h('select', {}, h('option', { value: '' }, 'Every customer'), d.customers.map((x) => h('option', { value: x.id, selected: x.id === s?.tenantId }, x.name)));
+  const freq = h('select', {}, [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly']].map(([v, l]) => h('option', { value: v, selected: v === (s?.frequency || 'weekly') }, l)));
+  const dow = h('select', {}, DOW_LONG.map((l, i) => h('option', { value: i, selected: i === (s?.frequency === 'weekly' ? s.day : 1) }, l)));
+  const dom = h('input', { type: 'number', min: 1, max: 28, value: s?.frequency === 'monthly' ? s.day : 1, style: 'width:90px' });
+  const at = h('input', { type: 'time', value: s?.at || '06:00', style: 'width:130px' });
+  const levels = h('select', {}, h('option', { value: 'errors' }, 'Errors and critical'), h('option', { value: 'warnings', selected: s?.levels === 'warnings' }, 'Errors, critical and warnings'));
+  const dayBox = h('div', { class: 'field' });
+  const showDay = () => dayBox.replaceChildren(...(freq.value === 'weekly' ? [h('label', {}, 'Day'), dow] : freq.value === 'monthly' ? [h('label', {}, 'Day of the month'), dom] : []));
+  freq.addEventListener('change', showDay); showDay();
+  openModal(s ? 'Edit scan schedule' : 'New scan schedule', err,
+    h('p', { class: 'muted small' }, 'Each run looks back over its period: a day, a week or a month. Times are Eastern.'),
+    h('div', { class: 'field' }, h('label', {}, 'Name'), name), h('div', { class: 'field' }, h('label', {}, 'Customers'), cust),
+    h('div', { class: 'row', style: 'gap:14px;align-items:flex-end;flex-wrap:wrap' }, h('div', { class: 'field' }, h('label', {}, 'How often'), freq), dayBox, h('div', { class: 'field' }, h('label', {}, 'Time'), at)),
+    h('div', { class: 'field' }, h('label', {}, 'Include'), levels),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => {
+      const body = { name: name.value, tenantId: cust.value || null, frequency: freq.value, day: freq.value === 'weekly' ? +dow.value : +dom.value, at: at.value, levels: levels.value };
+      if (s) await api('PUT', `/api/eventscan/schedules/${s.id}`, body); else await api('POST', '/api/eventscan/schedules', body);
+      closeModal(); esUI.tab = 'schedules'; toast('Saved'); render();
+    }, err) }, 'Save'), h('button', { onclick: closeModal }, 'Cancel')));
+}
+
+// Alert → ticket: subject, priority, technician, a note, time worked (billable or not), and what happens to the alert.
+async function convertAlertModal(tid, a) {
+  const o = await api('GET', '/api/tickets/options').catch(() => ({ technicians: [], rates: [], me: state.me.user.id }));
+  const err = h('div');
+  const subject = h('input', { type: 'text', value: `${a.nodeName || a.machine || ''}: ${a.message}`.slice(0, 200) });
+  const prio = h('select', {}, [['low', 'Low'], ['normal', 'Medium'], ['high', 'High'], ['urgent', 'Urgent']].map(([v, l]) => h('option', { value: v, selected: v === (a.severity === 'critical' ? 'high' : 'normal') }, l)));
+  const tech = h('select', {}, h('option', { value: '' }, 'Unassigned'), o.technicians.map((u) => h('option', { value: u.id, selected: u.id === o.me }, u.name || u.email)));
+  const note = h('textarea', { rows: 3, placeholder: 'What you found or did (added to the ticket)' });
+  const mins = h('input', { type: 'number', min: 0, step: 5, value: '', placeholder: '0', style: 'width:110px' });
+  const billable = h('input', { type: 'checkbox', checked: true });
+  const rate = h('select', { style: 'width:auto' }, o.rates.map((r) => h('option', { value: r.id }, `${r.name}${r.price != null ? ` (${r.price}/h)` : ''}`)));
+  const timeNote = h('input', { type: 'text', placeholder: 'Work note (shows on the bill)' });
+  const alertAct = h('select', {}, a.resolvedAt ? h('option', { value: 'keep' }, 'Already resolved') : [
+    h('option', { value: 'ack' }, 'Acknowledge it (it stays until the problem clears)'), h('option', { value: 'resolve' }, 'Resolve it now'), h('option', { value: 'keep' }, 'Leave it as it is')]);
+  billable.addEventListener('change', () => { rate.disabled = !billable.checked; });
+  openModal('Convert alert to ticket', err,
+    h('div', { class: 'sub', style: 'margin-bottom:10px' }, sevChip(a.severity), ' ', a.message),
+    h('div', { class: 'field' }, h('label', {}, 'Subject'), subject),
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Priority'), prio), h('div', { class: 'field' }, h('label', {}, 'Technician'), tech)),
+    h('div', { class: 'field' }, h('label', {}, 'Note'), note),
+    h('div', { class: 'card', style: 'padding:12px 14px;margin:4px 0 12px;background:var(--soft);box-shadow:none' },
+      h('div', { class: 'row', style: 'gap:12px;flex-wrap:wrap;align-items:center' },
+        h('label', { style: 'font-weight:600' }, 'Time worked'), mins, h('span', { class: 'sub' }, 'minutes'),
+        h('label', { class: 'check', style: 'margin:0' }, billable, h('span', {}, 'Billable')), o.rates.length ? rate : null),
+      h('div', { style: 'margin-top:8px' }, timeNote),
+      h('div', { class: 'hint' }, 'Optional. Billable time goes on the customer\'s bill under Billing like any ticket time.')),
+    h('div', { class: 'field' }, h('label', {}, 'The alert'), alertAct),
+    h('div', { class: 'row' },
+      h('button', { class: 'primary', onclick: action(async () => {
+        const body = { subject: subject.value, priority: prio.value, assigneeId: tech.value, note: note.value, alert: alertAct.value };
+        if (+mins.value > 0) body.time = { minutes: +mins.value, billable: billable.checked, rateId: rate.value || undefined, note: timeNote.value };
+        const k = await api('POST', `/api/t/${tid}/alerts/${a.id}/ticket`, body);
+        closeModal();
+        toast(k.existing ? `Ticket #${k.number} was already open for this alert` : `Ticket #${k.number} opened`);
+        ticketModal(k.id);
+      }, err) }, 'Create ticket'),
+      h('button', { onclick: closeModal }, 'Cancel')));
 }
 
 // SLAs & Contracts → Notifications: who is told about SLA trouble and contracts ending.
@@ -1183,10 +1356,10 @@ async function monitoringPage(main, t, admin) {
         h('td', {}, a.message),
         h('td', { class: 'sub', title: fmtDate(a.openedAt) }, ago(a.openedAt)),
         h('td', { class: 'sub' }, a.resolvedAt ? `Resolved ${ago(a.resolvedAt)}${a.resolvedBy && a.resolvedBy !== 'auto' ? ` by ${a.resolvedBy}` : ' (cleared)'}` : a.ackedAt ? `Acknowledged by ${a.ackedBy}` : 'New'),
-        h('td', {}, admin && !a.resolvedAt && h('div', { class: 'row', style: 'flex-wrap:nowrap' },
-          !a.ackedAt && h('button', { class: 'sm', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/ack`); toast('Acknowledged'); render(); }) }, 'Acknowledge'),
-          t.tech && !a.resolvedAt && h('button', { class: 'sm', title: 'Open a ticket for this alert', onclick: action(async () => { const k = await api('POST', `/api/t/${t.id}/alerts/${a.id}/ticket`); toast(k.existing ? `Ticket #${k.number} already open` : `Ticket #${k.number} opened`); ticketModal(k.id); }) }, 'Ticket'),
-          h('button', { class: 'sm', title: 'Close it now. If the problem is still there, a new alert opens.', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/resolve`); toast('Resolved'); render(); }) }, 'Resolve')))))))
+        h('td', {}, admin && (!a.resolvedAt || t.tech) && h('div', { class: 'row', style: 'flex-wrap:nowrap' },
+          !a.ackedAt && !a.resolvedAt && h('button', { class: 'sm', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/ack`); toast('Acknowledged'); render(); }) }, 'Acknowledge'),
+          t.tech && h('button', { class: 'sm', title: 'Turn this alert into a ticket (with billable time if you like)', onclick: () => convertAlertModal(t.id, { ...a, nodeName: a.nodeName || a.machine }) }, 'Convert to ticket'),
+          !a.resolvedAt && h('button', { class: 'sm', title: 'Close it now. If the problem is still there, a new alert opens.', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/resolve`); toast('Resolved'); render(); }) }, 'Resolve')))))))
       : h('div', { class: 'empty' }, showAll ? 'No alerts in the last 90 days.' : 'No open alerts. Everything that reports is healthy.'));
   };
   main.append(h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:10px' }, h('h2', { style: 'margin:0' }, 'Alerts'),
@@ -2691,7 +2864,7 @@ async function allAlertsPage(main, t) {
         h('td', { style: 'white-space:nowrap;text-align:right' },
           !a.ackedBy && h('button', { class: 'sm', onclick: act(a, 'ack') }, 'Acknowledge'),
           h('button', { class: 'sm', style: 'margin-left:6px', onclick: act(a, 'resolve') }, 'Resolve'),
-          h('button', { class: 'sm ghost', style: 'margin-left:6px', title: 'Open a ticket for this alert', onclick: action(async () => { const k = await api('POST', `/api/t/${a.tenantId}/alerts/${a.id}/ticket`, {}); toast(`Ticket #${k.number} opened`); }) }, 'Ticket'),
+          h('button', { class: 'sm ghost', style: 'margin-left:6px', title: 'Turn this alert into a ticket (with billable time if you like)', onclick: () => convertAlertModal(a.tenantId, { ...a, nodeName: a.machine }) }, 'Convert to ticket'),
           h('button', { class: 'sm ghost', style: 'margin-left:6px', title: 'Email this alert to someone', onclick: () => forwardAlertModal(a.tenantId, a.customer, { ...a, nodeName: a.machine }) }, 'Forward'))))))
       : h('div', { class: 'empty' }, d.alerts.length ? 'No alerts match.' : 'No open alerts at any customer. 🎉'));
   };

@@ -791,6 +791,65 @@ CREATE TABLE IF NOT EXISTS contact_info (
 );
 
 -- Patch Management: what each Windows device is missing (Windows Update and winget apps), jobs, policies.
+-- Event log scans: schedules, each device's scan, and the problems found (with suggested fixes).
+CREATE TABLE IF NOT EXISTS eventscan_schedules (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  tenant_id TEXT REFERENCES tenants(id) ON DELETE CASCADE,  -- null: every customer
+  frequency TEXT NOT NULL CHECK (frequency IN ('daily','weekly','monthly')),
+  at TEXT NOT NULL DEFAULT '06:00',
+  day INTEGER NOT NULL DEFAULT 1,       -- weekly: 0 Sunday … 6 Saturday; monthly: 1 … 28
+  levels TEXT NOT NULL DEFAULT 'errors' CHECK (levels IN ('errors','warnings')),
+  tz TEXT NOT NULL DEFAULT 'America/New_York',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_run_at INTEGER,
+  next_run_at INTEGER,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS eventscan_scans (
+  id TEXT PRIMARY KEY,
+  schedule_id TEXT,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  node_name TEXT NOT NULL DEFAULT '',
+  run_id TEXT,
+  hours INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',   -- queued, done, failed
+  found INTEGER,
+  message TEXT NOT NULL DEFAULT '',
+  requested_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS eventscan_scans_status ON eventscan_scans(status);
+CREATE TABLE IF NOT EXISTS eventscan_findings (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  node_name TEXT NOT NULL DEFAULT '',
+  log TEXT NOT NULL,
+  source TEXT NOT NULL,
+  event_id INTEGER NOT NULL,
+  level INTEGER NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  first_seen INTEGER,
+  last_seen INTEGER,
+  message TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open',      -- open, fixing, fixed, failed, ignored, info
+  ai TEXT,                                  -- the suggestion (JSON)
+  ai_at INTEGER,
+  ai_error TEXT,
+  recurred INTEGER NOT NULL DEFAULT 0,
+  fix_run_id TEXT,
+  fix_by TEXT,
+  fix_at INTEGER,
+  fix_output TEXT,
+  ticket_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (node_id, log, source, event_id)
+);
 -- In-app notifications (the bell) and which reminders were already sent.
 CREATE TABLE IF NOT EXISTS notifications (
   id TEXT PRIMARY KEY,
