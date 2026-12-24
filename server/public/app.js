@@ -104,7 +104,7 @@ window.addEventListener('hashchange', render);
 
 async function loadMe() {
   try { state.me = await api('GET', '/api/me'); } catch { state.me = null; }
-  if (state.me && !state.me.user.mustChangePassword) await loadTicketStatuses();
+  if (state.me && !state.me.user.mustChangePassword) await Promise.all([loadTicketStatuses(), api('GET', '/api/me/quicklinks').then((r) => { state.quick = r.links; }).catch(() => { state.quick = []; })]);
 }
 
 async function render() {
@@ -459,7 +459,8 @@ function staffNav(t, tid, page, framed) {
       item('devices', 'Devices', 'devices'),
       item('automation', 'Automation', 'automation'),
       item('docs', 'Docs', 'doc'),
-      item('reports', 'Reports', 'reports')),
+      item('reports', 'Reports', 'reports'),
+      quickAccess()),
     h('div', { class: 'navbottom' }, h('div', { class: 'flywrap' }, adminHead, adminSub)));
 }
 
@@ -469,7 +470,65 @@ function customerNav(t, tid, page, admin) {
     const active = p === page || subs?.includes(page);
     return [h('a', { href: `#/t/${tid}/${p}`, class: `item ${active ? 'on' : ''}` }, icon(ic), h('span', { class: 'lbl' }, p === 'overview' ? 'Dashboard' : label), count ? h('span', { class: 'count' }, count) : null),
       active && SUBTABS[p] ? h('div', { class: 'subnav' }, SUBTABS[p].filter((x) => x[2] !== 'admin' || admin).map(([sp, sl]) => h('a', { href: `#/t/${tid}/${sp}`, class: page === sp ? 'on' : '' }, sl))) : null];
-  })));
+  }), quickAccess()));
+}
+
+// ---------- Quick access: each person's own links in the left menu ----------
+const quickLinks = () => state.quick || [];
+const saveQuick = async (links) => { state.quick = (await api('PUT', '/api/me/quicklinks', { links })).links; };
+// A name for the page you are on: its heading, plus the tab you are on.
+function pageTitle() {
+  const txt = (sel) => document.querySelector(sel)?.textContent?.trim() || '';
+  const tabOf = (sel) => txt(sel).replace(/\s*\d+$/, '');
+  const dev = txt('main .dev-title'), cust = txt('main .cf-head h1');
+  const parts = dev ? [dev, tabOf('.dev-tabs .bk-tab.on')] : cust ? [cust, tabOf('.cf-tab.on')] : [txt('main h1') || tabOf('.sec-tabs a.on')];
+  return [...new Set(parts.filter(Boolean))].join(' · ').slice(0, 60) || 'Page';
+}
+function quickAccess() {
+  const links = quickLinks();
+  const here = location.hash;
+  const pinned = links.some((l) => l.href === here);
+  const pin = () => quickPinModal();
+  return h('div', { class: 'quick' },
+    h('div', { class: 'quick-head' }, h('span', {}, 'Quick access'),
+      h('span', { class: 'quick-tools' },
+        h('button', { type: 'button', class: 'quick-btn', title: pinned ? 'This page is pinned' : 'Pin this page', disabled: pinned, onclick: pin }, '+'),
+        links.length ? h('button', { type: 'button', class: 'quick-btn', title: 'Edit Quick access', onclick: () => quickEditModal() }, '✎') : null)),
+    links.length ? links.map((l) => h('a', { href: l.href, class: `item quick-item ${l.href === here ? 'on' : ''}`, title: l.label }, h('span', { class: 'quick-star' }, '★'), h('span', { class: 'lbl' }, l.label)))
+      : h('button', { type: 'button', class: 'quick-empty', onclick: pin }, '☆ Pin this page'));
+}
+function quickPinModal() {
+  const err = h('div');
+  const label = h('input', { type: 'text', value: pageTitle(), maxlength: 60 });
+  openModal('Pin to Quick access', err,
+    h('div', { class: 'field' }, h('label', {}, 'Name in the menu'), label),
+    h('div', { class: 'field' }, h('label', {}, 'Page'), h('div', { class: 'mono sub' }, location.hash)),
+    h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: action(async () => {
+      await saveQuick([...quickLinks(), { label: label.value, href: location.hash }]);
+      closeModal(); toast('Pinned to Quick access'); render();
+    }, err) }, 'Pin')));
+  setTimeout(() => label.select(), 0);
+}
+function quickEditModal() {
+  const err = h('div');
+  let list = quickLinks().map((l) => ({ ...l }));
+  const rows = h('div', { class: 'quick-rows' });
+  const draw = () => rows.replaceChildren(...list.map((l, i) => h('div', { class: 'quick-row' },
+    h('button', { class: 'sm ghost', title: 'Move up', disabled: i === 0, onclick: () => { [list[i - 1], list[i]] = [list[i], list[i - 1]]; draw(); } }, '↑'),
+    h('button', { class: 'sm ghost', title: 'Move down', disabled: i === list.length - 1, onclick: () => { [list[i + 1], list[i]] = [list[i], list[i + 1]]; draw(); } }, '↓'),
+    h('input', { type: 'text', value: l.label, maxlength: 60, placeholder: 'Name', oninput: (e) => { l.label = e.target.value; } }),
+    h('input', { type: 'text', class: 'mono', value: l.href, placeholder: '#/t/…', oninput: (e) => { l.href = e.target.value; } }),
+    h('button', { class: 'sm danger', title: 'Remove', onclick: () => { list.splice(i, 1); draw(); } }, '✕'))));
+  draw();
+  openModal('Edit Quick access', err,
+    h('p', { class: 'muted small' }, 'Your own links in the left menu. Pin any page with + in the menu, or paste the address of a page here.'),
+    rows,
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-top:12px' },
+      h('button', { onclick: () => { list.push({ label: pageTitle(), href: location.hash }); draw(); } }, '+ Add this page'),
+      h('div', { class: 'row' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: action(async () => {
+        await saveQuick(list.filter((l) => l.label.trim() || l.href.trim()));
+        closeModal(); toast('Quick access saved'); render();
+      }, err) }, 'Save'))));
 }
 
 // Side menu: one list with icons (Atera-style). VPN and Admin open in place to show their pages.

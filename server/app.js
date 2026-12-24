@@ -468,6 +468,28 @@ function createApp(opts = {}) {
     };
   });
 
+  // Quick access: links to pages in this app, kept per person (up to 30).
+  route('GET', '/api/me/quicklinks', ({ req }) => {
+    const u = requireUser(req);
+    try { return { links: JSON.parse(db.get('SELECT links FROM user_quicklinks WHERE user_id = ?', u.id)?.links || '[]') }; } catch { return { links: [] }; }
+  });
+  route('PUT', '/api/me/quicklinks', ({ req, body }) => {
+    const u = requireUser(req);
+    if (!Array.isArray(body.links)) throw bad('send the list of links');
+    if (body.links.length > 30) throw bad('up to 30 links');
+    const links = body.links.map((l) => {
+      const label = String(l?.label || '').replace(/[\x00-\x1f]/g, '').trim().slice(0, 60);
+      let href = String(l?.href || '').trim();
+      const i = href.indexOf('#/');
+      if (i > 0) href = href.slice(i); // a full address of a page here: keep the part after #
+      if (!label) throw bad('every link needs a name');
+      if (!/^#\/[\w\-/?=&.%]*$/.test(href) || href.length > 300) throw bad(`"${label}" must link to a page in this app (it starts with #/)`);
+      return { label, href };
+    });
+    db.run('INSERT INTO user_quicklinks (user_id, links, updated_at) VALUES (?,?,?) ON CONFLICT (user_id) DO UPDATE SET links = excluded.links, updated_at = excluded.updated_at', u.id, JSON.stringify(links), U.now());
+    return { links };
+  });
+
   route('POST', '/api/me/password', ({ req, body }) => {
     const u = requireUser(req);
     const row = db.get('SELECT password_hash FROM users WHERE id = ?', u.id);

@@ -155,3 +155,16 @@ test('the provider organization cannot be deleted while it is the provider', asy
   const g = (await owner.get(`/api/t/${globex}`)).data.slug;
   assert.equal((await owner.del(`/api/t/${globex}`, { confirm: g })).status, 200);
 });
+
+test('Quick access: each person keeps their own links to pages in the app', async () => {
+  assert.deepEqual((await tech.get('/api/me/quicklinks')).data.links, []);
+  const links = [{ label: 'Acme devices', href: `#/t/${acme}/machines` }, { label: 'Open tickets', href: 'https://command.example.com/#/t/x/tickets' }];
+  const r = await tech.put('/api/me/quicklinks', { links });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.links[1].href, '#/t/x/tickets', 'a full address keeps the page part');
+  assert.equal((await tech.get('/api/me/quicklinks')).data.links.length, 2);
+  assert.deepEqual((await owner.get('/api/me/quicklinks')).data.links, [], 'not shared with others');
+  assert.equal((await tech.put('/api/me/quicklinks', { links: [{ label: 'Evil', href: 'javascript:alert(1)' }] })).status, 400);
+  assert.equal((await tech.put('/api/me/quicklinks', { links: [{ label: '', href: '#/t/x' }] })).status, 400);
+  assert.equal((await tech.put('/api/me/quicklinks', { links: Array.from({ length: 31 }, (_, i) => ({ label: `L${i}`, href: '#/' })) })).status, 400);
+});
