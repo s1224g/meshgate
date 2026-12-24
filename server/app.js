@@ -637,6 +637,34 @@ function createApp(opts = {}) {
     return { alerts };
   });
 
+  // ---- Customer portal: how customers reach the provider (shown on their home page).
+  const PORTAL_KEY = 'portal_settings';
+  const portalSaved = () => { try { return JSON.parse(db.get('SELECT value FROM platform_settings WHERE key = ?', PORTAL_KEY)?.value || '{}'); } catch { return {}; } };
+  function portalInfo() {
+    const s = portalSaved(), prov = providerId();
+    const prof = prov ? db.get('SELECT phone, website FROM customer_profiles WHERE tenant_id = ?', prov) : null;
+    const from = (db.get("SELECT value FROM platform_settings WHERE key = 'email_from'")?.value || '').replace(/^.*</, '').replace(/>.*$/, '').trim();
+    return {
+      name: prov ? db.get('SELECT name FROM tenants WHERE id = ?', prov)?.name : null,
+      welcome: s.welcome || '', phone: s.phone || prof?.phone || '', email: s.email || from || '', hours: s.hours || '', website: prof?.website || '',
+    };
+  }
+  route('GET', '/api/platform/portal', ({ req }) => {
+    const u = requireUser(req);
+    if (!isSysAdmin(u)) throw new HttpError(403, 'only a System Administrator can change the customer portal');
+    return { saved: { welcome: '', phone: '', email: '', hours: '', ...portalSaved() }, shown: portalInfo() };
+  });
+  route('PUT', '/api/platform/portal', ({ req, body }) => {
+    const u = requireUser(req);
+    if (!isSysAdmin(u)) throw new HttpError(403, 'only a System Administrator can change the customer portal');
+    const str = (k, n) => String(body[k] || '').trim().slice(0, n);
+    const v = { welcome: str('welcome', 500), phone: str('phone', 40), email: str('email', 200), hours: str('hours', 120) };
+    if (v.email && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(v.email)) throw bad(`"${v.email}" is not an email address`);
+    db.run('INSERT INTO platform_settings (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', PORTAL_KEY, JSON.stringify(v));
+    audit(providerId(), u.email, 'portal.settings', '', 'customer portal contact details');
+    return { saved: v, shown: portalInfo() };
+  });
+
   route('GET', '/api/t/:tid', ({ req, p }) => {
     const role = requireRole(req, p.tid, 'member');
     const prov = providerId();
@@ -645,6 +673,7 @@ function createApp(opts = {}) {
     const pendingRoutes = nodes.reduce((a, n) => a + JSON.parse(n.advertised_routes).filter((r) => !JSON.parse(n.approved_routes).includes(r)).length, 0);
     return {
       ...t, role, isProvider: p.tid === prov, logo: logoVersion(p.tid), canManageLogo: canManageLogo(req.user, p.tid), managedBy: prov && p.tid !== prov ? db.get('SELECT name FROM tenants WHERE id = ?', prov)?.name : null,
+      support: prov && p.tid !== prov ? portalInfo() : null,
       inherited: !directRole(req.user, p.tid) && !req.user.is_superadmin,
       deviceSecurity: canSecure(req.user, p.tid),
       stats: {
@@ -1370,6 +1399,7 @@ function createApp(opts = {}) {
   require('./software').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation });
   require('./devicelive').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation });
   require('./help').install({ route, requireUser, providerRole });
+  require('./notices').install({ route, db, cfg, requireUser, providerId, HttpError, bad, audit, U, sla, mailer });
   require('./commander').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, server });
   require('./reportbuilder').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, ONLINE_MS });
   require('./reports').install({ route, db, requireUser, requireRole, providerId, providerRole, HttpError, bad, U, ONLINE_MS, deviceFeatures, patches, backup, billing });

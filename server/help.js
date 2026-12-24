@@ -105,6 +105,32 @@ Admin → **Settings** → **Ticket statuses** (System Administrators).
 - Delete your own statuses (their tickets show what they counted as). The five built-in ones can't be deleted.
 Click **Save statuses**.`),
 
+  A('notifications', 'Notifications: SLA warnings and contract reminders', 'staff', 'notification notifications bell alert warning sla at risk breached contract renewal reminder expiring email', `
+**The bell** in the top bar shows your notifications; the red number is how many are unread. Click one to open the ticket or contract; **Mark all read** clears the number.
+
+You get:
+- **SLA at risk**: a ticket has used most of its response or resolution time (the **Warn at %** of its SLA policy).
+- **SLA breached**: a ticket missed its response or resolution target.
+These go to the assigned technician, or to every technician when nobody is assigned.
+- **Contract ending or renewing**: an active contract ends, or renews automatically, within its **Remind me N days before** window. These go to System Administrators.
+
+Each warning is sent once (per ticket, or per contract term). The check runs every 5 minutes.
+
+**Settings** (System Administrators): Admin → **SLAs & Contracts** → **Notifications**. Turn each kind on or off, choose whether to also send them by email (needs ticket email set up in Settings), and add up to 10 extra addresses (for example a dispatch mailbox). **Check now** runs the check right away.`),
+
+  A('customer-portal', 'The customer portal (what customers see)', 'staff', 'customer portal client login home page welcome contact support phone email hours member administrator', `
+When a customer signs in they land on their **Home** page:
+- A welcome with buttons to **Get help** (open a ticket), call or email you, and get **Remote help**.
+- **Your tickets**: open ones first; tickets waiting on the customer are highlighted, and recently closed ones are folded underneath.
+- **Devices**, online first.
+- **Help articles** with a search box (articles marked visible to customers).
+- **Contact** card with your phone, email, hours and website.
+Customer Administrators also see devices online, open tickets and open alerts at a glance.
+
+The left menu keeps it simple: **Get help**, Home, Tickets, Devices, Alerts (administrators), Help articles, and **More** for everything else.
+
+**Set what customers see** (System Administrators): Admin → **Settings** → **Customer portal**: welcome message, support phone, support email and support hours. Phone and email default to your organization's phone and the ticket email address.`),
+
   A('sla', 'SLAs (service level agreements)', 'staff', 'sla service level response resolution target business hours breach at risk paused priority', `
 Admin → **SLAs & Contracts** → **SLA policies** (System Administrators set them up).
 A policy has **when the clock runs** (business hours with time zone, days, hours and holidays, or 24×7), a **first response** and **resolution** target for each priority, whether to **pause while waiting on the customer**, and when tickets become **at risk** (default 75% of the time).
