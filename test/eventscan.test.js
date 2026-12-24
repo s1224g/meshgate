@@ -202,6 +202,24 @@ test('ignore, reopen, make a ticket from a finding', async () => {
   assert.equal((await tech.post(`/api/eventscan/findings/${finding.id}/ticket`)).status, 400, 'one open ticket per finding');
 });
 
+test('an answer that is cut off is asked again in smaller pieces', async () => {
+  const ids = [];
+  for (let i = 0; i < 2; i++) {
+    const id = `evf_cut${i}`; ids.push(id);
+    app.db.run(`INSERT INTO eventscan_findings (id, tenant_id, node_id, node_name, log, source, event_id, level, count, first_seen, last_seen, message, created_at, updated_at)
+      VALUES (?,?,?,?,'System','Src',?,2,1,?,?,'m',?,?)`, id, acme, pc, 'front-desk', 900 + i, Date.now(), Date.now(), Date.now(), Date.now());
+  }
+  const before = seen.length;
+  queue.push({ content: [{ type: 'text', text: '[{"n":1,"severity":"low","title":"A","explanation":"cut' }], stop_reason: 'max_tokens' },
+    say([{ n: 1, severity: 'low', title: 'First' }]), say([{ n: 1, severity: 'high', title: 'Second' }]));
+  const r = await app.eventscan.suggest(pc, ids);
+  assert.equal(r.suggested, 2);
+  assert.equal(seen.length - before, 3, 'one try, then one finding at a time');
+  const titles = ids.map((id) => JSON.parse(app.db.get('SELECT ai FROM eventscan_findings WHERE id = ?', id).ai).title);
+  assert.deepEqual(titles, ['First', 'Second']);
+  app.db.run("DELETE FROM eventscan_findings WHERE id LIKE 'evf_cut%'");
+});
+
 test('suggest again; with the AI off, a clear message', async () => {
   queue.push(say([{ n: 1, severity: 'critical', title: 'Better title', explanation: 'x', script: '' }]));
   const f = (await tech.post(`/api/eventscan/findings/${finding.id}/suggest`)).data;
