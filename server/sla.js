@@ -411,7 +411,12 @@ function install(deps) {
     return { contracts: list, sla: pol ? { id: pol.id, name: pol.name, calendar: pol.calendar, targets: pol.targets, pauseWaiting: pol.pauseWaiting, isDefault: pol.isDefault } : null };
   });
 
-  return { ticketSla, logStatus, billingLines, policyFor, businessMs, addBusiness };
+  // Active contracts whose term ends within their reminder window (notify_days).
+  function contractsDue() {
+    return db.all(`${CSQL} WHERE c.status = 'active'`).map((c) => pub(c, false))
+      .filter((c) => c.state === 'active' && c.termEnd && c.daysLeft !== null && c.daysLeft >= 0 && c.daysLeft <= c.notifyDays);
+  }
+  return { ticketSla, logStatus, billingLines, policyFor, businessMs, addBusiness, contractsDue };
 }
 
 module.exports = { install, businessMs, addBusiness, zonedToUtc, PRIORITIES, TYPES };

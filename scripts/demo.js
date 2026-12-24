@@ -315,10 +315,21 @@ rt.listenOrExplain(server, port, undefined, async () => {
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, globex, '1200 Main Street, Suite 300', 'Richmond', 'VA', '23219', 'USA', '(804) 555-0142 x12', '(804) 555-0143', 'www.globex.example', 'globex.example', '',
   'Store opens at **9 am**; call Maria before restarting the POS.\n- Alarm code with the manager\n- Guest Wi-Fi: Globex-Guest', Date.now());
   db.run("INSERT INTO contacts (id, tenant_id, name, email, phone, created_at) VALUES ('ctc_demo1', ?, 'Maria Lopez', 'maria@globex.example', '804-555-0177', ?)", globex, Date.now());
+  { // customer logins: maria@globex.example (customer administrator) and tom@globex.example (member), both demo-password
+    const { hashPassword, id } = require('../server/lib/util');
+    for (const [email, name, role] of [['maria@globex.example', 'Maria Lopez', 'admin'], ['tom@globex.example', 'Tom Baker', 'member']]) {
+      const uid = id('usr');
+      db.run('INSERT INTO users (id, email, name, password_hash, must_change_password, created_at) VALUES (?,?,?,?,0,?)', uid, email, name, hashPassword('demo-password'), Date.now());
+      db.run('INSERT INTO memberships (tenant_id, user_id, role, created_at) VALUES (?,?,?,?)', globex, uid, role, Date.now());
+      db.run('UPDATE tickets SET requester_user_id = ? WHERE requester_email = ?', uid, email);
+    }
+    db.run("UPDATE tickets SET status = 'waiting' WHERE subject = 'Wi-Fi slow in the back office'");
+    db.run("INSERT OR REPLACE INTO platform_settings (key, value) VALUES ('portal_settings', ?)", JSON.stringify({ welcome: 'Need something? Open a ticket below or give us a call. For anything urgent, please call.', phone: '(804) 555-0100', email: 'support@acme.example', hours: 'Mon–Fri 8am–6pm ET' }));
+  }
   { // remote access history, so the Remote tab shows accessed dates
     const nodes = db.all("SELECT id, tenant_id, name FROM nodes WHERE managed = 1 ORDER BY name");
     nodes.slice(0, 4).forEach((n, i) => db.run(`INSERT INTO screen_sessions (id, tenant_id, node_id, node_name, user_email, requested_at, connected_at, ended_at, end_reason)
       VALUES (?,?,?,?, 'admin@acme.com', ?, ?, ?, 'closed')`, `scs_demo${i}`, n.tenant_id, n.id, n.name, Date.now() - (i * 26 + 2) * 3600_000, Date.now() - (i * 26 + 2) * 3600_000, Date.now() - (i * 26 + 1) * 3600_000));
   }
-  console.log(`\nDemo is running — open http://localhost:${port} in your browser\nSign in as admin@acme.com / demo-password   (Ctrl+C to stop)\n`);
+  console.log(`\nDemo is running — open http://localhost:${port} in your browser\nSign in as admin@acme.com / demo-password   (Ctrl+C to stop)\nCustomer portal: maria@globex.example (admin) or tom@globex.example (member), same password\n`);
 });

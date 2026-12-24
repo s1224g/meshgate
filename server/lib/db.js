@@ -791,6 +791,22 @@ CREATE TABLE IF NOT EXISTS contact_info (
 );
 
 -- Patch Management: what each Windows device is missing (Windows Update and winget apps), jobs, policies.
+-- In-app notifications (the bell) and which reminders were already sent.
+CREATE TABLE IF NOT EXISTS notifications (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  href TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  read_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS notifications_user ON notifications(user_id, created_at);
+CREATE TABLE IF NOT EXISTS notices_sent (
+  key TEXT PRIMARY KEY,
+  at INTEGER NOT NULL
+);
 -- Each person's Quick access links (left menu).
 CREATE TABLE IF NOT EXISTS user_quicklinks (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
