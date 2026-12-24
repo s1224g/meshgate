@@ -19,7 +19,7 @@ const LEVEL_NAME = { 1: 'Critical', 2: 'Error', 3: 'Warning', 4: 'Information' }
 const STATUSES = ['open', 'fixing', 'fixed', 'failed', 'ignored', 'info'];
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'noise'];
 const MAX_PER_DEVICE = 40;
-const AI_BATCH = 15;
+const AI_BATCH = 6;
 
 // The script the agent runs: grouped events as JSON after the marker.
 function scanScript(hours, levels) {
@@ -234,14 +234,24 @@ function install(deps) {
       ? db.all(`SELECT * FROM eventscan_findings WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids)
       : db.all("SELECT * FROM eventscan_findings WHERE node_id = ? AND status = 'open' AND ai IS NULL ORDER BY level, count DESC LIMIT 60", nodeId);
     let done = 0, error = null;
-    for (let i = 0; i < rows.length; i += AI_BATCH) {
-      const batch = rows.slice(i, i + AI_BATCH);
+    const queue = [];
+    for (let i = 0; i < rows.length; i += AI_BATCH) queue.push(rows.slice(i, i + AI_BATCH));
+    while (queue.length) {
+      const batch = queue.shift();
       const node = db.get('SELECT name, os FROM nodes WHERE id = ?', batch[0].node_id);
       const text = batch.map((f, k) => `Finding ${k + 1}\nLog: ${f.log}\nSource: ${f.source}\nEvent ID: ${f.event_id}\nLevel: ${LEVEL_NAME[f.level] || f.level}\nTimes seen: ${f.count} (first ${new Date(f.first_seen).toISOString()}, last ${new Date(f.last_seen).toISOString()})\nMessage:\n${f.message}`).join('\n\n---\n\n');
       try {
         const r = await commander.claude({ model: commander.model(), max_tokens: 8000, system: SYSTEM,
           messages: [{ role: 'user', content: `Device: ${node?.name || ''} (${node?.os || 'Windows'})\n\n${text}` }] });
-        const map = parseSuggestions((r.content || []).map((c) => c.text || '').join(''), batch.length);
+        let map;
+        try {
+          if (r.stop_reason === 'max_tokens') throw new Error('the answer was cut off');
+          map = parseSuggestions((r.content || []).map((c) => c.text || '').join(''), batch.length);
+        } catch (e) {
+          // Too long or garbled: ask again in halves (down to one finding at a time).
+          if (batch.length > 1) { const h = Math.ceil(batch.length / 2); queue.unshift(batch.slice(0, h), batch.slice(h)); continue; }
+          throw e;
+        }
         const now = U.now();
         batch.forEach((f, k) => {
           const s = map.get(k + 1);
