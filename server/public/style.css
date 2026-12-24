@@ -992,3 +992,18 @@ td .bar span { display: block; height: 100%; background: var(--accent); }
 .fwd-row { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
 .fwd-row input { margin-top: 3px; width: auto; }
 .fwd-alert { background: var(--soft); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; }
+/* Ticket status colors (Settings → Ticket statuses) */
+select.tk-status.stc-gray, .tkp-status.stc-gray { background-color: #f1f5f9; border-color: #cbd5e1; color: #475569; }
+select.tk-status.stc-blue, .tkp-status.stc-blue { background-color: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }
+select.tk-status.stc-green, .tkp-status.stc-green { background-color: #f0fdf4; border-color: #86efac; color: #15803d; }
+select.tk-status.stc-amber, .tkp-status.stc-amber { background-color: #fff7ed; border-color: #fdba74; color: #c2410c; }
+select.tk-status.stc-red, .tkp-status.stc-red { background-color: #fef2f2; border-color: #fca5a5; color: #b91c1c; }
+select.tk-status.stc-purple, .tkp-status.stc-purple { background-color: #f5f3ff; border-color: #c4b5fd; color: #6d28d9; }
+select.tk-status.stc-teal, .tkp-status.stc-teal { background-color: #f0fdfa; border-color: #5eead4; color: #0f766e; }
+.chip.st-purple { background: #f5f3ff; color: #6d28d9; }
+.chip.st-teal { background: #f0fdfa; color: #0f766e; }
+.st-swatch { display: inline-block; width: 14px; height: 14px; border-radius: 50%; vertical-align: middle; }
+.st-swatch.gray { background: #94a3b8; } .st-swatch.blue { background: #3b82f6; } .st-swatch.green { background: #22c55e; } .st-swatch.amber { background: #f59e0b; }
+.st-swatch.red { background: #ef4444; } .st-swatch.purple { background: #8b5cf6; } .st-swatch.teal { background: #14b8a6; }
+.st-table td { vertical-align: middle; }
+.st-table input[type=text] { min-width: 180px; }

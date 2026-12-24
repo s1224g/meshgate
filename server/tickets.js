@@ -15,8 +15,19 @@
 const STATUSES = ['open', 'in_progress', 'waiting', 'resolved', 'closed'];
 const PRIORITIES = ['low', 'normal', 'high', 'urgent'];
 const ACTIVE = "('open','in_progress','waiting')";
-// Statuses on top of the built-in ones: [shown as] → stored as base status + this sub-status.
-const SUBSTATUS = { scheduled: 'in_progress', on_hold: 'waiting' };
+// Ticket statuses. The five built-in ones drive behavior (active lists, reopening, emails, auto-close);
+// System Administrators can rename and recolor them and add their own, each of which "counts as" one of
+// the five: a ticket stores the base status plus the custom status as its sub-status.
+const STATUS_COLORS = ['gray', 'blue', 'green', 'amber', 'red', 'purple', 'teal'];
+const DEFAULT_STATUSES = [
+  { key: 'open', label: 'Open', color: 'blue', base: 'open', builtin: true },
+  { key: 'in_progress', label: 'In progress', color: 'gray', base: 'in_progress', builtin: true },
+  { key: 'scheduled', label: 'Scheduled', color: 'amber', base: 'in_progress' },
+  { key: 'waiting', label: 'Waiting on Customer', color: 'amber', base: 'waiting', builtin: true },
+  { key: 'on_hold', label: 'On Hold', color: 'amber', base: 'waiting' },
+  { key: 'resolved', label: 'Resolved', color: 'green', base: 'resolved', builtin: true },
+  { key: 'closed', label: 'Closed', color: 'green', base: 'closed', builtin: true },
+];
 const MAX_BODY = 20_000;
 const TYPES = ['incident', 'problem', 'request', 'change'];
 const IMPACTS = ['none', 'minor', 'major', 'site_down', 'server_issue', 'crisis'];
@@ -100,11 +111,18 @@ function install(deps) {
   const userName = (id) => { const u = id && db.get('SELECT name, email FROM users WHERE id = ?', id); return u ? (u.name || u.email) : null; };
 
   const subOf = (id) => db.get('SELECT substatus FROM ticket_substatus WHERE ticket_id = ?', id)?.substatus || null;
+  const statusList = () => {
+    try { const v = JSON.parse(db.get("SELECT value FROM platform_settings WHERE key = 'ticket_statuses'")?.value || 'null'); if (Array.isArray(v) && v.length) return v; } catch { /* defaults */ }
+    return DEFAULT_STATUSES;
+  };
+  const statusOf = (key) => statusList().find((x) => x.key === key) || null;
+  // What a ticket shows: its custom status if it still exists and counts as the ticket's base status.
+  const shownStatus = (t) => { const sub = subOf(t.id); const c = sub && statusOf(sub); return c && !c.builtin && c.base === t.status ? sub : t.status; };
   const markRead = (id, uid) => db.run('INSERT INTO ticket_reads (ticket_id, user_id, read_at) VALUES (?,?,?) ON CONFLICT(ticket_id, user_id) DO UPDATE SET read_at = excluded.read_at', id, uid, U.now());
   function publicTicket(t, tech, viewer) {
     const last = db.get(`SELECT author_name, created_at, internal FROM ticket_comments WHERE ticket_id = ? ${tech ? '' : 'AND internal = 0'} ORDER BY created_at DESC LIMIT 1`, t.id);
     return {
-      id: t.id, number: t.number, subject: t.subject, status: (['in_progress', 'waiting'].includes(t.status) && subOf(t.id)) || t.status, baseStatus: t.status, priority: t.priority,
+      id: t.id, number: t.number, subject: t.subject, status: shownStatus(t), baseStatus: t.status, priority: t.priority,
       ...(tech && viewer ? { unread: (() => { const r = db.get('SELECT read_at FROM ticket_reads WHERE ticket_id = ? AND user_id = ?', t.id, viewer.id); return !r || r.read_at < t.updated_at; })() } : {}),
       tenantId: t.tenant_id, customer: t.tenant_name, nodeId: t.node_id, machine: t.node_name,
       requester: { name: t.requester_name, email: t.requester_email }, source: t.source,
@@ -201,7 +219,10 @@ function install(deps) {
     const id = U.id('tcm');
     db.run('INSERT INTO ticket_comments (id, ticket_id, author_id, author_name, author_email, body, internal, via, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
       id, t.id, authorId, name || email || '', email || '', body, internal ? 1 : 0, via, U.now());
-    if (!byTech && ['waiting', 'resolved'].includes(t.status)) db.run("UPDATE tickets SET status = 'open', resolved_at = NULL WHERE id = ?", t.id);
+    if (!byTech && ['waiting', 'resolved'].includes(t.status)) {
+      db.run("UPDATE tickets SET status = 'open', resolved_at = NULL WHERE id = ?", t.id);
+      db.run('DELETE FROM ticket_substatus WHERE ticket_id = ?', t.id);
+    }
     touch(t.id);
     changed(t.tenant_id);
     event({ type: 'comment', ticketId: t.id, commentId: id, byTech, internal });
@@ -291,6 +312,69 @@ function install(deps) {
     return publicTicket(t, tech);
   });
 
+  // ---------- statuses ----------
+  route('GET', '/api/tickets/statuses', ({ req }) => {
+    const user = requireUser(req);
+    const list = statusList();
+    if (!techTenants(user).length) return { statuses: list.map(({ key, label, color, base, builtin }) => ({ key, label, color, base, builtin: !!builtin })), colors: STATUS_COLORS };
+    const counts = {};
+    for (const r of db.all('SELECT status, COUNT(*) AS c FROM tickets GROUP BY status')) counts[r.status] = (counts[r.status] || 0) + r.c;
+    const subs = {};
+    for (const r of db.all('SELECT s.substatus, t.status, COUNT(*) AS c FROM ticket_substatus s JOIN tickets t ON t.id = s.ticket_id GROUP BY s.substatus, t.status')) {
+      const c = list.find((x) => x.key === r.substatus);
+      if (c && !c.builtin && c.base === r.status) { subs[r.substatus] = (subs[r.substatus] || 0) + r.c; counts[r.status] -= r.c; }
+    }
+    return { statuses: list.map((x) => ({ ...x, builtin: !!x.builtin, tickets: x.builtin ? counts[x.key] || 0 : subs[x.key] || 0 })), colors: STATUS_COLORS, canEdit: !!user.sysadmin };
+  });
+  route('PUT', '/api/tickets/statuses', ({ req, body }) => {
+    const user = requireUser(req);
+    if (!user.sysadmin) throw new HttpError(403, 'only a System Administrator can change ticket statuses');
+    if (!Array.isArray(body.statuses)) throw bad('send the list of statuses');
+    const before = statusList();
+    const out = [], seen = new Set(), labels = new Set();
+    for (const x of body.statuses.slice(0, 40)) {
+      const label = str(x?.label, 40);
+      if (!label) throw bad('every status needs a name');
+      if (labels.has(label.toLowerCase())) throw bad(`two statuses are called "${label}"`);
+      labels.add(label.toLowerCase());
+      const color = STATUS_COLORS.includes(x.color) ? x.color : 'gray';
+      const old = x.key && before.find((b) => b.key === x.key);
+      if (STATUSES.includes(x.key)) { // built-in: name and color only
+        out.push({ key: x.key, label, color, base: x.key, builtin: true }); seen.add(x.key); continue;
+      }
+      const base = String(x.base || '');
+      if (!STATUSES.includes(base)) throw bad(`choose what "${label}" counts as`);
+      let key = old && !old.builtin ? old.key : '';
+      if (!key) {
+        const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24) || 'status';
+        key = /^[a-z]/.test(slug) ? slug : `s_${slug}`;
+        for (let i = 2; STATUSES.includes(key) || seen.has(key) || before.some((b) => b.key === key && b !== old); i++) key = `${slug}_${i}`.replace(/^(\d)/, 's_$1');
+      }
+      if (seen.has(key)) throw bad('a status is listed twice');
+      seen.add(key);
+      out.push({ key, label, color, base });
+    }
+    for (const k of STATUSES) if (!seen.has(k)) throw bad('the five built-in statuses (Open, In progress, Waiting, Resolved, Closed) can be renamed but not deleted');
+    const now = U.now();
+    db.tx(() => {
+      // Deleted custom statuses: their tickets show the status they counted as.
+      for (const b of before.filter((b) => !b.builtin && !out.some((o) => o.key === b.key))) db.run('DELETE FROM ticket_substatus WHERE substatus = ?', b.key);
+      // A custom status that now counts as something else moves its tickets with it.
+      for (const o of out.filter((o) => !o.builtin)) {
+        const b = before.find((x) => x.key === o.key);
+        if (b && b.base !== o.base) {
+          const closed = ['resolved', 'closed'].includes(o.base);
+          db.run(`UPDATE tickets SET status = ?, resolved_at = ${closed ? 'COALESCE(resolved_at, ?)' : 'NULL'}, updated_at = ? WHERE id IN (SELECT ticket_id FROM ticket_substatus WHERE substatus = ?)`,
+            ...(closed ? [o.base, now, now, o.key] : [o.base, now, o.key]));
+        }
+      }
+      db.run("INSERT INTO platform_settings (key, value) VALUES ('ticket_statuses', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(out));
+    });
+    audit(providerId() || null, user.email, 'ticket.statuses', out.map((o) => o.label).join(', '));
+    bus?.emit?.('tickets');
+    return { statuses: out };
+  });
+
   route('GET', '/api/tickets/:id', ({ req, p }) => {
     const user = requireUser(req);
     const t = getTicket(user, p.id);
@@ -311,7 +395,9 @@ function install(deps) {
     const set = {};
     let sub;
     if (body.status !== undefined) {
-      if (SUBSTATUS[body.status]) { if (!tech) throw new HttpError(403, 'only technicians set that status'); sub = body.status; body.status = SUBSTATUS[body.status]; } else sub = null;
+      const st = statusOf(String(body.status));
+      if (!st) throw bad('unknown status');
+      if (!st.builtin) { if (!tech) throw new HttpError(403, 'only technicians set that status'); sub = st.key; body.status = st.base; } else { sub = null; body.status = st.key; }
       if (!STATUSES.includes(body.status)) throw bad('unknown status');
       // Customers can close their own ticket or reopen it.
       if (!tech && !['resolved', 'closed', 'open'].includes(body.status)) throw new HttpError(403, 'only technicians set that status');
