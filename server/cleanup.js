@@ -118,17 +118,18 @@ function RegBackups { @(Get-ChildItem -LiteralPath $regRoot -Directory -ErrorAct
 function regScript(mode, arg = []) {
   const tail = mode === 'scan'
     ? `$all = RegIssues
-'${MARK}' + (ConvertTo-Json -InputObject ([ordered]@{ mode = 'scan'; issues = @($all | Select-Object -First 500); total = $all.Count; backups = (RegBackups) }) -Compress -Depth 4)`
+'${MARK}' + (ConvertTo-Json -InputObject ([ordered]@{ mode = 'scan'; issues = @($all | Select-Object -First 500); total = $all.Count; backups = @(RegBackups) }) -Compress -Depth 4)`
     : mode === 'fix'
       ? `$ids = @(${arg.map((x) => `'${x}'`).join(',')})
-$sel = @(RegIssues | Where-Object { $ids -contains $_.id })
+$all = RegIssues
+$sel = @($all | ForEach-Object { $_ } | Where-Object { $ids -contains $_.id })
 $r = RegFix $sel
-'${MARK}' + (ConvertTo-Json -InputObject ([ordered]@{ mode = 'fix'; result = $r; asked = $ids.Count; backups = (RegBackups) }) -Compress -Depth 4)`
+'${MARK}' + (ConvertTo-Json -InputObject ([ordered]@{ mode = 'fix'; result = $r; asked = $ids.Count; backups = @(RegBackups) }) -Compress -Depth 4)`
       : `$dir = Join-Path $regRoot '${arg}'
 if (-not (Test-Path -LiteralPath $dir)) { throw 'That backup is not on this device any more' }
 $n = 0; $bad = 0
 foreach ($f in Get-ChildItem -LiteralPath $dir -Filter *.reg | Sort-Object Name) { & reg.exe import $f.FullName 2>&1 | Out-Null; if ($LASTEXITCODE -eq 0) { $n++ } else { $bad++ } }
-'${MARK}' + (ConvertTo-Json -InputObject ([ordered]@{ mode = 'restore'; backup = '${arg}'; restored = $n; failed = $bad; backups = (RegBackups) }) -Compress -Depth 4)`;
+'${MARK}' + (ConvertTo-Json -InputObject ([ordered]@{ mode = 'restore'; backup = '${arg}'; restored = $n; failed = $bad; backups = @(RegBackups) }) -Compress -Depth 4)`;
   return `$ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 ${REG_PS}
@@ -294,7 +295,7 @@ function parse(output) {
   try {
     const j = JSON.parse(s.slice(i + MARK.length).trim().split('\n')[0]);
     const arr = (x) => (Array.isArray(x) ? x : x ? [x] : []);
-    return { ...j, items: arr(j.items), disks: arr(j.disks), ...(j.issues !== undefined ? { issues: arr(j.issues) } : {}), ...(j.backups !== undefined ? { backups: arr(j.backups) } : {}) };
+    return { ...j, items: arr(j.items), disks: arr(j.disks), ...(j.issues !== undefined ? { issues: arr(j.issues) } : {}), ...(j.backups !== undefined ? { backups: arr(j.backups).filter((b) => b && b.name) } : {}) };
   } catch { return null; }
 }
 
