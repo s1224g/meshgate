@@ -1306,3 +1306,7 @@ textarea.es-script { resize: vertical; border: 2px solid #f59e0b; }
 @media (max-width: 700px) { .pt-donuts { grid-template-columns: repeat(2, 1fr); } .pt-tiles { grid-template-columns: 1fr; } .pt-tiles > div + div { border-left: 0; padding-left: 0; } }
 .pt-chip .ico { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .pt-tile { display: block; width: 100%; }
+/* The device tabs' More ▾ menu drops below the bar: the bar must not clip it. */
+.bk-tabs.dev-tabs { overflow: visible; flex-wrap: wrap; }
+.dev-tabs .tb-wrap { position: relative; }
+.dev-more-menu { top: 100%; z-index: 30; }
