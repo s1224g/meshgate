@@ -335,7 +335,7 @@ async function customerFrame(main, t, page, admin) {
 const SECTIONS = {
   tickets: [['tickets', 'Tickets'], ['helpdesk', 'Help Desk']],
   automation: [['automation', 'Scripts'], ['eventscan', 'Event log scans'], ['patches', 'Patch Management'], ['software', 'Software']],
-  docs: [['docs', 'IT Documentation'], ['kb', 'Knowledge Base'], ['vault', 'Passwords'], ['assets', 'Assets']],
+  docs: [['docs', 'IT Documentation'], ['vault', 'Passwords'], ['assets', 'Assets']],
 };
 const sectionPage = (page) => (page === 'newticket' || page === 'ticket' ? 'tickets' : page);
 const sectionOf = (page) => { const p = sectionPage(page); return Object.keys(SECTIONS).find((k) => SECTIONS[k].some(([x]) => x === p)) || p; };
@@ -710,6 +710,7 @@ function staffNav(t, tid, page, framed) {
       item('devices', 'Devices', 'devices'),
       item('automation', 'Automation', 'automation'),
       item('docs', 'Docs', 'doc'),
+      item('kb', 'Knowledge Base', 'kb'),
       item('reports', 'Reports', 'reports'),
       quickAccess()),
     h('div', { class: 'navbottom' }, h('div', { class: 'flywrap' }, adminHead, adminSub)));
