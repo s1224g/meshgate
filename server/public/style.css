@@ -1259,3 +1259,50 @@ textarea.es-script { resize: vertical; border: 2px solid #f59e0b; }
 .cu-step.done { color: #15803d; border-color: #bbf7d0; background: #f0fdf4; }
 .cu-step.running { color: #1f6fb2; border-color: #93c5fd; font-weight: 600; }
 .cu-step small { opacity: .75; }
+
+/* ---- Patch Management overview ---- */
+.pt-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 14px; }
+.pt-chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: #fff; font-size: 13px; color: var(--ink); cursor: pointer; }
+.pt-chip:hover { border-color: #b8c4d3; }
+.pt-chip.on { background: #e8f1fb; border-color: #9cc3ea; color: #1f6fb2; font-weight: 600; }
+.pt-chip .pt-ci { width: 15px; height: 15px; }
+.pt-menu { left: 0; right: auto; min-width: 220px; max-height: 340px; overflow: auto; padding: 6px 0; }
+.pt-opt { margin: 0; padding: 6px 12px; font-size: 13px; }
+.pt-opt:hover { background: var(--soft); }
+.pt-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; margin-bottom: 16px; align-items: stretch; }
+.pt-card { margin: 0; }
+.pt-card h3 { margin: 0 0 12px; font-size: 14px; font-weight: 600; }
+.pt-pct { font-size: 26px; font-weight: 700; letter-spacing: -.02em; }
+.pt-bar { height: 16px; border-radius: 4px; background: #e5e7eb; overflow: hidden; margin: 8px 0 18px; }
+.pt-bar > div { height: 100%; background: #3aa76d; border-radius: 4px 0 0 4px; }
+.pt-donuts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.pt-donut { display: grid; gap: 6px; justify-items: center; }
+.pt-ringwrap { position: relative; width: 100%; max-width: 130px; aspect-ratio: 1; }
+.pt-ring { width: 100%; height: 100%; display: block; }
+.pt-ringmid { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 2px; color: #334155; }
+.pt-ringmid span { font-size: 11px; font-weight: 600; text-align: center; line-height: 1.15; max-width: 70px; }
+.pt-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 14px; font-size: 12px; color: var(--muted); }
+.pt-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.pt-tiles { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 16px; height: 100%; }
+.pt-tiles > div + div { border-left: 1px solid var(--line); padding-left: 16px; }
+.pt-tgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.pt-tgrid.one { grid-template-columns: 1fr; }
+.pt-tile { position: relative; text-align: left; padding: 16px 16px 14px; border-radius: 10px; border: 1px solid var(--line); background: #fff; cursor: pointer; font: inherit; color: inherit; min-height: 104px; }
+.pt-tile:hover { border-color: #9cc3ea; box-shadow: 0 2px 10px rgba(31, 111, 178, .08); }
+.pt-tn { font-size: 26px; font-weight: 700; letter-spacing: -.02em; }
+.pt-tile.bad .pt-tn { color: #c2410c; }
+.pt-tl { font-size: 12.5px; color: var(--muted); line-height: 1.35; margin-top: 4px; }
+.pt-go { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; border-radius: 50%; background: #fff1e6; color: #ea7a2a; display: grid; place-items: center; font-size: 13px; }
+.pt-head { display: flex; justify-content: space-between; align-items: baseline; }
+.pt-scroll { max-height: 400px; overflow: auto; }
+.pt-table { width: 100%; margin: 0; font-size: 13px; }
+.pt-table th { position: sticky; top: 0; background: #fff; z-index: 1; }
+.pt-table td { vertical-align: middle; }
+.pt-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; background: #3aa76d; }
+.pt-dot.bad { background: #e5484d; }
+.pt-num { color: #1f6fb2; font-weight: 600; font-variant-numeric: tabular-nums; }
+.pt-preset { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: #fff4e5; color: #92400e; font-size: 13px; }
+@media (max-width: 1200px) { .pt-grid { grid-template-columns: 1fr; } }
+@media (max-width: 700px) { .pt-donuts { grid-template-columns: repeat(2, 1fr); } .pt-tiles { grid-template-columns: 1fr; } .pt-tiles > div + div { border-left: 0; padding-left: 0; } }
+.pt-chip .ico { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.pt-tile { display: block; width: 100%; }

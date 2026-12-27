@@ -201,6 +201,7 @@ From a device: device page → **Scripts**, or **Actions ▾ → Run a script…
 
   A('patches', 'Patch management', 'staff', 'patch patches windows update updates winget apps install scan reboot policy schedule security critical', `
 Automation → **Patch Management** (all customers) or a customer's **Patches** tab.
+- **Overview**: the share of Windows devices fully patched, a donut per device type, tiles (devices missing critical patches, missing OS patches, pending reboot, missing software updates, failed and available OS patches; click one to see those devices), the top vulnerable devices and the top missing OS patches (click a patch to install it on every device missing it). The filter chips (customers, device types, online/offline, classifications) apply to the Overview and Devices tabs.
 - **Devices**: each Windows device's missing security, critical and other updates, apps with updates (winget), restart pending, last scan and install.
 - Tick devices → **Scan now** or **Install updates…** (choose categories, apps, and reboot: never, if needed, always).
 - **Automatic patching**: per customer, choose days and time, categories, apps, and reboot behavior.

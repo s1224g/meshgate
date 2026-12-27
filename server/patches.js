@@ -57,6 +57,8 @@ function install(deps) {
 
   // ---------- what a device looks like here ----------
   const isWindows = (n) => /windows/i.test(n.os || '');
+  // PC, server, Mac or Linux, from the OS name.
+  const typeOf = (os) => { const o = String(os || ''); return /windows/i.test(o) ? (/server/i.test(o) ? 'server' : 'pc') : /mac|darwin|os x/i.test(o) ? 'mac' : /linux|ubuntu|debian|centos|fedora|red ?hat|rhel|suse|alpine|rocky|alma|arch/i.test(o) ? 'linux' : 'other'; };
   function deviceRow(n, tenantName) {
     const st = db.get('SELECT * FROM patch_state WHERE node_id = ?', n.id);
     const counts = Object.fromEntries([...CATEGORIES, 'apps'].map((k) => [k, 0]));
@@ -65,14 +67,20 @@ function install(deps) {
     }
     const os = CATEGORIES.reduce((a, k) => a + counts[k], 0);
     const job = db.get("SELECT id, kind, status, created_at FROM patch_jobs WHERE node_id = ? AND status IN ('queued','sent','running') ORDER BY created_at DESC LIMIT 1", n.id);
-    const last = db.get("SELECT kind, status, message, finished_at FROM patch_jobs WHERE node_id = ? AND kind != 'scan' AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1", n.id);
+    const last = db.get("SELECT kind, status, message, result, finished_at FROM patch_jobs WHERE node_id = ? AND kind != 'scan' AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1", n.id);
+    // Failed: what the last install could not install and the device is still missing.
+    let failed = [];
+    try {
+      const f = (JSON.parse(last?.result || '{}').failed || []).map((x) => x.title);
+      if (f.length) { const still = new Set(db.all("SELECT title FROM patch_items WHERE node_id = ? AND kind = 'os'", n.id).map((r) => r.title)); failed = f.filter((t) => still.has(t)); }
+    } catch { failed = []; }
     const supported = !!n.managed && isWindows(n);
     const oldAgent = supported && n.agent_version && !newer(n.agent_version, MIN_AGENT);
     const status = !supported ? 'unsupported' : oldAgent ? 'old_agent' : !st?.scanned_at ? 'not_scanned'
       : st.os_error && !os ? 'error' : counts.security + counts.critical ? 'critical' : os + counts.apps ? 'missing' : 'ok';
     return {
       id: n.id, name: n.name, os: n.os, online: !!n.last_seen && U.now() - n.last_seen < ONLINE_MS, lastSeen: n.last_seen, agentVersion: n.agent_version,
-      tenantId: n.tenant_id, customer: tenantName, status, counts, missing: os, apps: counts.apps,
+      tenantId: n.tenant_id, customer: tenantName, type: typeOf(n.os), status, counts, missing: os, apps: counts.apps, failed,
       scannedAt: st?.scanned_at || null, rebootPending: !!st?.reboot_pending, lastInstallAt: st?.last_install_at || null,
       osError: st?.os_error || '', appsError: st?.apps_error || '', appsSupported: !!st?.apps_supported,
       job: job ? { id: job.id, kind: job.kind, status: job.status, at: job.created_at } : null,
@@ -84,19 +92,33 @@ function install(deps) {
     message: j.message, requestedBy: j.requested_by, createdAt: j.created_at, startedAt: j.started_at, finishedAt: j.finished_at });
   const jobsOf = (where, ...args) => db.all(`SELECT * FROM patch_jobs WHERE ${where} ORDER BY created_at DESC LIMIT 100`, ...args).map(publicJob);
   const isStaff = (u) => !!u.is_superadmin || !!providerRole(u);
+  // Every missing OS patch, with the devices missing it (for "Top missing OS patches").
+  function patchList(ids) {
+    const m = new Map();
+    for (let i = 0; i < ids.length; i += 400) {
+      const part = ids.slice(i, i + 400);
+      for (const r of db.all(`SELECT key, title, kb, category, node_id FROM patch_items WHERE kind = 'os' AND node_id IN (${part.map(() => '?').join(',')})`, ...part)) {
+        const x = m.get(r.key) || { key: r.key, title: r.title, kb: r.kb, category: r.category, nodes: [] };
+        x.nodes.push(r.node_id); m.set(r.key, x);
+      }
+    }
+    return [...m.values()];
+  }
 
   route('GET', '/api/t/:tid/patches', ({ req, p }) => {
     requireRole(req, p.tid, 'admin');
     const t = db.get('SELECT name FROM tenants WHERE id = ?', p.tid);
-    return { devices: nodesOf(p.tid).map((n) => deviceRow(n, t.name)), policy: policyOf(p.tid), jobs: jobsOf('tenant_id = ?', p.tid), categories: CAT_LABEL, minAgent: MIN_AGENT };
+    const devices = nodesOf(p.tid).map((n) => deviceRow(n, t.name));
+    return { devices, patches: patchList(devices.map((x) => x.id)), policy: policyOf(p.tid), jobs: jobsOf('tenant_id = ?', p.tid), categories: CAT_LABEL, minAgent: MIN_AGENT };
   });
   // Every organization (provider staff).
   route('GET', '/api/provider/patches', ({ req }) => {
     const u = requireUser(req);
     if (!isStaff(u)) throw new HttpError(403, 'provider staff only');
     const tenants = db.all('SELECT id, name FROM tenants ORDER BY name');
+    const devices = tenants.flatMap((t) => nodesOf(t.id).map((n) => deviceRow(n, t.name)));
     return {
-      devices: tenants.flatMap((t) => nodesOf(t.id).map((n) => deviceRow(n, t.name))),
+      devices, patches: patchList(devices.map((x) => x.id)),
       policies: tenants.map((t) => ({ tenantId: t.id, customer: t.name, provider: t.id === providerId(), ...policyOf(t.id) })),
       jobs: jobsOf('1 = 1'), categories: CAT_LABEL, minAgent: MIN_AGENT,
     };
