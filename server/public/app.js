@@ -5097,8 +5097,7 @@ async function customersPage(main, t) {
   main.append(h('div', { class: 'stats cx-stats' },
     stat(cs.length, cs.length === 1 ? 'Customer' : 'Customers'),
     stat(`${sum('online')} / ${sum('machines')}`, 'Devices online'),
-    stat(cs.filter((c) => c.critical || c.warning).length, 'Customers with alerts', cs.some((c) => c.critical) ? 'bad' : cs.some((c) => c.warning) ? 'warn' : ''),
-    stat(sum('openTickets'), 'Open tickets')));
+    stat(cs.filter((c) => c.critical || c.warning).length, 'Customers with alerts', cs.some((c) => c.critical) ? 'bad' : cs.some((c) => c.warning) ? 'warn' : '')));
   main.append(h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, d.customers.length ? h('table', {},
     h('thead', {}, h('tr', {}, ['', 'Customer', 'Services', 'Machines', 'Alerts', 'Tickets', 'Added', ''].map((x) => h('th', {}, x)))),
     h('tbody', {}, d.customers.flatMap((c) => {
