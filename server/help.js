@@ -6,9 +6,9 @@ const A = (id, title, who, keywords, body) => ({ id, title, who, keywords, body:
 
 const ARTICLES = [
   A('getting-started', 'Getting around Command Center', 'all', 'menu navigation sidebar layout start overview new', `
-**The left menu** has the main areas: Dashboard, Tickets, Alerts, Customers, Devices, Automation, Docs and Reports. **Admin** at the bottom holds Team, Billing, SLAs & Contracts, Auth keys, Audit log, Settings and Import from Atera (most are for System Administrators).
+**The left menu** has the main areas: Dashboard, Tickets, Alerts, Customers, Devices, Automation, Docs, Knowledge Base and Reports. **Admin** at the bottom holds Team, Billing, SLAs & Contracts, Auth keys, Audit log, Settings and Import from Atera (most are for System Administrators).
 
-**Tabs at the top** of a section show its pages, for example Automation has Scripts, Patch Management and Software; Docs has IT Documentation, Knowledge Base, Passwords and Assets; Tickets has Tickets and Help Desk.
+**Tabs at the top** of a section show its pages, for example Automation has Scripts, Patch Management and Software; Docs has IT Documentation, Passwords and Assets; Tickets has Tickets and Help Desk.
 
 **The top bar** has:
 - **Search** (Ctrl+K, or ⌘K on a Mac): jump to any customer, device, ticket or page.
@@ -222,7 +222,7 @@ Docs → **IT Documentation** (all customers) or a customer's **Documentation** 
 **Manage templates** changes fields or adds your own templates (they apply to every customer). Documents keep a revision history.`),
 
   A('knowledge-base', 'Knowledge Base', 'all', 'knowledge base kb article how to guide procedure', `
-Docs → **Knowledge Base** for articles shared with every customer, or a customer's **Knowledge** tab for theirs. Write articles with headings, lists, links and attachments. Customers see articles shared with them in their portal.`),
+**Knowledge Base** in the left menu for articles shared with every customer, or a customer's **Knowledge** tab for theirs. Write articles with headings, lists, links and attachments. Customers see articles shared with them in their portal.`),
 
   A('passwords', 'Password vault', 'staff', 'password vault passwords credentials secret lastpass unlock export', `
 Docs → **Passwords** (global) or a customer's **Passwords** tab.
