@@ -2881,24 +2881,150 @@ const PATCH_STATUS = {
 };
 const REBOOT_LABEL = { never: 'Never restart', if_needed: 'Restart if needed', always: 'Always restart' };
 const DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const ptUI = { tab: 'devices', q: '', customer: '', status: '', sel: new Set() };
+const ptUI = { tab: 'overview', q: '', customer: '', status: '', sel: new Set(), preset: '', f: { customers: new Set(), types: new Set(), avail: new Set(), cats: new Set() } };
+const PT_TYPES = { pc: 'Windows PC', server: 'Windows Server', mac: 'Mac', linux: 'Linux' };
+const PT_PRESET = { critical: 'Missing critical patches', missing: 'Missing OS patches', reboot: 'Pending reboot', apps: 'Missing software updates', failed: 'Failed OS patches' };
+const PT_OS_CATS = ['security', 'critical', 'definitions', 'updates', 'drivers', 'features', 'other'];
+// Generic device-type pictures for the donuts.
+const ptIcon = (k) => {
+  const S = (...kids) => svg('svg', { viewBox: '0 0 24 24', width: 26, height: 26, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, ...kids);
+  if (k === 'pc') return S(svg('rect', { x: 3, y: 4, width: 18, height: 12, rx: 1.5 }), svg('path', { d: 'M9 20h6M12 16v4' }));
+  if (k === 'server') return S(svg('rect', { x: 4, y: 3.5, width: 16, height: 7, rx: 1.5 }), svg('rect', { x: 4, y: 13.5, width: 16, height: 7, rx: 1.5 }), svg('path', { d: 'M8 7h.01M8 17h.01' }));
+  if (k === 'mac') return S(svg('rect', { x: 5, y: 5, width: 14, height: 10, rx: 1.5 }), svg('path', { d: 'M3 19h18l-2-4H5z' }));
+  return S(svg('rect', { x: 3, y: 4, width: 18, height: 16, rx: 2 }), svg('path', { d: 'M7 9l3 3-3 3M12.5 15h4' }));
+};
+// One donut: up to date (green), missing (amber), the rest (grey).
+function ptDonut(k, ok, miss, other) {
+  const total = ok + miss + other, r = 42, C = 2 * Math.PI * r;
+  const seg = (n, off, color) => (n ? svg('circle', { cx: 50, cy: 50, r, fill: 'none', stroke: color, 'stroke-width': 12, 'stroke-dasharray': `${(n / total) * C} ${C}`, 'stroke-dashoffset': -off * C / total, transform: 'rotate(-90 50 50)' }) : null);
+  const ring = svg('svg', { viewBox: '0 0 100 100', class: 'pt-ring' }, svg('circle', { cx: 50, cy: 50, r, fill: 'none', stroke: '#e5e7eb', 'stroke-width': 12 }),
+    total ? [seg(ok, 0, '#3aa76d'), seg(miss, ok, '#f0a443'), seg(other, ok + miss, '#d1d5db')] : null);
+  return h('div', { class: 'pt-donut', title: total ? `${ok} up to date · ${miss} missing patches · ${other} not scanned or not patched here` : 'No devices' },
+    h('div', { class: 'pt-ringwrap' }, ring, h('div', { class: 'pt-ringmid' }, ptIcon(k), h('span', {}, PT_TYPES[k]))),
+    h('div', { class: 'sub', style: 'text-align:center' }, total ? (k === 'mac' || k === 'linux' ? `${total} device${total === 1 ? '' : 's'} · not patched here` : `${ok} of ${total} up to date`) : 'No devices'));
+}
+// A filter chip with a dropdown of tick boxes.
+function ptChip(label, ic, options, set, onChange) {
+  const box = h('div', { class: 'tb-menu pt-menu', style: 'display:none', onclick: (e) => e.stopPropagation() },
+    options.length ? options.map(([v, l]) => { const c = h('input', { type: 'checkbox', checked: set.has(v), onchange: (e) => { if (e.target.checked) set.add(v); else set.delete(v); onChange(); } }); return h('label', { class: 'check pt-opt' }, c, h('span', {}, l)); })
+      : h('div', { class: 'sub', style: 'padding:8px 10px' }, 'Nothing to choose'),
+    set.size ? h('button', { class: 'linkbtn', style: 'margin:4px 10px 6px', onclick: () => { set.clear(); onChange(); } }, 'Clear') : null);
+  const btn = h('button', { class: `pt-chip ${set.size ? 'on' : ''}`, onclick: (e) => { e.stopPropagation(); const open = box.style.display === 'none'; for (const m of document.querySelectorAll('.tb-menu')) m.style.display = 'none'; box.style.display = open ? '' : 'none'; } },
+    ic, label, set.size ? ` · ${set.size}` : '');
+  return h('div', { class: 'tb-wrap' }, btn, box);
+}
+// The filters, applied to the overview and the device list alike.
+function ptFilter(d) {
+  const f = ptUI.f;
+  return d.devices.filter((x) => (!f.customers.size || f.customers.has(x.tenantId)) && (!f.types.size || f.types.has(x.type)) && (!f.avail.size || f.avail.has(x.online ? 'online' : 'offline')));
+}
+const ptCats = () => (ptUI.f.cats.size ? PT_OS_CATS.filter((c) => ptUI.f.cats.has(c)) : PT_OS_CATS);
+const ptMissing = (x) => ptCats().reduce((n, c) => n + (x.counts[c] || 0), 0);
+const ptCritical = (x) => ['security', 'critical'].filter((c) => ptCats().includes(c)).reduce((n, c) => n + (x.counts[c] || 0), 0);
+const ptPatchable = (x) => !['unsupported'].includes(x.status);
+const ptScanned = (x) => ptPatchable(x) && !['not_scanned', 'old_agent', 'error'].includes(x.status);
+function ptPresetMatch(x) {
+  return { critical: () => ptCritical(x) > 0, missing: () => ptMissing(x) > 0, reboot: () => x.rebootPending, apps: () => x.apps > 0, failed: () => (x.failed || []).length > 0 }[ptUI.preset]?.() ?? true;
+}
+function ptFilterBar(d, all, again) {
+  const customers = [...new Map(d.devices.map((x) => [x.tenantId, x.customer])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  const f = ptUI.f, any = f.customers.size + f.types.size + f.avail.size + f.cats.size;
+  const I = (name) => icon(name, 'ico pt-ci');
+  return h('div', { class: 'pt-filters' },
+    all ? ptChip('Customers', I('customers'), customers, f.customers, again) : null,
+    ptChip('Device types', I('devices'), Object.entries(PT_TYPES), f.types, again),
+    ptChip('Availability', I('alerts'), [['online', 'Online'], ['offline', 'Offline']], f.avail, again),
+    ptChip('Classifications', I('patch'), PT_OS_CATS.map((c) => [c, d.categories[c] || c]), f.cats, again),
+    any ? h('button', { class: 'linkbtn', onclick: () => { for (const k of Object.keys(f)) f[k].clear(); again(); } }, 'Clear filters') : null);
+}
+function ptOverview(body, d, all, again) {
+  const F = ptFilter(d), ids = new Set(F.map((x) => x.id));
+  const win = F.filter(ptPatchable), scanned = win.filter(ptScanned);
+  const upToDate = scanned.filter((x) => ptMissing(x) === 0);
+  const pct = win.length ? Math.round((upToDate.length / win.length) * 100) : 0;
+  const goDevices = (preset) => { ptUI.tab = 'devices'; ptUI.preset = preset; ptUI.status = ''; render(); };
+  const cats = new Set(ptCats());
+  const patches = (d.patches || []).filter((p) => cats.has(p.category)).map((p) => ({ ...p, here: p.nodes.filter((n) => ids.has(n)) })).filter((p) => p.here.length).sort((a, b) => b.here.length - a.here.length || a.title.localeCompare(b.title));
+  const byType = (k) => { const l = F.filter((x) => x.type === k); const ok = l.filter((x) => ptScanned(x) && ptMissing(x) === 0).length, miss = l.filter((x) => ptScanned(x) && ptMissing(x) > 0).length; return [ok, miss, l.length - ok - miss]; };
+  const tile = (n, l1, l2, preset, cls, onClick) => h('button', { class: `pt-tile ${cls || ''}`, onclick: onClick || (() => goDevices(preset)) },
+    h('div', { class: 'pt-tn' }, n.toLocaleString()), h('div', { class: 'pt-tl' }, l1, h('br'), l2), h('span', { class: 'pt-go' }, '→'));
+  const failedN = F.reduce((n, x) => n + (x.failed || []).length, 0);
+  const crit = F.filter((x) => ptCritical(x) > 0).length;
+  body.append(h('div', { class: 'pt-grid' },
+    h('div', { class: 'card pt-card' }, h('h3', {}, 'OS patching status'),
+      h('div', { class: 'row', style: 'justify-content:space-between;align-items:baseline' }, h('div', { class: 'pt-pct' }, `${pct}%`), h('span', { class: 'sub' }, `${upToDate.length} of ${win.length} Windows device${win.length === 1 ? '' : 's'} fully patched`)),
+      h('div', { class: 'pt-bar' }, h('div', { style: `width:${pct}%` })),
+      h('div', { class: 'pt-donuts' }, ['pc', 'server', 'mac', 'linux'].map((k) => ptDonut(k, ...byType(k)))),
+      h('div', { class: 'pt-legend' }, h('span', {}, h('i', { style: 'background:#3aa76d' }), 'Up to date'), h('span', {}, h('i', { style: 'background:#f0a443' }), 'Missing patches'), h('span', {}, h('i', { style: 'background:#d1d5db' }), 'Not scanned / not patched here'))),
+    h('div', { class: 'card pt-card' },
+      h('div', { class: 'pt-tiles' },
+        h('div', {}, h('h3', {}, 'Devices'), h('div', { class: 'pt-tgrid' },
+          tile(crit, 'Devices missing', 'critical patches', 'critical', crit ? 'bad' : ''),
+          tile(F.filter((x) => ptMissing(x) > 0).length, 'Devices missing', 'OS patches', 'missing'),
+          tile(F.filter((x) => x.rebootPending).length, 'Devices', 'pending reboot', 'reboot'),
+          tile(F.filter((x) => x.apps > 0).length, 'Devices missing', 'software updates', 'apps'))),
+        h('div', {}, h('h3', {}, 'OS patches'), h('div', { class: 'pt-tgrid one' },
+          tile(failedN, 'Failed', 'OS patches', 'failed', failedN ? 'bad' : ''),
+          tile(patches.length, 'Available', 'OS patches', null, '', () => ptPatchesModal(patches, F, d, 'Available OS patches'))))))));
+  // Top vulnerable devices / top missing OS patches
+  const vuln = F.filter((x) => ptMissing(x) > 0).sort((a, b) => ptMissing(b) - ptMissing(a) || ptCritical(b) - ptCritical(a)).slice(0, 12);
+  body.append(h('div', { class: 'pt-grid' },
+    h('div', { class: 'card pt-card' }, h('div', { class: 'pt-head' }, h('h3', {}, 'Top vulnerable devices'), h('button', { class: 'linkbtn', onclick: () => goDevices('missing') }, 'See all devices ›')),
+      vuln.length ? h('div', { class: 'pt-scroll' }, h('table', { class: 'pt-table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Device name'), h('th', {}, 'Device type'), h('th', { style: 'text-align:right' }, 'Missing OS patches'))),
+        h('tbody', {}, vuln.map((x) => h('tr', { class: 'click', onclick: () => patchDeviceModal(x) },
+          h('td', {}, h('div', { class: 'name' }, h('span', { class: `pt-dot ${ptCritical(x) ? 'bad' : 'ok'}`, title: ptCritical(x) ? 'Missing security or critical patches' : 'No security or critical patches missing' }), x.name), all ? h('div', { class: 'sub', style: 'padding-left:16px' }, x.customer) : null),
+          h('td', { class: 'sub' }, PT_TYPES[x.type] || x.os), h('td', { style: 'text-align:right' }, h('span', { class: 'pt-num' }, ptMissing(x))))))))
+        : h('div', { class: 'empty' }, scanned.length ? 'No devices are missing patches. ✓' : 'No scanned devices yet.')),
+    h('div', { class: 'card pt-card' }, h('div', { class: 'pt-head' }, h('h3', {}, 'Top missing OS patches'), patches.length ? h('button', { class: 'linkbtn', onclick: () => ptPatchesModal(patches, F, d, 'Available OS patches') }, 'See all OS patches ›') : null),
+      patches.length ? h('div', { class: 'pt-scroll' }, ptPatchTable(patches.slice(0, 12), F, d)) : h('div', { class: 'empty' }, 'Nothing missing.'))));
+}
+function ptPatchTable(list, F, d) {
+  return h('table', { class: 'pt-table' }, h('thead', {}, h('tr', {}, ['Patch name', 'Classification', 'OS type'].map((x) => h('th', {}, x)), h('th', { style: 'text-align:right' }, 'Devices'))),
+    h('tbody', {}, list.map((p) => h('tr', { class: 'click', onclick: () => ptPatchDevices(p, F, d) },
+      h('td', {}, p.title, p.kb ? h('a', { href: `https://support.microsoft.com/help/${p.kb.replace(/^KB/i, '')}`, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation(), style: 'margin-left:6px' }, p.kb) : null),
+      h('td', { class: 'sub' }, d.categories[p.category] || p.category), h('td', { class: 'sub' }, 'Windows'), h('td', { style: 'text-align:right' }, h('span', { class: 'pt-num' }, p.here.length))))));
+}
+function ptPatchesModal(list, F, d, title) {
+  openModal(`${title} (${list.length})`, h('p', { class: 'muted small' }, 'Click a patch to see the devices missing it and install it on them.'), h('div', { style: 'max-height:60vh;overflow:auto' }, ptPatchTable(list, F, d)));
+}
+// One patch: the devices missing it, and install it on them.
+function ptPatchDevices(p, F, d) {
+  const err = h('div');
+  const devs = F.filter((x) => p.here.includes(x.id));
+  const picked = new Set(devs.map((x) => x.id));
+  const reboot = h('select', { style: 'width:auto' }, Object.entries(REBOOT_LABEL).map(([k, l]) => h('option', { value: k, selected: k === 'if_needed' }, l)));
+  openModal(p.title, err, h('p', { class: 'muted small' }, [d.categories[p.category], p.kb].filter(Boolean).join(' · ')),
+    h('div', { class: 'tablewrap', style: 'max-height:45vh;overflow:auto' }, h('table', {}, h('tbody', {}, devs.map((x) => {
+      const c = h('input', { type: 'checkbox', checked: true, onchange: (e) => { if (e.target.checked) picked.add(x.id); else picked.delete(x.id); } });
+      return h('tr', {}, h('td', { class: 'bk-cb' }, c), h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${x.online ? 'on' : ''}` }), x.name), h('div', { class: 'sub' }, x.customer)), h('td', { class: 'sub' }, x.online ? 'Online' : `Offline · installs when it is back`));
+    })))),
+    h('div', { class: 'row', style: 'margin-top:12px;justify-content:flex-end' }, h('span', { class: 'sub' }, 'Restart'), reboot,
+      h('button', { class: 'primary', onclick: action(async () => {
+        const sel = devs.filter((x) => picked.has(x.id));
+        if (!sel.length) throw new Error('tick at least one device');
+        const started = [], skipped = [];
+        for (const [tid, ds] of Object.entries(sel.reduce((m, x) => { (m[x.tenantId] ||= []).push(x.id); return m; }, {}))) {
+          const r = await api('POST', `/api/t/${tid}/patches/install`, { nodeIds: ds, items: Object.fromEntries(ds.map((id) => [id, { os: [p.key], apps: [] }])), reboot: reboot.value });
+          started.push(...r.started); skipped.push(...r.skipped);
+        }
+        toast(`${started.length ? `Installing on ${started.join(', ')}` : 'Nothing started'}${skipped.length ? ` · skipped: ${skipped.map((x) => `${x.name} (${x.reason})`).join(', ')}` : ''}`);
+        closeModal(); render();
+      }, err) }, `Install on ${devs.length === 1 ? 'this device' : 'these devices'}`)));
+}
 async function patchesPage(main, t, admin) {
   const all = isStaff() && t.isProvider;
   const d = all ? await api('GET', '/api/provider/patches') : await api('GET', `/api/t/${t.id}/patches`);
   const policies = all ? d.policies : [{ tenantId: t.id, customer: t.name, ...d.policy }];
   const devices = d.devices.filter((x) => x.status !== 'unsupported');
   const cnt = (f) => devices.filter(f).length;
+  void cnt;
   if (!all && !isStaff()) main.append(header('Patches', `Windows and app updates on ${t.name}'s computers.`));
   if (all) main.append(header('Patch Management', 'Windows updates and third-party apps (winget) on every customer\'s Windows computers.'));
-  main.append(h('div', { class: 'stats', style: 'grid-template-columns:repeat(auto-fit,minmax(170px,1fr))' },
-    [['Up to date', `${cnt((x) => x.status === 'ok')} / ${devices.length}`, ''], ['Missing security updates', cnt((x) => x.status === 'critical'), cnt((x) => x.status === 'critical') ? 'bad' : ''],
-      ['Restart pending', cnt((x) => x.rebootPending), cnt((x) => x.rebootPending) ? 'warn' : ''], ['Apps to update', devices.reduce((n, x) => n + x.apps, 0), ''],
-      ['Not scanned / old agent', cnt((x) => ['not_scanned', 'old_agent', 'error'].includes(x.status)), '']]
-      .map(([l, n, c]) => h('div', { class: `stat ${c}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
   const body = h('div');
-  const tabs = h('div', { class: 'bk-tabs', style: 'margin-bottom:14px' }, [['devices', 'Devices'], ['policies', 'Automatic patching'], ['history', 'History']].map(([k, l]) =>
-    h('button', { class: `bk-tab ${ptUI.tab === k ? 'on' : ''}`, onclick: () => { ptUI.tab = k; render(); } }, l)));
-  main.append(tabs, body);
+  const tabs = h('div', { class: 'bk-tabs', style: 'margin-bottom:14px' }, [['overview', 'Overview'], ['devices', 'Devices'], ['policies', 'Automatic patching'], ['history', 'History']].map(([k, l]) =>
+    h('button', { class: `bk-tab ${ptUI.tab === k ? 'on' : ''}`, onclick: () => { ptUI.tab = k; if (k !== 'devices') ptUI.preset = ''; render(); } }, l)));
+  main.append(['overview', 'devices'].includes(ptUI.tab) ? ptFilterBar(d, all, () => render()) : null, tabs, body);
+  if (ptUI.tab === 'overview') ptOverview(body, d, all, () => render());
   const groupByTenant = (list) => list.reduce((m, x) => { (m[x.tenantId] ||= []).push(x); return m; }, {});
   async function forSelected(list, fn) {
     const started = [], skipped = [];
@@ -2913,15 +3039,17 @@ async function patchesPage(main, t, admin) {
   if (ptUI.tab === 'devices') {
     const customers = [...new Map(d.devices.map((x) => [x.tenantId, x.customer])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
     const q = h('input', { type: 'search', placeholder: 'Search devices', value: ptUI.q, style: 'max-width:240px' });
-    const cust = all ? h('select', { style: 'width:auto' }, h('option', { value: '' }, 'All customers'), customers.map(([id, n]) => h('option', { value: id, selected: id === ptUI.customer }, n))) : null;
+    void customers;
+    const cust = null;
     const st = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'Windows devices'), Object.entries(PATCH_STATUS).map(([k, [, l]]) => h('option', { value: k, selected: k === ptUI.status }, l)));
     const wrap = h('div', { class: 'tablewrap' });
     const bar = h('div', { class: 'bk-toolbar', style: 'border:1px solid var(--line);border-radius:10px 10px 0 0;border-bottom:0' });
-    body.append(h('div', { class: 'row', style: 'gap:8px;margin-bottom:10px' }, q, cust, st), bar, wrap);
+    const presetChip = ptUI.preset ? h('span', { class: 'pt-preset' }, `Showing: ${PT_PRESET[ptUI.preset]}`, h('button', { class: 'linkbtn', title: 'Show all', onclick: () => { ptUI.preset = ''; render(); } }, '✕')) : null;
+    body.append(h('div', { class: 'row', style: 'gap:8px;margin-bottom:10px' }, q, st, presetChip), bar, wrap);
     const draw = () => {
       ptUI.q = q.value; ptUI.customer = cust?.value || ''; ptUI.status = st.value;
       const s = q.value.trim().toLowerCase();
-      const list = d.devices.filter((x) => (!ptUI.customer || x.tenantId === ptUI.customer) && (ptUI.status ? x.status === ptUI.status : x.status !== 'unsupported')
+      const list = ptFilter(d).filter((x) => ptPresetMatch(x) && (ptUI.status ? x.status === ptUI.status : x.status !== 'unsupported')
         && (!s || [x.name, x.os, x.customer].join(' ').toLowerCase().includes(s)));
       const sel = list.filter((x) => ptUI.sel.has(x.id));
       const tb = (ic, label, fn, dis, title) => h('button', { class: 'bk-tool', disabled: dis, title, onclick: action(fn) }, icon(ic), label);

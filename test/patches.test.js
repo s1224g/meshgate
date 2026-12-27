@@ -61,6 +61,14 @@ test('the agent scans and reports what is missing', async () => {
   const detail = (await admin.get(`/api/t/${acme}/patches/devices/${pc.id}`)).data;
   assert.ok(detail.items.some((i) => i.kb === 'KB5050001' && i.category === 'security' && i.reboot));
   assert.ok(detail.items.some((i) => i.kind === 'app' && i.key === 'Google.Chrome' && i.available === '131.0.6778.205'));
+  // The overview: device type, and each missing OS patch with the devices missing it.
+  const list = (await admin.get(`/api/t/${acme}/patches`)).data;
+  assert.equal(list.devices.find((x) => x.id === pc.id).type, 'pc');
+  assert.deepEqual(list.devices.find((x) => x.id === pc.id).failed, []);
+  const kb = list.patches.find((x) => x.kb === 'KB5050001');
+  assert.ok(kb && kb.category === 'security' && kb.nodes.includes(pc.id));
+  assert.ok(!list.patches.some((x) => x.key === 'Google.Chrome'), 'apps are not OS patches');
+  assert.ok((await admin.get('/api/provider/patches')).data.patches.some((x) => x.kb === 'KB5050001'));
 });
 
 test('install on demand: by category plus apps; partial result; rescan afterwards', async () => {
