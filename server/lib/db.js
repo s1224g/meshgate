@@ -759,6 +759,19 @@ CREATE TABLE IF NOT EXISTS doc_files (
   uploaded_by TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
+-- A customer's own attachments (Attachments tab).
+CREATE TABLE IF NOT EXISTS customer_files (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  uploaded_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS customer_files_tenant ON customer_files(tenant_id, created_at);
 CREATE TABLE IF NOT EXISTS ticket_files (
   id TEXT PRIMARY KEY,
   ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
