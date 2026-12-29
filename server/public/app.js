@@ -332,10 +332,9 @@ async function customerFrame(main, t, page, admin) {
 }
 
 // Pages grouped under one menu item, shown as tabs at the top.
+// Pages that share a tab bar. Everything else is its own item in the left menu (or under Admin).
 const SECTIONS = {
-  tickets: [['tickets', 'Tickets'], ['helpdesk', 'Help Desk']],
-  automation: [['automation', 'Scripts'], ['eventscan', 'Event log scans'], ['patches', 'Patch Management'], ['software', 'Software']],
-  docs: [['docs', 'IT Documentation'], ['vault', 'Passwords'], ['assets', 'Assets']],
+  automation: [['automation', 'Scripts'], ['eventscan', 'Event log scans']],
 };
 const sectionPage = (page) => (page === 'newticket' || page === 'ticket' ? 'tickets' : page);
 const sectionOf = (page) => { const p = sectionPage(page); return Object.keys(SECTIONS).find((k) => SECTIONS[k].some(([x]) => x === p)) || p; };
@@ -697,21 +696,25 @@ function staffNav(t, tid, page, framed) {
   if (t.isProvider) state.navCounts = { tickets: t.stats.tickets, alerts: t.stats.allAlerts };
   const s = state.navCounts || {};
   const sub = (p, label) => h('a', { href: `#/t/${prov}/${p}`, class: page === p && tid === prov ? 'on' : '' }, label);
-  const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, isSysAdmin() ? sub('users', 'Team') : null, isSysAdmin() ? sub('billing', 'Billing') : null, isSysAdmin() ? sub('contracts', 'SLAs & Contracts') : null, sub('keys', 'Auth keys'), sub('audit', 'Audit log'), isSysAdmin() ? sub('settings', 'Settings') : null, isSysAdmin() ? sub('atera', 'Import from Atera') : null);
-  const adminHead = h('button', { type: 'button', class: `item grp ${!framed && tid === prov && ['users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera'].includes(page) ? 'on' : ''}`, onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
+  const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, sub('automation', 'Automation'), sub('software', 'Software'), isSysAdmin() ? sub('users', 'Team') : null, isSysAdmin() ? sub('billing', 'Billing') : null, isSysAdmin() ? sub('contracts', 'SLAs & Contracts') : null, sub('keys', 'Auth keys'), sub('audit', 'Audit log'), isSysAdmin() ? sub('settings', 'Settings') : null, isSysAdmin() ? sub('atera', 'Import from Atera') : null);
+  if (sectionOf(page) === 'automation' && tid === prov) for (const a of adminSub.querySelectorAll('a')) if (a.getAttribute('href').endsWith('/automation')) a.classList.add('on');
+  const adminHead = h('button', { type: 'button', class: `item grp ${!framed && tid === prov && ['users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera', 'automation', 'eventscan', 'software'].includes(page) ? 'on' : ''}`, onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
     icon('admin'), h('span', { class: 'lbl' }, 'Admin'), icon('chevron', 'ico chev up'));
   document.addEventListener('click', (e) => { if (!adminSub.contains(e.target) && !adminHead.contains(e.target)) { adminSub.style.display = 'none'; adminHead.classList.remove('open'); } });
   return h('nav', { class: 'nav' },
     h('div', { class: 'navmain' },
       item('dashboard', 'Dashboard', 'dashboard'),
       item('tickets', 'Tickets', 'tickets', s.tickets),
-      item('alerts', 'Alerts', 'alerts', s.alerts),
       item('customers', 'Customers', 'customers'),
       item('devices', 'Devices', 'devices'),
-      item('automation', 'Automation', 'automation'),
-      item('docs', 'Docs', 'doc'),
-      item('kb', 'Knowledge Base', 'kb'),
+      item('alerts', 'Alerts', 'alerts', s.alerts),
+      item('patches', 'Patch Management', 'patch'),
       item('reports', 'Reports', 'reports'),
+      item('helpdesk', 'Help Desk', 'helpdesk'),
+      item('kb', 'Knowledge Base', 'kb'),
+      item('docs', 'IT Documentation', 'doc'),
+      item('assets', 'Assets', 'box'),
+      item('vault', 'Password Vault', 'lock'),
       quickAccess()),
     h('div', { class: 'navbottom' }, h('div', { class: 'flywrap' }, adminHead, adminSub)));
 }
