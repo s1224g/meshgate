@@ -128,7 +128,7 @@ async function render() {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
     state.routeArg2 = m[4] || null;
-    const pages = { files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
+    const pages = { files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -226,7 +226,7 @@ const ROLE_HELP = {
   customer: { owner: 'Manages the organization: contacts, devices and settings', admin: 'Manages the organization: contacts, devices and settings', member: 'Their own devices and tickets' },
 };
 const userTypeLabel = (t) => (state.me.user.sysadmin ? 'System Administrator' : state.me.user.type === 'technician' ? 'Technician' : t ? roleName(t.role, t.isProvider) : '');
-const MAIN_PAGES = new Set(['eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -659,7 +659,7 @@ async function searchPalette() {
   input.focus();
   const pages = [
     ['Dashboard', 'dashboard'], ['Tickets', 'tickets'], ['New ticket', 'newticket'], ['Help Desk', 'helpdesk'], ['Alerts', 'alerts'], ['Customers', 'customers'], ['Devices', 'devices'],
-    ['Scripts', 'automation'], ['Patch Management', 'patches'], ['Software', 'software'], ['IT Documentation', 'docs'], ['Knowledge Base', 'kb'], ['Passwords', 'vault'], ['Assets', 'assets'], ['Reports', 'reports'],
+    ['Scripts', 'automation'], ['Patch Management', 'patches'], ['Software', 'software'], ['IT Documentation', 'docs'], ['Knowledge Base', 'kb'], ['Passwords', 'vault'], ['Assets', 'assets'], ['Inventory', 'inventory'], ['Reports', 'reports'],
     ['Auth keys', 'keys'], ['Audit log', 'audit'], ...(isSysAdmin() ? [['Team', 'users'], ['Billing', 'billing'], ['SLAs & Contracts', 'contracts'], ['Settings', 'settings'], ['Import from Atera', 'atera']] : []),
   ].map(([label, p]) => ({ kind: 'Pages', label, sub: '', href: `#/t/${prov}/${p}` }));
   if (!searchCache || Date.now() - searchCache.at > 60_000) {
@@ -722,6 +722,7 @@ function staffNav(t, tid, page, framed) {
       item('kb', 'Knowledge Base', 'kb'),
       item('docs', 'IT Documentation', 'doc'),
       item('assets', 'Assets', 'box'),
+      item('inventory', 'Inventory', 'cart'),
       item('vault', 'Password Vault', 'lock'),
       quickAccess()),
     h('div', { class: 'navbottom' }, h('div', { class: 'flywrap' }, adminHead, adminSub)));
@@ -842,6 +843,7 @@ const ICON = {
   reports: () => [svg('path', { d: 'M5 20V10M10 20V4M15 20v-7M20 20v-4' })],
   doc: () => [svg('path', { d: 'M6.5 3.5h7.5l4 4v13h-11.5z' }), svg('path', { d: 'M13.5 3.5v4.5h4.5M9.5 12h5M9.5 15.5h5' })],
   download: () => [svg('path', { d: 'M12 3.5v11M7.5 10l4.5 4.5 4.5-4.5' }), svg('path', { d: 'M4 15.5v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3' })],
+  cart: () => [svg('path', { d: 'M3 4h2.5l2.2 10.5h10.6L20.5 7H6.6' }), svg('circle', { cx: 9.5, cy: 19, r: 1.4 }), svg('circle', { cx: 17, cy: 19, r: 1.4 })],
   box: () => [svg('path', { d: 'M3.5 7.5 12 3.5l8.5 4v9L12 20.5l-8.5-4z' }), svg('path', { d: 'M3.5 7.5 12 11.5l8.5-4M12 11.5v9' })],
   key: () => [svg('circle', { cx: 8, cy: 15, r: 4.5 }), svg('path', { d: 'M11.2 11.8 20 3M16.5 6.5l2.5 2.5M14.5 8.5l2 2' })],
   kb: () => [svg('path', { d: 'M4.5 5.5c2.6-1 5.1-.8 7.5.8 2.4-1.6 4.9-1.8 7.5-.8v13c-2.6-1-5.1-.8-7.5.8-2.4-1.6-4.9-1.8-7.5-.8z' }), svg('path', { d: 'M12 6.3v13' })],
@@ -3258,7 +3260,7 @@ async function reportsPage(main, t) {
   const today = new Date(), iso = (x) => x.toISOString().slice(0, 10);
   if (!rpUI.from) { rpUI.from = iso(new Date(today.getFullYear(), today.getMonth(), 1)); rpUI.to = iso(today); rpUI.month = iso(today).slice(0, 7); }
   main.append(h('div', { class: 'no-print' }, header('Reports', 'Device inventory, patch and backup status, tickets and time, and a monthly summary to send to a customer.')));
-  const TABS = [['inventory', 'Device inventory'], ['health', 'Patch & backup status'], ['tickets', 'Tickets & time'], ['summary', 'Customer summary'], ...(isStaff() ? [['custom', 'Custom reports']] : [])];
+  const TABS = [['inventory', 'Device inventory'], ['health', 'Patch & backup status'], ['tickets', 'Tickets & time'], ['summary', 'Customer summary'], ...(isStaff() ? [['sales', 'Sales'], ['custom', 'Custom reports']] : [])];
   main.append(h('div', { class: 'bk-tabs no-print', style: 'margin-bottom:14px' }, TABS.map(([k, l]) => h('button', { class: `bk-tab ${rpUI.tab === k ? 'on' : ''}`, onclick: () => { rpUI.tab = k; render(); } }, l))));
   if (rpUI.tab === 'custom') return customReportsTab(main, all);
   const cust = h('select', { style: 'width:auto' }, rpUI.tab !== 'summary' ? h('option', { value: '' }, 'All customers') : null, all.map((c) => h('option', { value: c.id, selected: c.id === rpUI.tenant }, c.name)));
@@ -3305,6 +3307,7 @@ async function reportsPage(main, t) {
       }))) : h('div', { class: 'empty' }, rpUI.problems ? 'Nothing needs attention. 🎉' : 'No devices.')));
   }
 
+  if (rpUI.tab === 'sales') return salesReportTab(bar, out, q);
   if (rpUI.tab === 'tickets') {
     const from = h('input', { type: 'date', value: rpUI.from, style: 'width:auto' }), to = h('input', { type: 'date', value: rpUI.to, style: 'width:auto' });
     for (const el of [from, to]) el.addEventListener('change', () => { rpUI.from = from.value; rpUI.to = to.value; render(); });
@@ -8398,6 +8401,222 @@ async function commanderCard(main) {
       }, err) }, 'Save'),
       h('button', { onclick: action(async () => { const r = await api('POST', '/api/platform/commander/test'); res.replaceChildren(h('div', { class: 'okbox' }, `The AI answered: ${r.reply}`)); }, err) }, 'Test'),
       s.keySet ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm('Remove the API key and turn Ask Beacon off?')) return; await api('PUT', '/api/platform/commander', { apiKey: '', enabled: false }); cmdState.enabled = null; toast('Removed'); render(); }, err) }, 'Remove key') : null)));
+}
+
+// ---------- Inventory: computers (by serial) and parts (by quantity) that SBS sells ----------
+const invUI = { q: '', type: '', stock: false };
+async function inventoryPage(main, t) {
+  const base = `#/t/${t.id}/inventory`;
+  if (state.routeArg) return inventoryItemPage(main, t, state.routeArg, base);
+  const d = await api('GET', '/api/inventory');
+  main.append(header('Inventory', 'Computers and parts you sell. Computers are kept one by one by serial number; parts and accessories by quantity.',
+    h('button', { onclick: () => { rpUI.tab = 'sales'; go(`#/t/${t.id}/reports`); } }, 'Sales report'),
+    h('button', { class: 'primary', onclick: () => invItemModal(d) }, '+ New item')));
+  const tot = d.totals;
+  const stat = (n, l) => h('div', { class: 'stat' }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l));
+  main.append(h('div', { class: 'stats' }, stat(tot.items, 'Items'), stat(tot.inStock, 'In stock'), stat(fmtMoney(tot.stockCost), 'Stock at purchase price'), stat(fmtMoney(tot.stockPrice), 'Stock at selling price'), stat(tot.soldThisMonth, 'Sold this month')));
+  const q = h('input', { type: 'search', placeholder: 'Search name or part number', value: invUI.q, style: 'max-width:280px' });
+  q.addEventListener('input', () => { invUI.q = q.value; draw(); });
+  const type = h('select', { style: 'width:auto', onchange: (e) => { invUI.type = e.target.value; draw(); } }, h('option', { value: '' }, 'All types'),
+    [...new Set(d.items.map((i) => i.type))].sort().map((x) => h('option', { value: x, selected: invUI.type === x }, x)));
+  const stock = h('input', { type: 'checkbox', checked: invUI.stock, onchange: (e) => { invUI.stock = e.target.checked; draw(); } });
+  main.append(h('div', { class: 'row kb-filters' }, q, type, h('label', { class: 'check', style: 'margin:0' }, stock, h('span', {}, 'In stock only'))));
+  const out = h('div');
+  main.append(out);
+  function draw() {
+    const s = invUI.q.trim().toLowerCase();
+    const list = d.items.filter((i) => (!s || `${i.name} ${i.sku}`.toLowerCase().includes(s)) && (!invUI.type || i.type === invUI.type) && (!invUI.stock || i.inStock > 0));
+    if (!d.items.length) return out.replaceChildren(h('div', { class: 'card empty' }, 'Nothing in inventory yet. Add an item (for example "Dell Latitude 5450"), then add stock with its serial numbers.'));
+    if (!list.length) return out.replaceChildren(h('div', { class: 'card empty' }, 'No items match.'));
+    out.replaceChildren(h('div', { class: 'tablewrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Item', 'Type', 'Kept by', 'In stock', 'Purchase price', 'Selling price', 'Sold', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, list.map((i) => h('tr', {},
+        h('td', {}, h('a', { class: 'name', href: `${base}/${i.id}` }, i.name), i.sku ? h('div', { class: 'sub' }, i.sku) : null),
+        h('td', {}, i.type), h('td', { class: 'sub' }, i.tracking === 'serial' ? 'Serial number' : 'Quantity'),
+        h('td', {}, i.inStock ? h('b', {}, String(i.inStock)) : h('span', { class: 'chip warn' }, 'Out of stock')),
+        h('td', {}, i.cost != null ? fmtMoney(i.cost) : h('span', { class: 'sub' }, '—'), i.inStock && i.stockCost ? h('div', { class: 'sub' }, `${fmtMoney(i.stockCost)} on hand`) : null),
+        h('td', {}, i.price != null ? fmtMoney(i.price) : h('span', { class: 'sub' }, '—')),
+        h('td', { class: 'sub' }, i.sold ? `${i.sold}${i.lastSold ? ` · last ${fmtDay(i.lastSold)}` : ''}` : '—'),
+        h('td', { style: 'white-space:nowrap;text-align:right' },
+          h('button', { class: 'sm', onclick: () => invStockModal(i) }, '+ Stock'), ' ',
+          h('button', { class: 'sm primary', disabled: !i.inStock, onclick: action(async () => invSellModal(i, d.customers)) }, 'Sell'))))))));
+  }
+  draw();
+}
+
+async function inventoryItemPage(main, t, id, base) {
+  const [i, d] = await Promise.all([api('GET', `/api/inventory/items/${id}`), api('GET', '/api/inventory')]);
+  main.append(h('div', { class: 'asset-head' }, h('a', { href: base, class: 'asset-back', title: 'Back to inventory' }, '←'),
+    h('div', {}, h('h1', {}, i.name), h('div', { class: 'sub' }, [i.type, i.tracking === 'serial' ? 'kept by serial number' : 'kept by quantity', i.sku ? `part # ${i.sku}` : '', i.warrantyMonths ? `${i.warrantyMonths}-month warranty` : ''].filter(Boolean).join(' · '))),
+    h('div', { class: 'row', style: 'margin-left:auto' },
+      h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete ${i.name} from inventory? Past sales stay in the Sales report.`)) return; await api('DELETE', `/api/inventory/items/${i.id}`); toast('Deleted'); go(base); }) }, 'Delete'),
+      h('button', { onclick: () => invItemModal(d, i) }, 'Edit'),
+      h('button', { onclick: () => invStockModal(i) }, '+ Stock'),
+      h('button', { class: 'primary', disabled: !i.inStock, onclick: action(async () => invSellModal(i, d.customers)) }, 'Sell'))));
+  const stat = (n, l) => h('div', { class: 'stat' }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l));
+  const profit = i.sales.reduce((s, x) => s + (x.profit ?? 0), 0);
+  main.append(h('div', { class: 'stats' }, stat(i.inStock, 'In stock'), stat(fmtMoney(i.stockCost), 'Stock at purchase price'), stat(i.price != null ? fmtMoney(i.price) : '—', 'Selling price'), stat(i.sold, 'Sold'), stat(fmtMoney(profit), 'Profit so far')));
+  if (i.notes) main.append(h('div', { class: 'card', style: 'white-space:pre-wrap' }, i.notes));
+  if (i.tracking === 'serial') {
+    main.append(h('h2', { style: 'margin-top:22px' }, 'In stock'), i.units.length ? h('div', { class: 'tablewrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Serial number', 'Purchase price', 'Received', 'Note', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, i.units.map((u) => h('tr', {},
+        h('td', { class: 'mono' }, u.serial), h('td', {}, u.cost != null ? fmtMoney(u.cost) : h('span', { class: 'sub' }, '—')), h('td', { class: 'sub' }, ago(u.receivedAt)), h('td', { class: 'sub' }, u.note || ''),
+        h('td', { style: 'white-space:nowrap;text-align:right' },
+          h('button', { class: 'sm primary', onclick: action(async () => invSellModal(i, d.customers, [u.id])) }, 'Sell'), ' ',
+          h('button', { class: 'sm', onclick: () => invUnitModal(u) }, 'Edit'), ' ',
+          h('button', { class: 'sm danger', onclick: action(async () => { if (!confirm(`Remove ${u.serial} from stock? (Not sold: for example lost, broken or kept for yourselves.)`)) return; await api('DELETE', `/api/inventory/units/${u.id}`); toast('Removed'); render(); }) }, 'Remove'))))))) : h('div', { class: 'card empty' }, 'None in stock. Use + Stock to add serial numbers.'));
+  }
+  main.append(h('h2', { style: 'margin-top:22px' }, 'Sold'), invSalesTable(i.sales, { item: false }));
+}
+
+// A table of sales lines (item page and Sales report).
+function invSalesTable(rows, { item = true } = {}) {
+  if (!rows.length) return h('div', { class: 'card empty' }, 'No sales yet.');
+  const prov = state.me.provider?.id;
+  return h('div', { class: 'tablewrap' }, h('table', {},
+    h('thead', {}, h('tr', {}, ['Date', 'Sale', 'Customer', item ? 'Item' : null, 'Serial / qty', 'Purchase price', 'Sold price', 'Profit', 'Bill', 'Ticket', ''].filter((x) => x !== null).map((x) => h('th', {}, x)))),
+    h('tbody', {}, rows.map((s) => h('tr', {},
+      h('td', {}, fmtDay(s.soldOn)), h('td', { class: 'sub' }, `#${s.number}`),
+      h('td', {}, h('a', { href: `#/t/${s.tenantId}/overview` }, s.customer)),
+      item ? h('td', {}, s.itemId ? h('a', { href: `#/t/${prov}/inventory/${s.itemId}` }, s.itemName) : s.itemName) : null,
+      h('td', {}, s.serial ? h('span', { class: 'mono' }, s.serial) : `× ${s.quantity}`, s.assetId ? h('div', {}, h('a', { class: 'sub', href: `#/t/${s.tenantId}/assets/${s.assetId}` }, 'their asset')) : null),
+      h('td', {}, s.cost != null ? fmtMoney(s.cost) : h('span', { class: 'sub' }, '—')),
+      h('td', {}, fmtMoney(s.revenue), s.quantity > 1 ? h('div', { class: 'sub' }, `${s.quantity} × ${fmtMoney(s.priceEach)}`) : null),
+      h('td', {}, s.profit == null ? h('span', { class: 'sub' }, '—') : h('span', { class: s.profit < 0 ? 'chip bad' : '' }, fmtMoney(s.profit))),
+      h('td', { class: 'sub' }, s.billed ? 'on bill' : 'not billed'),
+      h('td', {}, s.ticketId ? h('a', { href: `#/t/${s.tenantId}/ticket/${s.ticketId}` }, `#${s.ticketNumber}`) : h('span', { class: 'sub' }, '—')),
+      h('td', { style: 'text-align:right' }, h('button', { class: 'sm', title: 'The customer gave it back', onclick: action(async () => {
+        if (!confirm(`Return ${s.serial ? `${s.itemName} (SN ${s.serial})` : `${s.quantity} × ${s.itemName}`} to stock?\n\nIt comes off ${s.customer}'s bill${s.assetId ? ' and their assets' : ''}. The ticket stays.`)) return;
+        await api('POST', `/api/inventory/sales/${s.id}/return`); toast('Back in stock'); render();
+      }) }, 'Return')))))));
+}
+
+function invItemModal(d, i) {
+  const err = h('div');
+  const name = h('input', { type: 'text', value: i?.name || '', placeholder: 'e.g. Dell Latitude 5450 (i5, 16 GB, 512 GB)', maxlength: 200 });
+  let tracking = i?.tracking || 'serial';
+  const kinds = h('div', { class: 'kind-cards' });
+  const drawKinds = () => kinds.replaceChildren(...[['serial', 'By serial number', 'Computers, laptops, servers: each unit has its own record'], ['quantity', 'By quantity', 'Parts and accessories: cables, docks, RAM']].map(([k, l, hint]) =>
+    h('label', { class: `kind-card ${tracking === k ? 'on' : ''}`, style: i ? 'cursor:default;opacity:.8' : '' }, h('input', { type: 'radio', name: 'invtrack', checked: tracking === k, disabled: !!i, onchange: () => { tracking = k; type.value = k === 'serial' ? 'Laptop' : 'Peripheral'; drawKinds(); } }),
+      h('div', {}, h('b', {}, l), h('div', { class: 'sub' }, hint)))));
+  drawKinds();
+  const type = h('select', {}, [...new Set([...d.types, i?.type].filter(Boolean))].map((x) => h('option', { value: x, selected: (i?.type || 'Laptop') === x }, x)));
+  const sku = h('input', { type: 'text', value: i?.sku || '', placeholder: 'Optional' });
+  const cost = h('input', { type: 'number', step: '0.01', min: 0, value: i?.cost ?? '', placeholder: '0.00' });
+  const price = h('input', { type: 'number', step: '0.01', min: 0, value: i?.price ?? '', placeholder: '0.00' });
+  const warranty = h('input', { type: 'number', step: 1, min: 0, value: i?.warrantyMonths ?? '', placeholder: 'e.g. 36' });
+  const notes = h('textarea', { rows: 2, placeholder: 'Specs, vendor, anything useful' }, i?.notes || '');
+  const f = (l, el, hint) => h('div', { class: 'field' }, h('label', {}, l), el, hint ? h('div', { class: 'sub' }, hint) : null);
+  openModal(i ? `Edit ${i.name}` : 'New inventory item', err, f('Name', name), h('div', { class: 'field' }, h('label', {}, 'Keep it'), kinds, i ? h('div', { class: 'sub' }, 'This can\'t change after the item is made.') : null),
+    h('div', { class: 'grid2' }, f('Type (as it will show in the customer\'s assets)', type), f('Part number', sku)),
+    h('div', { class: 'grid2' }, f('Purchase price each', cost, 'The default for new stock'), f('Selling price each', price, 'The default when you sell')),
+    f('Warranty (months)', warranty, 'Sets the warranty date on the customer\'s asset, counted from the sale'), f('Notes', notes),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => {
+      const body = { name: name.value, type: type.value, sku: sku.value, cost: cost.value, price: price.value, warrantyMonths: warranty.value, notes: notes.value };
+      const out = i ? await api('PATCH', `/api/inventory/items/${i.id}`, body) : await api('POST', '/api/inventory/items', { ...body, tracking });
+      closeModal(); toast('Saved');
+      if (i) render(); else go(`#/t/${state.me.provider.id}/inventory/${out.id}`);
+    }, err) }, 'Save'), h('button', { onclick: closeModal }, 'Cancel')));
+  name.focus();
+}
+
+function invStockModal(i) {
+  const err = h('div');
+  const cost = h('input', { type: 'number', step: '0.01', min: 0, value: i.cost ?? '', placeholder: '0.00' });
+  const note = h('input', { type: 'text', placeholder: 'e.g. order 12345 from Ingram' });
+  let main;
+  if (i.tracking === 'serial') {
+    const ta = h('textarea', { rows: 6, placeholder: 'One serial number per line (a barcode scanner works: scan each one)', class: 'mono' });
+    const count = h('div', { class: 'sub' }, '0 serial numbers');
+    ta.addEventListener('input', () => { const n = ta.value.split(/[\r\n,;\t]+/).filter((x) => x.trim()).length; count.textContent = `${n} serial number${n === 1 ? '' : 's'}`; });
+    main = h('div', { class: 'field' }, h('label', {}, 'Serial numbers'), ta, count);
+  } else {
+    const q = h('input', { type: 'number', step: 1, value: '', placeholder: 'e.g. 10', style: 'width:140px' });
+    main = h('div', { class: 'field' }, h('label', {}, 'How many'), q, h('div', { class: 'sub' }, `${i.inStock} in stock now. Enter a minus number to take some off (lost, used yourselves).`));
+    main.q = q;
+  }
+  openModal(`Add stock: ${i.name}`, err, main,
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Purchase price each'), cost), h('div', { class: 'field' }, h('label', {}, 'Note'), note)),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => {
+      const body = i.tracking === 'serial' ? { serials: main.querySelector('textarea').value, cost: cost.value, note: note.value } : { quantity: Number(main.q.value), cost: cost.value, note: note.value };
+      const r = await api('POST', `/api/inventory/items/${i.id}/stock`, body);
+      closeModal(); toast(`${r.added > 0 ? `Added ${r.added}` : `Took off ${-r.added}`}: ${r.item.inStock} in stock`); render();
+    }, err) }, 'Save'), h('button', { onclick: closeModal }, 'Cancel')));
+  (main.querySelector('textarea') || main.q).focus();
+}
+
+function invUnitModal(u) {
+  const err = h('div');
+  const serial = h('input', { type: 'text', value: u.serial, class: 'mono' });
+  const cost = h('input', { type: 'number', step: '0.01', min: 0, value: u.cost ?? '' });
+  const note = h('input', { type: 'text', value: u.note || '' });
+  openModal(`Edit ${u.serial}`, err, h('div', { class: 'field' }, h('label', {}, 'Serial number'), serial),
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Purchase price'), cost), h('div', { class: 'field' }, h('label', {}, 'Note'), note)),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => { await api('PATCH', `/api/inventory/units/${u.id}`, { serial: serial.value, cost: cost.value, note: note.value }); closeModal(); toast('Saved'); render(); }, err) }, 'Save'), h('button', { onclick: closeModal }, 'Cancel')));
+}
+
+// Sell: to a customer, with what happens next (their asset, their bill, a setup ticket).
+async function invSellModal(i, customers, preselect) {
+  const item = i.units ? i : await api('GET', `/api/inventory/items/${i.id}`);
+  const err = h('div');
+  const cust = h('select', {}, h('option', { value: '' }, 'Choose a customer…'), customers.map((c) => h('option', { value: c.id }, c.name)));
+  const price = h('input', { type: 'number', step: '0.01', min: 0, value: item.price ?? '', placeholder: '0.00' });
+  const date = h('input', { type: 'date', value: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10) });
+  const note = h('textarea', { rows: 2, placeholder: 'Optional: who it is for, setup notes (goes on the ticket and the asset)' });
+  const sel = new Set(preselect || (item.units.length === 1 ? [item.units[0].id] : []));
+  let qty = null, pick;
+  const summary = h('div', { class: 'inv-sum' });
+  const count = () => (item.tracking === 'serial' ? sel.size : Number(qty.value) || 0);
+  const costOf = () => (item.tracking === 'serial' ? item.units.filter((u) => sel.has(u.id)).reduce((s, u) => s + (u.cost || 0), 0) : count() * (item.cost || 0));
+  const sum = () => {
+    const n = count(), rev = n * (Number(price.value) || 0), c = costOf();
+    summary.replaceChildren(h('span', {}, `${n} × ${fmtMoney(Number(price.value) || 0)} = `, h('b', {}, fmtMoney(rev))), h('span', { class: 'sub' }, `Cost ${fmtMoney(c)}`), h('span', {}, 'Profit ', h('b', { class: rev - c < 0 ? 'neg' : '' }, fmtMoney(rev - c))));
+  };
+  if (item.tracking === 'serial') {
+    pick = h('div', { class: 'inv-pick' }, item.units.map((u) => h('label', { class: 'check' },
+      h('input', { type: 'checkbox', checked: sel.has(u.id), onchange: (e) => { e.target.checked ? sel.add(u.id) : sel.delete(u.id); sum(); } }),
+      h('span', { class: 'mono' }, u.serial), u.cost != null ? h('span', { class: 'sub' }, ` · cost ${fmtMoney(u.cost)}`) : null)));
+  } else {
+    qty = h('input', { type: 'number', min: 1, max: item.inStock, step: 1, value: 1, style: 'width:120px' });
+    qty.addEventListener('input', sum);
+    pick = h('div', {}, qty, h('span', { class: 'sub' }, ` of ${item.inStock} in stock`));
+  }
+  price.addEventListener('input', sum);
+  const box = (label, hint, on) => { const c = h('input', { type: 'checkbox', checked: on }); return [c, h('label', { class: 'check' }, c, h('span', {}, h('b', {}, label), h('span', { class: 'sub' }, ` ${hint}`)))]; };
+  const [aBox, aRow] = box('Add to their assets', 'with the serial number, prices and warranty', item.tracking === 'serial');
+  const [bBox, bRow] = box('Put it on their bill', 'a one-time charge in Billing for that month', true);
+  const [tBox, tRow] = box('Open a setup ticket', 'to set it up and deliver it', true);
+  const f = (l, el) => h('div', { class: 'field' }, h('label', {}, l), el);
+  openModal(`Sell ${item.name}`, err, f('Customer', cust), f(item.tracking === 'serial' ? 'Which ones (serial numbers)' : 'How many', pick),
+    h('div', { class: 'grid2' }, f('Selling price each', price), f('Date sold', date)), f('Note', note),
+    h('div', { class: 'field' }, h('label', {}, 'Then'), aRow, bRow, tRow), summary,
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => {
+      if (!cust.value) throw new Error('choose the customer');
+      const r = await api('POST', '/api/inventory/sell', { itemId: item.id, tenantId: cust.value, unitIds: [...sel], quantity: qty ? Number(qty.value) : undefined, price: price.value, soldOn: date.value, note: note.value, asset: aBox.checked, bill: bBox.checked, ticket: tBox.checked });
+      closeModal(); toast(`Sold to ${customers.find((c) => c.id === cust.value)?.name}${r.ticket ? ` · ticket #${r.ticket.number}` : ''}`); render();
+    }, err) }, 'Sell'), h('button', { onclick: closeModal }, 'Cancel')));
+  sum();
+}
+
+// Reports → Sales: profit per month and per sale.
+async function salesReportTab(bar, out, q) {
+  const from = h('input', { type: 'date', value: rpUI.from, style: 'width:auto' }), to = h('input', { type: 'date', value: rpUI.to, style: 'width:auto' });
+  for (const el of [from, to]) el.addEventListener('change', () => { rpUI.from = from.value; rpUI.to = to.value; render(); });
+  const qs = q({ from: rpUI.from, to: rpUI.to });
+  const d = await api('GET', `/api/inventory/sales?${qs}`);
+  bar.append(h('span', { class: 'sub' }, 'From'), from, h('span', { class: 'sub' }, 'to'), to, h('span', { style: 'flex:1' }), h('a', { class: 'btn', href: `/api/inventory/sales?${qs}&format=csv` }, '⬇ Export CSV'));
+  const t = d.totals;
+  out.append(h('div', { class: 'stats' }, [['Sales', t.sales], ['Units sold', t.units], ['Revenue', fmtMoney(t.revenue)], ['Cost', fmtMoney(t.cost)], ['Profit', `${fmtMoney(t.profit)}${t.margin != null ? ` · ${t.margin}%` : ''}`]]
+    .map(([l, n]) => h('div', { class: 'stat' }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
+  if (d.byMonth.length) {
+    out.append(h('h2', { style: 'margin-top:22px' }, 'By month'), h('div', { class: 'tablewrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Month', 'Sales', 'Units', 'Revenue', 'Cost', 'Profit', 'Margin'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, d.byMonth.map((m) => h('tr', {},
+        h('td', {}, new Date(`${m.month}-15T12:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })), h('td', {}, String(m.sales)), h('td', {}, String(m.units)),
+        h('td', {}, fmtMoney(m.revenue)), h('td', {}, fmtMoney(m.cost)), h('td', {}, h('b', {}, fmtMoney(m.profit))), h('td', { class: 'sub' }, m.margin != null ? `${m.margin}%` : '—')))))));
+  }
+  out.append(h('h2', { style: 'margin-top:22px' }, 'Each sale'), invSalesTable(d.rows));
 }
 
 // What a customer's Members may do (Customer Administrators always can).

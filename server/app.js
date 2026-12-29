@@ -1338,7 +1338,7 @@ function createApp(opts = {}) {
   require('./sessionlog').install({ route, db, requireUser, requireRole, providerId, providerRole, HttpError, U });
   const sessionHash = (req) => { const t = cookies(req).mg_session; return t ? U.sha256(t) : null; };
   require('./vault').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, clientIp, sessionHash, U });
-  require('./assets').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U });
+  const assets = require('./assets').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U });
   require('./contacts').install({ route, db, requireRole, HttpError, bad, audit, U });
   require('./docs').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, clientIp, sessionHash, U });
   require('./kb').install({ route, db, requireUser, roleIn, providerId, providerRole, HttpError, bad, audit, U });
@@ -1355,6 +1355,8 @@ function createApp(opts = {}) {
   // ---- helpdesk tickets
   const sla = require('./sla').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U });
   const tickets = require('./tickets').install({ route, db, requireRole, requireUser, roleIn, providerId, providerRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, U, bus, sla });
+
+  const inventory = require('./inventory').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, assets, tickets });
 
   // ---- ticket email (Postmark)
   mailer = require('./email').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, bus, tickets });
@@ -1396,7 +1398,7 @@ function createApp(opts = {}) {
   // ---- add-on pricing and the monthly billing report
   const patches = require('./patches').install({ route, db, requireRole, requireUser, providerId, providerRole, HttpError, bad, audit, nodeAuth, bus, U, ONLINE_MS, POLL_WAIT_MS });
   const automation = require('./scripts').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, nodeAuth, bus, U, ONLINE_MS, POLL_WAIT_MS });
-  const billing = require('./billing').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, features, backup, sla });
+  const billing = require('./billing').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, features, backup, sla, inventory });
   require('./software').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation });
   require('./cleanup').install({ route, db, cfg, U, requireUser, providerRole, HttpError, bad, audit, automation });
   require('./devicelive').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation });

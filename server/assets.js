@@ -295,6 +295,9 @@ function install(deps) {
     requireTech(req);
     return { items: db.all('SELECT * FROM assets WHERE node_id = ? ORDER BY name', p.nid).map((a) => publicAsset(a)) };
   });
+
+  // For inventory sales: a sold computer becomes the customer's asset.
+  return { insertAsset: (v, u) => insertAsset(v, u, null) };
 }
 
 module.exports = { install, STATUSES, STATUS_LABEL };

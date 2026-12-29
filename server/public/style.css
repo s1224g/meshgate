@@ -1348,3 +1348,9 @@ th.sortable.on .sort-arrow { opacity: 1; }
 .fl-empty:hover { border-color: #9cc3ea; background: #f8fbfe; }
 .fl-drop { outline: 3px dashed #3b8fd6; outline-offset: -6px; border-radius: 12px; background: #f3f8fd; }
 .cf-tabs { flex-wrap: wrap; }
+
+/* Inventory: picking serial numbers and the sale's total */
+.inv-pick { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow: auto; border: 1px solid var(--line, #e3e7ee); border-radius: 8px; padding: 8px 10px; }
+.inv-pick .check { margin: 0; }
+.inv-sum { display: flex; gap: 18px; flex-wrap: wrap; align-items: baseline; padding: 10px 12px; margin: 4px 0 12px; background: var(--soft, #f5f7fa); border-radius: 8px; }
+.inv-sum .neg { color: #c0392b; }

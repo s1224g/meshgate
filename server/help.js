@@ -6,7 +6,7 @@ const A = (id, title, who, keywords, body) => ({ id, title, who, keywords, body:
 
 const ARTICLES = [
   A('getting-started', 'Getting around SBS Beacon', 'all', 'menu navigation sidebar layout start overview new', `
-**The left menu** has the main areas: Dashboard, Tickets, Customers, Devices, Alerts, Patch Management, Reports, Help Desk, Knowledge Base, IT Documentation, Assets and Password Vault. **Admin** at the bottom holds Automation (scripts and event log scans), Software, Team, Billing, SLAs & Contracts, Auth keys, Audit log, Settings and Import from Atera (some are for System Administrators only).
+**The left menu** has the main areas: Dashboard, Tickets, Customers, Devices, Alerts, Patch Management, Reports, Help Desk, Knowledge Base, IT Documentation, Assets, Inventory and Password Vault. **Admin** at the bottom holds Automation (scripts and event log scans), Software, Team, Billing, SLAs & Contracts, Auth keys, Audit log, Settings and Import from Atera (some are for System Administrators only).
 
 **Tabs at the top** of a page show its parts, for example Automation has Scripts and Event log scans.
 
@@ -240,6 +240,14 @@ Write articles with headings, lists, links and attachments; paste or drag screen
 - Add entries (name, username, password, URL, notes), reveal or copy passwords; every view is logged.
 - **Export** is for System Administrators only.
 Ask Beacon never shows passwords: open the vault instead.`),
+
+  A('inventory', 'Inventory and selling computers', 'staff', 'inventory stock sell sale serial computers parts profit sales report return', `
+**Inventory** in the left menu: the computers and parts SBS sells.
+- **+ New item** for each model. Keep it **by serial number** (computers: each unit has its own record and purchase price) or **by quantity** (cables, docks, RAM). Set a purchase price, a selling price and a warranty in months.
+- **+ Stock** adds serial numbers (one per line; a barcode scanner works) or a quantity. For quantity items the purchase price becomes the average of what is on hand; a minus number takes stock off.
+- **Sell**: choose the customer, the serial numbers (or how many), the price and the date. Then, as you tick: it is **added to their Assets** (serial, prices, warranty counted from the sale), **put on their bill** as a one-time charge in Billing for that month, and a **setup ticket** is opened. The dialog shows the profit before you sell.
+- **Return** on a sale puts it back in stock and takes it off the customer's assets and bill. The ticket stays.
+**Reports → Sales** shows revenue, cost and profit per month and per sale, for a date range and one customer or all. Export to CSV.`),
 
   A('assets', 'Assets and inventory', 'staff', 'assets inventory hardware stock warranty serial cost', `
 **Assets** in the left menu (all customers) or a customer's **Assets** tab: hardware and inventory with type, status (in stock, ordered, in use…), serial number, quantity, purchase price, sold price, warranty, folder, customer and linked device. Custom fields and types are configurable. Export to CSV.`),
