@@ -8617,6 +8617,8 @@ async function salesReportTab(bar, out, q) {
         h('td', {}, fmtMoney(m.revenue)), h('td', {}, fmtMoney(m.cost)), h('td', {}, h('b', {}, fmtMoney(m.profit))), h('td', { class: 'sub' }, m.margin != null ? `${m.margin}%` : '—')))))));
   }
   out.append(h('h2', { style: 'margin-top:22px' }, 'Each sale'), invSalesTable(d.rows));
+}
+
 // What a customer's Members may do (Customer Administrators always can).
 async function memberRightsCard(main) {
   const r = await api('GET', '/api/settings/member-rights').catch(() => null);
