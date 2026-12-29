@@ -19,11 +19,11 @@ try {
   $p = Start-Process msiexec.exe -ArgumentList '/i', 'ci-installer.msi', '/qn', '/l*v', "$logs\msi-install.log" -Wait -PassThru
   Write-Output "msiexec exit code: $($p.ExitCode)"
   if ($p.ExitCode -ne 0) { throw 'msiexec /i failed' }
-  $arp = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -like 'SBS Command Center*'
+  $arp = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -like 'SBS Beacon*'
   $arp | Select-Object DisplayName, DisplayVersion, Publisher | Format-List | Out-String | Write-Output
   if (-not $arp) { throw 'not listed in Apps / Programs and Features' }
   # The logo in Apps / Programs and Features: Windows Installer keeps it as the product's ProductIcon.
-  $prod = Get-ChildItem 'Registry::HKEY_CLASSES_ROOT\Installer\Products' | Get-ItemProperty | Where-Object ProductName -like 'SBS Command Center*'
+  $prod = Get-ChildItem 'Registry::HKEY_CLASSES_ROOT\Installer\Products' | Get-ItemProperty | Where-Object ProductName -like 'SBS Beacon*'
   Write-Output "ProductIcon: $($prod.ProductIcon)"
   if (-not ($prod.ProductIcon -and (Test-Path $prod.ProductIcon))) { throw 'the logo is not registered for Apps / Programs and Features' }
 
@@ -171,7 +171,7 @@ try {
   for ($i = 0; $i -lt 12; $i++) { $left = @(Get-ScheduledTask | Where-Object TaskName -like 'SBS Command Center*'); if (-not $left.Count) { break }; Start-Sleep 5 }
   Write-Output '--- uninstall.log'; Get-Content "$env:ProgramData\Meshgate\uninstall.log" -ErrorAction SilentlyContinue | Write-Output
   Write-Output '--- meshgate0.log (end)'; Get-Content "$env:ProgramData\Meshgate\meshgate0.log" -Tail 25 -ErrorAction SilentlyContinue | Write-Output
-  $icon = Get-ChildItem 'Registry::HKEY_CLASSES_ROOT\Installer\Products' -ErrorAction SilentlyContinue | Get-ItemProperty | Where-Object ProductName -like 'SBS Command Center*'
+  $icon = Get-ChildItem 'Registry::HKEY_CLASSES_ROOT\Installer\Products' -ErrorAction SilentlyContinue | Get-ItemProperty | Where-Object ProductName -like 'SBS Beacon*'
   if ($left.Count) { $left | ForEach-Object { $_ | Select-Object TaskName, State; Get-ScheduledTaskInfo -TaskName $_.TaskName } | Format-List | Out-String | Write-Output; throw 'tasks left behind' }
   if (Test-Path 'C:\Program Files\SBS Command Center\install.ps1') { throw 'installer files left behind' }
   $m = @(Machines)

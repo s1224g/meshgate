@@ -6,7 +6,7 @@
  * agent for the errors (and optionally warnings) in its System and Application logs since the
  * last period. Repeats are grouped (same log, source and event ID) into findings.
  *
- * The AI (the same Anthropic key as Ask the Commander) explains each finding, says how serious it
+ * The AI (the same Anthropic key as Ask Beacon) explains each finding, says how serious it
  * is and suggests a fix, with a PowerShell script when one can fix it. Nothing runs on a device
  * until a technician reviews the script and clicks Approve & run.
  */
@@ -229,7 +229,7 @@ function install(deps) {
 
   // ---------- suggestions ----------
   async function suggest(nodeId, ids = null) {
-    if (!commander?.enabled()) return { suggested: 0, error: 'Ask the Commander is off: a System Administrator turns it on in Admin → Settings' };
+    if (!commander?.enabled()) return { suggested: 0, error: 'Ask Beacon is off: a System Administrator turns it on in Admin → Settings' };
     const rows = ids
       ? db.all(`SELECT * FROM eventscan_findings WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids)
       : db.all("SELECT * FROM eventscan_findings WHERE node_id = ? AND status = 'open' AND ai IS NULL ORDER BY level, count DESC LIMIT 60", nodeId);

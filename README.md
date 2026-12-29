@@ -1,4 +1,4 @@
-# SBS Command Center
+# SBS Beacon
 
 Small Business Solutions' remote management platform. It is built on **Meshgate** (the name you will still see in file names, folders and settings).
 
@@ -141,12 +141,12 @@ Not yet: macOS agents, checks for network equipment (ping, ports, HTTP, SNMP), a
 
 ## Import from Atera
 
-**Admin → Import from Atera** (shown on the provider's menu, for the provider's admins) brings your Atera data into Command Center through Atera's API:
+**Admin → Import from Atera** (shown on the provider's menu, for the provider's admins) brings your Atera data into SBS Beacon through Atera's API:
 
 - **Customers**, with their address, phone, fax, website, business number and notes. These appear under each customer's **Settings → Customer details**. The customer's email domain is added to its ticket email domains. An existing customer with the same name is matched, not duplicated.
 - **Contacts**: names, emails and phones.
-- **Devices**: every computer Atera manages, listed per customer and marked **Agent installed** or **Not yet**, so you can see where the Command Center agent is still missing. Devices aren't enrolled automatically.
-- **Tickets**, open and closed: status, priority, type, impact, requester, the technician (matched by email to your users) and the whole conversation, with internal notes kept internal. Tickets get new Command Center numbers.
+- **Devices**: every computer Atera manages, listed per customer and marked **Agent installed** or **Not yet**, so you can see where the SBS Beacon agent is still missing. Devices aren't enrolled automatically.
+- **Tickets**, open and closed: status, priority, type, impact, requester, the technician (matched by email to your users) and the whole conversation, with internal notes kept internal. Tickets get new SBS Beacon numbers.
 
 - **Time entries** on each ticket: technician (matched by email), start, end and duration, description, billable or not, and Atera's rate name and price. Billable ones show as labor on the monthly bill for the month the work was done.
 - **Attachments**: Atera's API has no list of ticket attachments, so the import downloads the files and screenshots that are linked or pasted in ticket comments (up to 10 MB each, 20 per ticket, public https links only). Internal comments' files stay internal. A link that can't be downloaded stays in the comment text.
@@ -250,7 +250,7 @@ A helpdesk built into the console. Technicians (the provider's admins and owners
 Tickets also come from:
 
 - **Monitoring alerts:** the **Ticket** button on an alert opens a ticket once, assigned to you, with high priority for critical alerts.
-- **The tray icon on a managed PC:** **Request support…** asks for a name, an email and the problem, and the PC's agent files it as a ticket linked to that machine. (Signed-in users can drop requests into `C:\ProgramData\SBS Command Center\support`, but they cannot read other people's.)
+- **The tray icon on a managed PC:** **Request support…** asks for a name, an email and the problem, and the PC's agent files it as a ticket linked to that machine. (Signed-in users can drop requests into `C:\ProgramData\SBS Beacon\support`, but they cannot read other people's.)
 
 ### Ticket email (Postmark)
 

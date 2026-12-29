@@ -1,9 +1,9 @@
 {
-  "name": "SBS Command Center demo",
+  "name": "SBS Beacon demo",
   "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
   "forwardPorts": [8080],
   "portsAttributes": {
-    "8080": { "label": "SBS Command Center console", "onAutoForward": "openBrowser" }
+    "8080": { "label": "SBS Beacon console", "onAutoForward": "openBrowser" }
   },
   "postAttachCommand": "node scripts/fetch-guacamole-client.js --if-missing; node scripts/demo.js"
 }

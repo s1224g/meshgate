@@ -75,7 +75,7 @@ async function downloadInstaller(tid) {
   toast('Preparing the installer…');
   const res = await fetch(`/api/t/${tid}/installer/windows.msi`);
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `download failed (${res.status})`);
-  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '')?.[1] || 'SBS-Command-Center.msi';
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '')?.[1] || 'SBS-Beacon.msi';
   const url = URL.createObjectURL(await res.blob());
   const a = h('a', { href: url, download: name });
   document.body.append(a); a.click(); a.remove();
@@ -160,8 +160,8 @@ function authPage(mode) {
     h('div', { class: 'hint' }, 'Each organization is a separate private network with its own machines, users and rules.')),
   h('button', { class: 'primary', type: 'submit', style: 'width:100%;justify-content:center' }, signup ? 'Create account' : 'Sign in'));
   $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' },
-    h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Command Center'),
-    h('h1', { style: 'margin-bottom:4px' }, signup ? (state.config.needsSetup ? 'Set up SBS Command Center' : 'Create your network') : 'Sign in'),
+    h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Beacon'),
+    h('h1', { style: 'margin-bottom:4px' }, signup ? (state.config.needsSetup ? 'Set up SBS Beacon' : 'Create your network') : 'Sign in'),
     h('p', { class: 'muted' }, signup && state.config.needsSetup ? 'The first account becomes the platform administrator.' : 'Private networks for devices and sites.'),
     form,
     h('p', { class: 'muted small', style: 'margin-top:16px;text-align:center' },
@@ -186,7 +186,7 @@ function choosePasswordPage() {
   h('div', { class: 'field' }, h('label', {}, 'New password again'), pw2),
   h('button', { class: 'primary', type: 'submit', style: 'width:100%;justify-content:center' }, 'Save and continue'));
   $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' },
-    h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Command Center'),
+    h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Beacon'),
     h('h1', { style: 'margin-bottom:4px' }, 'Choose your password'),
     h('p', { class: 'muted' }, `Signed in as ${state.me.user.email} with a temporary password. Choose your own to continue.`),
     form,
@@ -273,7 +273,7 @@ async function shell(tid, page, fn) {
   const section = staff && !framed && tid === prov ? SECTIONS[sectionOf(page)] : null;
   $app.replaceChildren(h('div', { class: 'shell' },
     h('aside', { class: 'side' },
-      h('a', { class: 'brand', href: staff ? `#/t/${prov}/dashboard` : `#/t/${tid}/overview` }, h('img', { src: '/logo-64.png', alt: '' }), h('span', {}, 'SBS', h('b', {}, ' Command'))),
+      h('a', { class: 'brand', href: staff ? `#/t/${prov}/dashboard` : `#/t/${tid}/overview` }, h('img', { src: '/logo-64.png', alt: '' }), h('span', {}, 'SBS', h('b', {}, ' Beacon'))),
       picker ? h('div', { class: 'orgpick' }, picker) : !staff && t ? h('div', { class: 'orgpick' }, h('div', { class: 'orgname' }, t.name), t.managedBy && h('div', { class: 'managed' }, `Managed by ${t.managedBy}`)) : null,
       tid && (staff ? staffNav(t, tid, page, framed) : customerNav(t, tid, page, admin)),
       staff ? timersBox : null),
@@ -366,7 +366,7 @@ function topBar(t, tid, staff) {
     mi('Sign out', '', action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }))]);
   return h('header', { class: 'topbar' },
     staff ? h('button', { class: 'tb-search', onclick: () => searchPalette() }, icon('search'), h('span', {}, 'Search customers, devices, tickets…'), h('kbd', {}, navigator.platform?.includes('Mac') ? '⌘K' : 'Ctrl K')) : h('div', { class: 'tb-title' }, t?.name || ''),
-    h('button', { class: 'tb-ask', title: 'Ask the Commander (Ctrl+J)', onclick: () => commander(true) }, h('span', { class: 'tb-spark' }, '✦'), h('span', {}, 'Ask the Commander')),
+    h('button', { class: 'tb-ask', title: 'Ask Beacon (Ctrl+J)', onclick: () => commander(true) }, h('span', { class: 'tb-spark' }, '✦'), h('span', {}, 'Ask Beacon')),
     h('div', { class: 'tb-right' }, staff ? bell() : null, h('a', { class: 'tb-help', title: 'Help', href: `#/t/${(staff ? prov : tid) || prov}/help` }, '?'), newBtn, acct));
 }
 document.addEventListener('click', () => { for (const m of document.querySelectorAll('.tb-menu')) m.style.display = 'none'; });
@@ -418,7 +418,7 @@ async function eventScanPage(main) {
   main.append(h('div', { class: 'row', style: 'justify-content:space-between;align-items:flex-start' },
     header('Event log scans', 'Each Windows device\'s System and Application logs are checked on a schedule. Problems that need fixing are listed with a suggested fix; nothing runs until you approve it.'),
     h('div', { class: 'row' }, h('button', { onclick: () => esScheduleModal() }, '+ Schedule'), h('button', { class: 'primary', onclick: () => esScanModal(d.customers) }, 'Scan now'))));
-  if (!d.aiEnabled) main.append(h('div', { class: 'secret', style: 'margin-bottom:14px' }, 'Suggested fixes use Ask the Commander, which is off. ', isSysAdmin() ? h('a', { href: `#/t/${state.me.provider.id}/settings` }, 'Turn it on in Admin → Settings') : 'Ask a System Administrator to turn it on in Admin → Settings', '. Scans still run and list what they find.'));
+  if (!d.aiEnabled) main.append(h('div', { class: 'secret', style: 'margin-bottom:14px' }, 'Suggested fixes use Ask Beacon, which is off. ', isSysAdmin() ? h('a', { href: `#/t/${state.me.provider.id}/settings` }, 'Turn it on in Admin → Settings') : 'Ask a System Administrator to turn it on in Admin → Settings', '. Scans still run and list what they find.'));
   if (!d.schedules.length) main.append(h('div', { class: 'card', style: 'display:flex;gap:14px;align-items:center' }, h('div', { style: 'font-size:26px' }, '🗓'),
     h('div', { style: 'flex:1' }, h('b', {}, 'No scan schedule yet'), h('div', { class: 'sub' }, 'Add a daily, weekly or monthly schedule, for every customer or just one.')), h('button', { class: 'primary', onclick: () => esScheduleModal() }, 'Add a schedule')));
   const tabs = [['todo', 'To fix', todo], ['done', 'Done', done], ['schedules', 'Schedules', d.schedules.length], ['history', 'Scan history', null]];
@@ -1170,7 +1170,7 @@ async function authorizePage(code) {
         body.replaceChildren(h('div', { class: 'okbox' }, `${r.node.name} joined with address ${r.node.ip}. You can close this page.`), h('a', { href: `#/t/${sel.value}/machines` }, 'Go to machines →'));
       }, err) }, 'Authorize device'));
   } else if (req) body.append(h('div', { class: 'okbox' }, 'This device has already been handled.'));
-  $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' }, h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Command Center'), h('h1', { style: 'margin-bottom:12px' }, 'Authorize device'), body)));
+  $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' }, h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Beacon'), h('h1', { style: 'margin-bottom:12px' }, 'Authorize device'), body)));
 }
 
 // ---------- sites ----------
@@ -1337,7 +1337,7 @@ async function monitoringPage(main, t, admin) {
   const s = data.settings;
   const reporting = data.machines.filter((m) => m.health);
   const crit = data.alerts.filter((a) => a.severity === 'critical').length;
-  main.append(header('Monitoring', 'Health reported by the Command Center agent on each machine, and alerts when something needs attention.',
+  main.append(header('Monitoring', 'Health reported by the SBS Beacon agent on each machine, and alerts when something needs attention.',
     admin && h('button', { onclick: () => monitorSettingsModal(t, s) }, 'Alert rules')));
   main.append(h('div', { class: 'stats' },
     [['Machines reporting', `${reporting.length} / ${data.machines.length}`], ['Online', data.machines.filter((m) => m.online).length],
@@ -1535,7 +1535,7 @@ async function protectPage(main, t, admin) {
         h('td', { class: 'sub' }, own ? daysAgo(p.lastScan) : '—'),
         h('td', {}, m.threats ? h('span', { class: 'chip warn' }, m.threats) : h('span', { class: 'sub' }, '0')),
         h('td', { class: 'sub' }, p.checkedAt ? ago(p.checkedAt) : '—'));
-    }))) : h('div', { class: 'empty' }, 'No Windows machines yet. Protect covers Windows machines running the Command Center agent.')));
+    }))) : h('div', { class: 'empty' }, 'No Windows machines yet. Protect covers Windows machines running the SBS Beacon agent.')));
 
   main.append(h('h2', { style: 'margin:0 0 10px' }, 'Threats found'), h('div', { class: 'tablewrap' }, data.threats.length ? threatTable(data.threats, true)
     : h('div', { class: 'empty' }, `No threats found in the last ${data.days} days.`)));
@@ -1560,7 +1560,7 @@ function protectModal(t, m, threats) {
   openModal(m.name,
     h('div', { class: 'row', style: 'margin-bottom:10px' }, avChip(p.state), h('span', {}, p.provider || ''), h('span', { class: 'sub' }, p.checkedAt ? `checked ${ago(p.checkedAt)}` : '')),
     p.problems?.length ? h('div', { class: 'field' }, p.problems.map((x) => h('div', {}, sevChip(x.severity), ' ', x.message))) : null,
-    p.state === 'waiting' ? h('p', { class: 'muted' }, 'This machine has not sent antivirus status yet. Update its Command Center agent to the latest version.') : null,
+    p.state === 'waiting' ? h('p', { class: 'muted' }, 'This machine has not sent antivirus status yet. Update its SBS Beacon agent to the latest version.') : null,
     p.state === 'other' ? h('p', { class: 'muted' }, `${p.provider} protects this machine, so Microsoft Defender is standing by. Protect reports Defender only.`) : null,
     p.state !== 'waiting' ? h('div', { class: 'field' },
       row('Real-time protection', p.realtime == null ? null : p.realtime ? 'On' : 'Off'),
@@ -1583,7 +1583,7 @@ function protectModal(t, m, threats) {
 // ---------- Import from Atera (provider admins) ----------
 async function ateraPage(main, t) {
   if (!isSysAdmin()) { main.append(header('Import from Atera', ''), h('div', { class: 'empty' }, 'Only a System Administrator can open the Atera import.')); return; }
-  main.append(header('Import from Atera', 'Bring your Atera customers, their contacts, devices and tickets (with comments) into SBS Command Center. Safe to run again: records are matched by their Atera ID, so a second run updates instead of duplicating.'));
+  main.append(header('Import from Atera', 'Bring your Atera customers, their contacts, devices and tickets (with comments) into SBS Beacon. Safe to run again: records are matched by their Atera ID, so a second run updates instead of duplicating.'));
   let st;
   try { st = await api('GET', '/api/atera'); } catch (e) { main.append(h('div', { class: 'err' }, e.message)); return; }
   const err = h('div');
@@ -1607,7 +1607,7 @@ async function ateraPage(main, t) {
   // 2. Preview and run
   const opt = (label, hint, on = true) => { const c = h('input', { type: 'checkbox', checked: on }); return [c, h('label', { class: 'check' }, c, h('span', {}, label, h('div', { class: 'hint' }, hint)))]; };
   const [cC, lC] = opt('Contacts', 'People at each customer, for tickets and email');
-  const [cD, lD] = opt('Devices', 'The computers Atera manages, to see where the Command Center agent is still missing');
+  const [cD, lD] = opt('Devices', 'The computers Atera manages, to see where the SBS Beacon agent is still missing');
   const [cT, lT] = opt('Tickets with all comments', 'Every ticket (open and closed) with its status, priority, technician and conversation');
   const [cW, lW] = opt('Time entries', 'Work hours logged on each ticket: technician, duration, billable, rate name and price');
   const [cF, lF] = opt('Attachments', 'Files and screenshots linked in ticket comments, downloaded and attached (up to 10 MB each)');
@@ -1643,9 +1643,9 @@ async function ateraPage(main, t) {
   const devs = await api('GET', '/api/atera/devices').catch(() => []);
   if (devs.length) {
     const missing = devs.filter((d) => !d.installed);
-    main.append(h('h2', { style: 'margin:6px 0 10px' }, `Devices from Atera (${missing.length} of ${devs.length} without the Command Center agent)`),
+    main.append(h('h2', { style: 'margin:6px 0 10px' }, `Devices from Atera (${missing.length} of ${devs.length} without the SBS Beacon agent)`),
       h('div', { class: 'tablewrap' }, h('table', {},
-        h('thead', {}, h('tr', {}, ['Customer', 'Computer', 'OS', 'Last user', 'Last seen in Atera', 'Command Center'].map((x) => h('th', {}, x)))),
+        h('thead', {}, h('tr', {}, ['Customer', 'Computer', 'OS', 'Last user', 'Last seen in Atera', 'SBS Beacon'].map((x) => h('th', {}, x)))),
         h('tbody', {}, devs.map((d) => h('tr', {},
           h('td', {}, d.customer), h('td', { class: 'name' }, d.name), h('td', { class: 'sub' }, d.os), h('td', { class: 'sub' }, d.lastUser || '—'),
           h('td', { class: 'sub' }, d.lastSeen ? ago(d.lastSeen) : '—'),
@@ -3288,7 +3288,7 @@ async function reportsPage(main, t) {
     const sec = (title, ...kids) => h('section', { class: 'rp-sec' }, h('h2', {}, title), ...kids);
     const kv = (pairs) => h('div', { class: 'rp-kv' }, pairs.map(([l, v, cls]) => h('div', { class: `rp-k ${cls || ''}` }, h('div', { class: 'n' }, v), h('div', { class: 'l' }, l))));
     out.append(h('article', { class: 'rp-doc' },
-      h('header', { class: 'rp-head' }, h('img', { src: '/logo-64.png', alt: '' }), h('div', {}, h('div', { class: 'rp-from' }, d.provider || 'SBS Command Center'), h('h1', {}, `${d.customer}`), h('div', { class: 'sub' }, `Monthly IT report · ${monthName}`))),
+      h('header', { class: 'rp-head' }, h('img', { src: '/logo-64.png', alt: '' }), h('div', {}, h('div', { class: 'rp-from' }, d.provider || 'SBS Beacon'), h('h1', {}, `${d.customer}`), h('div', { class: 'sub' }, `Monthly IT report · ${monthName}`))),
       kv([['Devices', `${d.devices.online} / ${d.devices.total} online`], ['Up to date (Windows)', `${d.health.patchedOk} / ${d.health.windows}`, d.health.missingSecurity ? 'warn' : ''],
         ['Backed up', `${d.health.backupOk} / ${d.health.backupDevices}`], ['Tickets resolved', `${d.tickets.resolved} of ${d.tickets.opened} opened`], ['Hours of support', d.time.hours]]),
       sec('Updates and security', h('p', {}, `${d.patches.updatesInstalled} update${d.patches.updatesInstalled === 1 ? '' : 's'} installed this month in ${d.patches.installs} install run${d.patches.installs === 1 ? '' : 's'}${d.patches.failed ? ` (${d.patches.failed} failed)` : ''}. `,
@@ -3365,7 +3365,7 @@ function pricesModal(d) {
     h('table', {}, h('tbody', {}, Object.entries(d.builtin).map(([k, b]) => h('tr', {}, h('td', {}, b.label), h('td', {}, inputs[k]), h('td', { class: 'sub' }, `per ${b.unit} per month`,
       k === 'storage' ? ' (all of a customer\'s backups)' : ' (with this service\'s icon on)'))))),
     h('h3', { style: 'margin-top:16px' }, 'Your own add-ons'),
-    h('p', { class: 'muted small' }, 'Services you provide outside SBS Command Center, like DriveStrike. Each add-on gets its own icon on every customer and device; switch it on where you provide it.'),
+    h('p', { class: 'muted small' }, 'Services you provide outside SBS Beacon, like DriveStrike. Each add-on gets its own icon on every customer and device; switch it on where you provide it.'),
     list, h('button', { class: 'sm', onclick: () => { addons.push({ name: '', price: 0, unit: 'device' }); drawAddons(); } }, '+ Add-on'),
     h('h3', { style: 'margin-top:16px' }, 'Labor rates'),
     h('p', { class: 'muted small' }, 'For billable time on tickets ("Add time entry"). Each month\'s bill adds the hours per rate. The first rate is the default.'),
@@ -4597,7 +4597,7 @@ async function networkPage(main, t, admin) {
   // Sites (one scanner each)
   if (!d.scanners.length) {
     main.append(h('div', { class: 'tablewrap' }, h('div', { class: 'empty' },
-      h('p', {}, 'No scanner yet. Pick a computer that is always on at the customer\'s site (a server or front-desk PC with the Command Center agent). It scans the LAN it is connected to.'),
+      h('p', {}, 'No scanner yet. Pick a computer that is always on at the customer\'s site (a server or front-desk PC with the SBS Beacon agent). It scans the LAN it is connected to.'),
       h('button', { class: 'primary', onclick: () => scannerModal(t, null, d) }, 'Add a scanner'))));
     return;
   }
@@ -4640,7 +4640,7 @@ async function networkPage(main, t, admin) {
         h('td', {}, h('div', {}, x.vendor || '—'), x.mac && h('div', { class: 'sub mono' }, x.mac)),
         h('td', {}, NET_TYPES[x.type] || x.type),
         h('td', {}, x.ports.length ? x.ports.slice(0, 5).map(portChip) : h('span', { class: 'sub' }, '—'), x.ports.length > 5 && h('span', { class: 'sub' }, ` +${x.ports.length - 5}`)),
-        h('td', {}, x.agent ? h('span', { class: 'chip ok', title: `Command Center machine ${x.agent.name}` }, 'Agent') : x.push && x.push.status !== 'failed' ? h('span', { class: 'chip accent' }, x.push.status === 'installed' ? 'Agent installed' : 'Installing…') : null,
+        h('td', {}, x.agent ? h('span', { class: 'chip ok', title: `SBS Beacon machine ${x.agent.name}` }, 'Agent') : x.push && x.push.status !== 'failed' ? h('span', { class: 'chip accent' }, x.push.status === 'installed' ? 'Agent installed' : 'Installing…') : null,
           x.monitor && (x.status === 'up' ? h('span', { class: 'chip ok' }, `Up${x.latencyMs != null ? ` · ${x.latencyMs} ms` : ''}`) : x.status === 'down' ? h('span', { class: 'chip bad' }, `Down ${ago(x.statusSince)}`) : h('span', { class: 'chip' }, 'Watching'))),
         h('td', { class: 'sub', title: fmtDate(x.lastSeen) }, x.inLastScan || (x.monitor && x.status === 'up') ? ago(x.lastSeen) : h('span', { title: 'Not found in the latest scan' }, `${ago(x.lastSeen)} · missing`))))))
       : h('div', { class: 'empty' }, d.devices.length ? 'No devices match.' : 'No devices yet. Click Scan now.'));
@@ -4716,7 +4716,7 @@ function deviceModal(t, x, d) {
   const rdProto = x.ports.includes(3389) ? 'rdp' : x.ports.includes(5900) ? 'vnc' : x.ports.includes(22) ? 'ssh' : null;
   let rd = null;
   if (x.agent) {
-    rd = h('p', { class: 'small' }, 'This device runs the Command Center agent as ', h('b', {}, x.agent.name), '. ', h('a', { href: `#/t/${t.id}/remote` }, 'Open Remote desktop'), ' to connect or share its screen.');
+    rd = h('p', { class: 'small' }, 'This device runs the SBS Beacon agent as ', h('b', {}, x.agent.name), '. ', h('a', { href: `#/t/${t.id}/remote` }, 'Open Remote desktop'), ' to connect or share its screen.');
   } else if (x.rdAddress && rdProto) {
     rd = h('div', { class: 'row' }, h('span', { class: 'small' }, `${rdProto.toUpperCase()} is open on this device.`),
       h('button', { class: 'sm', onclick: action(async () => {
@@ -4735,9 +4735,9 @@ function deviceModal(t, x, d) {
     const pw = h('input', { type: 'password', autocomplete: 'new-password' });
     const dom = h('input', { type: 'text', autocomplete: 'off', placeholder: x.workgroup && x.workgroup !== 'WORKGROUP' ? x.workgroup : 'optional' });
     const status = x.push && h('div', { class: x.push.status === 'failed' ? 'err' : 'secret', style: 'margin:0 0 10px' },
-      { queued: 'Waiting for the scanner…', running: 'Connecting to the PC…', started: 'The installer is running on the PC. It appears under Machines in a few minutes.', installed: 'Installed: the PC registered with Command Center.', failed: `Install failed: ${x.push.message}` }[x.push.status]);
+      { queued: 'Waiting for the scanner…', running: 'Connecting to the PC…', started: 'The installer is running on the PC. It appears under Machines in a few minutes.', installed: 'Installed: the PC registered with SBS Beacon.', failed: `Install failed: ${x.push.message}` }[x.push.status]);
     push = sc?.windows ? h('details', { open: !!x.push && x.push.status !== 'installed' },
-      h('summary', {}, h('b', {}, 'Install the Command Center agent on this PC')),
+      h('summary', {}, h('b', {}, 'Install the SBS Beacon agent on this PC')),
       h('div', { style: 'margin-top:10px' }, status,
         h('p', { class: 'small muted' }, `${sc.machine} connects to the PC with an administrator account (Windows remote management, WMI or WinRM), installs Node.js, WireGuard and the agent, and registers it with a one-time key. The password is used once and not stored.`),
         h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Admin username'), user), h('div', { class: 'field' }, h('label', {}, 'Domain'), dom)),
@@ -5432,7 +5432,7 @@ async function vaultPage(main, t, ctx) {
 
 function vaultUnlock(main, ctx) {
   const err = h('div');
-  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Your Command Center password' });
+  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Your SBS Beacon password' });
   const go2 = action(async () => { await api('POST', '/api/vault/unlock', { password: pw.value }); render(); }, err);
   pw.addEventListener('keydown', (e) => { if (e.key === 'Enter') go2(); });
   main.append(header(ctx.main ? 'Password Vault' : 'Passwords'),
@@ -5674,7 +5674,7 @@ function vaultExportModal(ctx) {
   const err = h('div');
   const scopeSel = h('select', {}, ctx.main ? [h('option', { value: 'all', selected: vaultUI.scope === 'all' }, 'Everything (global and every customer)'), h('option', { value: 'global', selected: vaultUI.scope === 'global' }, 'Global only')] : null,
     kbCustomers().map((c) => h('option', { value: c.id, selected: (ctx.main ? vaultUI.scope : ctx.tenant.id) === c.id }, c.name)));
-  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Your Command Center password' });
+  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Your SBS Beacon password' });
   const run = action(async () => {
     const res = await fetch('/api/vault/export', { method: 'POST', headers: { 'content-type': 'application/json', 'x-meshgate': '1' }, body: JSON.stringify({ scope: scopeSel.value, password: pw.value }) });
     if (res.status === 423) { closeModal(); render(); return; }
@@ -6504,7 +6504,7 @@ async function docsCustomer(main, t) {
 // Ask for the vault password, then retry (secrets in documents need the vault unlocked, like passwords do).
 function vaultUnlockPrompt(retry) {
   const err = h('div');
-  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Your Command Center password' });
+  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Your SBS Beacon password' });
   const go2 = action(async () => { await api('POST', '/api/vault/unlock', { password: pw.value }); closeModal(); await retry(); }, err);
   pw.addEventListener('keydown', (e) => { if (e.key === 'Enter') go2(); });
   openModal('Unlock the password vault', err, h('p', { class: 'sub' }, 'Secrets in documentation are protected like vault passwords. Unlocking keeps the vault open for 30 minutes.'),
@@ -8037,19 +8037,19 @@ async function helpPage(main) {
   const d = await api('GET', '/api/help');
   const q = h('input', { type: 'search', placeholder: 'Search help', value: helpUI.q });
   const list = h('div', { class: 'help-list' }), view = h('div', { class: 'card help-view' });
-  main.append(header('Help', 'How to do things in Command Center. Or ask the Commander in your own words.', h('button', { class: 'primary', onclick: () => commander(true) }, '✦ Ask the Commander')),
+  main.append(header('Help', 'How to do things in SBS Beacon. Or ask Beacon in your own words.', h('button', { class: 'primary', onclick: () => commander(true) }, '✦ Ask Beacon')),
     h('div', { class: 'help-split' }, h('div', {}, q, list), view));
-  const show = (a) => { helpUI.id = a.id; view.replaceChildren(h('h2', {}, a.title), cmdMd(a.body), h('div', { class: 'help-ask' }, 'Still stuck? ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); commander(true, `About "${a.title}": `); } }, 'Ask the Commander'))); draw(); };
+  const show = (a) => { helpUI.id = a.id; view.replaceChildren(h('h2', {}, a.title), cmdMd(a.body), h('div', { class: 'help-ask' }, 'Still stuck? ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); commander(true, `About "${a.title}": `); } }, 'Ask Beacon'))); draw(); };
   const draw = () => {
     const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
     const hits = d.articles.filter((a) => words.every((w) => `${a.title} ${a.body}`.toLowerCase().includes(w)));
-    list.replaceChildren(...(hits.length ? hits.map((a) => h('button', { class: `help-item ${a.id === helpUI.id ? 'on' : ''}`, onclick: () => show(a) }, a.title)) : [h('div', { class: 'sub', style: 'padding:10px' }, 'Nothing matches. Try asking the Commander.')]));
+    list.replaceChildren(...(hits.length ? hits.map((a) => h('button', { class: `help-item ${a.id === helpUI.id ? 'on' : ''}`, onclick: () => show(a) }, a.title)) : [h('div', { class: 'sub', style: 'padding:10px' }, 'Nothing matches. Try asking Beacon.')]));
   };
   q.addEventListener('input', () => { helpUI.q = q.value; draw(); });
   show(d.articles.find((a) => a.id === helpUI.id) || d.articles[0]);
 }
 
-// Markdown for help articles and the Commander: headings, lists, bold, code, and links (#/… opens a page here).
+// Markdown for help articles and Beacon: headings, lists, bold, code, and links (#/… opens a page here).
 function cmdMd(text) {
   const box = h('div', { class: 'md cmd-md' });
   const inline = (str) => {
@@ -8091,7 +8091,7 @@ function cmdMd(text) {
   return box;
 }
 
-// ---------- Ask the Commander ----------
+// ---------- Ask Beacon ----------
 const cmdState = { messages: [], open: false, busy: false, enabled: null };
 let cmdPanel = null;
 async function commander(open, prefill) {
@@ -8138,15 +8138,15 @@ function drawCommander(prefill) {
         } catch (e) { a.error = e.message; drawCommander(); }
       }) }, a.label), h('button', { class: 'sm', onclick: () => { a.dismissed = true; drawCommander(); } }, 'Cancel')) : null);
   const thread = h('div', { class: 'cmdr-thread' },
-    !cmdState.enabled ? h('div', { class: 'cmdr-off' }, h('b', {}, 'Ask the Commander isn’t set up yet.'), h('p', {}, isSysAdmin() ? 'Add an Anthropic API key in Admin → Settings → Ask the Commander.' : 'A System Administrator can turn it on in Admin → Settings.'),
-      h('p', {}, 'Meanwhile, the ', h('a', { href: `#/t/${state.me.provider?.id || state.tenant?.id}/help` }, 'Help center'), ' explains every part of Command Center.')) : null,
+    !cmdState.enabled ? h('div', { class: 'cmdr-off' }, h('b', {}, 'Ask Beacon isn’t set up yet.'), h('p', {}, isSysAdmin() ? 'Add an Anthropic API key in Admin → Settings → Ask Beacon.' : 'A System Administrator can turn it on in Admin → Settings.'),
+      h('p', {}, 'Meanwhile, the ', h('a', { href: `#/t/${state.me.provider?.id || state.tenant?.id}/help` }, 'Help center'), ' explains every part of SBS Beacon.')) : null,
     cmdState.enabled && !cmdState.messages.length ? h('div', { class: 'cmdr-hello' }, h('div', { class: 'cmdr-big' }, '✦'), h('b', {}, `Hi ${(state.me.user.name || '').split(' ')[0] || 'there'}, what do you need?`),
       h('p', { class: 'sub' }, 'Ask how to do something, look up customers, devices, tickets, alerts and contracts, or ask me to do something. I’ll ask before changing anything.'),
       h('div', { class: 'cmdr-ideas' }, ideas.map((q) => h('button', { onclick: () => { input.value = q; send(); } }, q)))) : null,
     ...cmdState.messages.map((m) => h('div', { class: `cmdr-msg ${m.role} ${m.error ? 'error' : ''}` }, m.role === 'user' ? h('div', {}, m.content) : [cmdMd(m.content), ...(m.actions || []).map(actionCard)])),
     cmdState.busy ? h('div', { class: 'cmdr-msg assistant thinking' }, h('span', { class: 'dots' }, h('i'), h('i'), h('i')), ' Looking into it…') : null);
   cmdPanel.replaceChildren(
-    h('div', { class: 'cmdr-head' }, h('span', { class: 'tb-spark' }, '✦'), h('b', {}, 'Ask the Commander'), h('span', { style: 'flex:1' }),
+    h('div', { class: 'cmdr-head' }, h('span', { class: 'tb-spark' }, '✦'), h('b', {}, 'Ask Beacon'), h('span', { style: 'flex:1' }),
       cmdState.messages.length ? h('button', { class: 'sm ghost', title: 'Start over', onclick: () => { cmdState.messages = []; drawCommander(); } }, 'New chat') : null,
       h('button', { class: 'sm ghost', title: 'Close (Esc)', onclick: () => commander(false) }, '✕')),
     thread,
@@ -8156,10 +8156,10 @@ function drawCommander(prefill) {
   if (!cmdState.busy && cmdState.enabled) setTimeout(() => input.focus(), 0);
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && cmdState.open && !document.querySelector('.palette') && !modal.open) commander(false); });
-// Links in the Commander's answers open the page and keep the conversation.
+// Links in Beacon's answers open the page and keep the conversation.
 document.addEventListener('click', (e) => { const a = e.target.closest?.('.cmdr a[href^="#/"]'); if (a && window.innerWidth < 1100) commander(false); });
 
-// Admin → Settings → Ask the Commander (System Administrators).
+// Admin → Settings → Ask Beacon (System Administrators).
 async function commanderCard(main) {
   const s = await api('GET', '/api/platform/commander').catch(() => null);
   if (!s) return;
@@ -8167,10 +8167,10 @@ async function commanderCard(main) {
   const keyIn = h('input', { type: 'password', autocomplete: 'off', placeholder: s.keySet ? `Saved (${s.hint}); paste a new key to replace it` : 'sk-ant-…' });
   const model = h('input', { type: 'text', value: s.model, style: 'max-width:260px' });
   const on = h('input', { type: 'checkbox', checked: s.enabled });
-  main.append(h('div', { class: 'card' }, h('h2', {}, '✦ Ask the Commander (AI assistant)'), err,
+  main.append(h('div', { class: 'card' }, h('h2', {}, '✦ Ask Beacon (AI assistant)'), err,
     h('p', { class: 'muted small' }, 'An assistant in the top bar that answers how-to questions, looks things up (with each person’s own permissions) and proposes actions they confirm. It uses Anthropic’s Claude: create an API key at console.anthropic.com. Usage is billed by Anthropic to that key.'),
     h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Anthropic API key'), keyIn), h('div', { class: 'field' }, h('label', {}, 'Model'), model, h('div', { class: 'hint' }, 'claude-sonnet-5-5 is a good balance; claude-haiku-5-5 is faster and cheaper.'))),
-    h('label', { class: 'check' }, on, h('span', {}, 'Turn on Ask the Commander for everyone')),
+    h('label', { class: 'check' }, on, h('span', {}, 'Turn on Ask Beacon for everyone')),
     s.lastError ? h('div', { class: 'sub', style: 'color:var(--bad);margin-top:6px' }, `Last error: ${s.lastError}`) : null, res,
     h('div', { class: 'row', style: 'margin-top:10px' },
       h('button', { class: 'primary', onclick: action(async () => {
@@ -8179,5 +8179,5 @@ async function commanderCard(main) {
         await api('PUT', '/api/platform/commander', body); cmdState.enabled = null; toast('Saved'); render();
       }, err) }, 'Save'),
       h('button', { onclick: action(async () => { const r = await api('POST', '/api/platform/commander/test'); res.replaceChildren(h('div', { class: 'okbox' }, `The AI answered: ${r.reply}`)); }, err) }, 'Test'),
-      s.keySet ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm('Remove the API key and turn Ask the Commander off?')) return; await api('PUT', '/api/platform/commander', { apiKey: '', enabled: false }); cmdState.enabled = null; toast('Removed'); render(); }, err) }, 'Remove key') : null)));
+      s.keySet ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm('Remove the API key and turn Ask Beacon off?')) return; await api('PUT', '/api/platform/commander', { apiKey: '', enabled: false }); cmdState.enabled = null; toast('Removed'); render(); }, err) }, 'Remove key') : null)));
 }

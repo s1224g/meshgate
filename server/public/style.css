@@ -1097,7 +1097,7 @@ h1 { font-size: 21px; font-weight: 650; }
 .side button.quick-empty { margin: 0 4px; padding: 7px 10px; border: 1px dashed #2a3d5f; border-radius: 8px; background: none; color: var(--side-muted); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
 .side button.quick-empty:hover { color: #fff; border-color: #3b5480; }
 .quick-row { display: grid; grid-template-columns: auto auto 1fr 1.3fr auto; gap: 6px; align-items: center; margin-bottom: 6px; }
-/* Ask the Commander + Help */
+/* Ask Beacon + Help */
 .tb-ask { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border: 1px solid #c7d7f5; border-radius: 9px; background: linear-gradient(135deg, #eef4ff, #f6f0ff); color: #3b3f9e; font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .tb-ask:hover { border-color: #9fb6ea; }
 .tb-spark { color: #6d5bd0; font-size: 15px; }

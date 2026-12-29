@@ -108,7 +108,7 @@ test('a real .msi: files, logo, custom actions and their schedule', { skip: !HAV
   const res = await admin.raw(`/api/t/${acme}/installer/windows.msi`);
   assert.equal(res.status, 200, await res.clone().text());
   assert.equal(res.headers.get('content-type'), 'application/x-msi');
-  assert.match(res.headers.get('content-disposition'), /filename="SBS-Command-Center-acme-dental\.msi"/);
+  assert.match(res.headers.get('content-disposition'), /filename="SBS-Beacon-acme-dental\.msi"/);
   const file = path.join(tmp, 'acme.msi');
   fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
   assert.equal(fs.readFileSync(file).subarray(0, 8).toString('hex'), 'd0cf11e0a1b11ae1', 'an OLE compound file (what .msi files are)');
@@ -119,7 +119,7 @@ test('a real .msi: files, logo, custom actions and their schedule', { skip: !HAV
   assert.deepEqual(table('File').map((r) => r[2].split('|').pop()).sort(), ['install.ps1', 'logo.ico', 'uninstall.ps1']);
   const props = Object.fromEntries(table('Property').map((r) => [r[0], r[1]]));
   assert.equal(props.ARPPRODUCTICON, 'logo.ico', 'the SBS logo in Settings > Apps');
-  assert.equal(props.ProductName, 'SBS Command Center Agent (Acme Dental)');
+  assert.equal(props.ProductName, 'SBS Beacon Agent (Acme Dental)');
   assert.equal(props.Manufacturer, 'Small Business Solutions');
   assert.match(props.UpgradeCode, /^\{[0-9A-F-]{36}\}$/);
   const dirs = Object.fromEntries(table('Directory').map((r) => [r[0], r]));

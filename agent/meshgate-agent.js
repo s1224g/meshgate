@@ -27,7 +27,7 @@ const crypto = require('node:crypto');
 const { execFileSync, spawn } = require('node:child_process');
 // (screen sharing also uses node:net and node:crypto, required above)
 
-const VERSION = '1.3.4';
+const VERSION = '1.3.5';
 
 // ---------- args ----------
 function parseArgs(argv) {
@@ -1520,7 +1520,7 @@ namespace MeshgateScreen {
     public static string IconPath;
     static bool AskConsent(string viewer) {
       using (Form f = new Form()) {
-        f.Text = "SBS Command Center - remote access request";
+        f.Text = "SBS Beacon - remote access request";
         try { if (IconPath != null && System.IO.File.Exists(IconPath)) f.Icon = new Icon(IconPath); } catch { }
         f.TopMost = true; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.MaximizeBox = false; f.MinimizeBox = false;
         f.StartPosition = FormStartPosition.CenterScreen; f.ClientSize = new Size(460, 150); f.Font = new Font("Segoe UI", 9.5f);
@@ -1852,7 +1852,7 @@ async function ensureTrayFiles(server) {
   if (readFile(vbs) !== line) fs.writeFileSync(vbs, line);
   return vbs;
 }
-const TRAY_PS1 = String.raw`# SBS Command Center tray icon: one per signed-in user.
+const TRAY_PS1 = String.raw`# SBS Beacon tray icon: one per signed-in user.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $created = $false
@@ -1866,9 +1866,9 @@ else { $icon = [System.Drawing.SystemIcons]::Application }
 
 $tray = New-Object System.Windows.Forms.NotifyIcon
 $tray.Icon = $icon
-$tray.Text = 'SBS Command Center'
+$tray.Text = 'SBS Beacon'
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-$title = $menu.Items.Add('SBS Command Center')
+$title = $menu.Items.Add('SBS Beacon')
 $title.Font = New-Object System.Drawing.Font($title.Font, [System.Drawing.FontStyle]::Bold)
 $title.Image = $icon.ToBitmap()
 $state = $menu.Items.Add('Checking...')
@@ -1880,7 +1880,7 @@ $devs = $menu.Items.Add('Devices on the network...')
 $devs.add_Click({ Show-Devices })
 $help = $menu.Items.Add('Request support...')
 $help.add_Click({ Show-Support })
-$open = $menu.Items.Add('Open SBS Command Center')
+$open = $menu.Items.Add('Open SBS Beacon')
 $script:server = $null
 $open.add_Click({ if ($script:server) { Start-Process $script:server } })
 $tray.ContextMenuStrip = $menu
@@ -1895,7 +1895,7 @@ $tray.add_MouseUp({
 $supportDir = Join-Path $env:ProgramData 'SBS Command Center\support'
 function Show-Support {
   $f = New-Object System.Windows.Forms.Form
-  $f.Text = 'Request support - SBS Command Center'
+  $f.Text = 'Request support - SBS Beacon'
   $f.Icon = $icon
   $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.TopMost = $true
   $f.ClientSize = New-Object System.Drawing.Size(440, 360)
@@ -1937,7 +1937,7 @@ function Show-Devices {
   $s = $null
   try { $s = Get-Content -Raw -LiteralPath $statusFile | ConvertFrom-Json } catch { }
   $f = New-Object System.Windows.Forms.Form
-  $f.Text = 'Devices on the network - SBS Command Center'
+  $f.Text = 'Devices on the network - SBS Beacon'
   $f.Icon = $icon; $f.StartPosition = 'CenterScreen'; $f.TopMost = $true
   $f.ClientSize = New-Object System.Drawing.Size(620, 380)
   $f.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
@@ -1981,7 +1981,7 @@ function Update-Tray {
     if (-not $script:missingSince) { $script:missingSince = Get-Date }
     elseif (((Get-Date) - $script:missingSince).TotalSeconds -gt 60) { $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() }
     $state.Text = 'Not connected'
-    $tray.Text = 'SBS Command Center - not connected'
+    $tray.Text = 'SBS Beacon - not connected'
     return
   }
   $script:missingSince = $null
@@ -1993,7 +1993,7 @@ function Update-Tray {
   $devs.Text = $(if ($s.vpn) { "Devices on the network ($(@($s.devices | Where-Object { $_ }).Count))..." } else { 'Devices on the network...' })
   $who.Text = (@($s.name, $(if ($s.vpn) { $s.ip })) | Where-Object { $_ }) -join '   '
   $who.Visible = [bool]$who.Text
-  $tip = 'SBS Command Center - ' + $(if ($ok) { 'connected' } else { 'not connected' })
+  $tip = 'SBS Beacon - ' + $(if ($ok) { 'connected' } else { 'not connected' })
   $tray.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))
 }
 Update-Tray
@@ -2510,7 +2510,7 @@ const WU_SCAN = String.raw`
 $out = @{ updates = @(); rebootPending = $false; lastInstallAt = $null; error = '' }
 try {
   $s = New-Object -ComObject Microsoft.Update.Session
-  $s.ClientApplicationID = 'SBS Command Center'
+  $s.ClientApplicationID = 'SBS Beacon'
   $searcher = $s.CreateUpdateSearcher()
   $r = $searcher.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
   foreach ($u in $r.Updates) {
@@ -2536,7 +2536,7 @@ $ids = @(${ids.map(psQuote).join(',')})
 $out = @{ installed = @(); failed = @(); rebootRequired = $false }
 try {
   $s = New-Object -ComObject Microsoft.Update.Session
-  $s.ClientApplicationID = 'SBS Command Center'
+  $s.ClientApplicationID = 'SBS Beacon'
   $r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
   $coll = New-Object -ComObject Microsoft.Update.UpdateColl
   $found = @()
@@ -2623,7 +2623,7 @@ async function patchInstall(job) {
   const reboot = job.reboot === 'always' ? result.installed.length > 0 || !!job.os?.length : job.reboot === 'if_needed' && result.rebootRequired;
   if (reboot) {
     result.rebooting = true;
-    if (WIN && !DRY && !args['patch-cmd']) await runAsync('shutdown.exe', ['/r', '/t', '300', '/c', 'SBS Command Center: this computer restarts in 5 minutes to finish installing updates. Please save your work.'], { timeout: 30_000 });
+    if (WIN && !DRY && !args['patch-cmd']) await runAsync('shutdown.exe', ['/r', '/t', '300', '/c', 'SBS Beacon: this computer restarts in 5 minutes to finish installing updates. Please save your work.'], { timeout: 30_000 });
     else log('would restart now to finish installing updates');
   }
   return result;
@@ -2955,7 +2955,7 @@ function installService(trayVbs) {
   }
   const pass = passList.map((x) => x.join(' ')).join(' ');
   const unit = `[Unit]
-Description=SBS Command Center agent (${IFACE})
+Description=SBS Beacon agent (${IFACE})
 After=network-online.target
 Wants=network-online.target
 

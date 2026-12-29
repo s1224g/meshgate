@@ -46,7 +46,7 @@ function install(deps) {
     return current(tid);
   }
   const serverUrl = (req) => cfg.publicUrl || `${cfg.trustProxy && req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${String(req.headers.host || '').replace(/[^A-Za-z0-9.:[\]-]/g, '')}`;
-  const fileName = (t) => `SBS-Command-Center-${String(t.slug || t.name).replace(/[^A-Za-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'agent'}.msi`;
+  const fileName = (t) => `SBS-Beacon-${String(t.slug || t.name).replace(/[^A-Za-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'agent'}.msi`;
 
   route('GET', '/api/t/:tid/installer', ({ req, p }) => {
     requireRole(req, p.tid, 'admin');

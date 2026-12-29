@@ -1,18 +1,18 @@
 'use strict';
-// Built-in help: one article per part of Command Center. Shown in the Help center and used by
-// "Ask the Commander" to answer how-to questions. `who`: 'all' | 'staff' | 'sysadmin'.
+// Built-in help: one article per part of SBS Beacon. Shown in the Help center and used by
+// "Ask Beacon" to answer how-to questions. `who`: 'all' | 'staff' | 'sysadmin'.
 
 const A = (id, title, who, keywords, body) => ({ id, title, who, keywords, body: body.trim() });
 
 const ARTICLES = [
-  A('getting-started', 'Getting around Command Center', 'all', 'menu navigation sidebar layout start overview new', `
+  A('getting-started', 'Getting around SBS Beacon', 'all', 'menu navigation sidebar layout start overview new', `
 **The left menu** has the main areas: Dashboard, Tickets, Alerts, Customers, Devices, Automation, Docs, Knowledge Base and Reports. **Admin** at the bottom holds Team, Billing, SLAs & Contracts, Auth keys, Audit log, Settings and Import from Atera (most are for System Administrators).
 
 **Tabs at the top** of a section show its pages, for example Automation has Scripts, Patch Management and Software; Docs has IT Documentation, Passwords and Assets; Tickets has Tickets and Help Desk.
 
 **The top bar** has:
 - **Search** (Ctrl+K, or ⌘K on a Mac): jump to any customer, device, ticket or page.
-- **Ask the Commander**: ask questions in plain words or ask it to do something.
+- **Ask Beacon**: ask questions in plain words or ask it to do something.
 - **?**: this Help center.
 - **+ New**: a ticket, a remote support session, a customer, a document, a script or a contract.
 - **Your initials**: change your password or sign out.
@@ -110,7 +110,7 @@ Automation → **Event log scans** checks each Windows device's **System** and *
 
 **Schedules**: click **+ Schedule**. Choose every customer or one, **daily**, **weekly** or **monthly**, the time (Eastern), and whether to include warnings. Each run looks back over its period. **Scan now** runs one right away.
 
-**The To fix list**: repeats of the same event are grouped (with how many times and when). Each one is explained in plain words, with how serious it is, the likely cause and the steps to fix it. Harmless noise goes to **Done** as "No action needed". Suggestions use Ask the Commander, so it must be turned on in Admin → Settings.
+**The To fix list**: repeats of the same event are grouped (with how many times and when). Each one is explained in plain words, with how serious it is, the likely cause and the steps to fix it. Harmless noise goes to **Done** as "No action needed". Suggestions use Ask Beacon, so it must be turned on in Admin → Settings.
 
 **Fixing**: open a problem and read the **fix script** (PowerShell, runs as SYSTEM). **Edit script** to change it. **Approve & run** sends it to the device; the result shows as **Fixed** or **Fix failed** with the output. Nothing runs without a technician approving it. If the problem comes back after a fix it returns to the list marked **Came back**.
 
@@ -229,7 +229,7 @@ Docs → **Passwords** (global) or a customer's **Passwords** tab.
 - **Unlock** the vault with your own password; it locks again after a while.
 - Add entries (name, username, password, URL, notes), reveal or copy passwords; every view is logged.
 - **Export** is for System Administrators only.
-Ask the Commander never shows passwords: open the vault instead.`),
+Ask Beacon never shows passwords: open the vault instead.`),
 
   A('assets', 'Assets and inventory', 'staff', 'assets inventory hardware stock warranty serial cost', `
 Docs → **Assets** (all customers) or a customer's **Assets** tab: hardware and inventory with type, status (in stock, ordered, in use…), serial number, quantity, cost, sell price, warranty, folder, customer and linked device. Custom fields and types are configurable. Export to CSV.`),
@@ -250,7 +250,7 @@ Backup storage (S3-compatible) is set by a System Administrator in Admin → **S
 A customer's **Network** tab: devices found on the site's network (by a device with **Network scan** on), their status and type, alerts for new devices, and the **topology map** (switches and what's connected where, from SNMP and the gateway).`),
 
   A('email-setup', 'Ticket email (Postmark)', 'sysadmin', 'email postmark smtp inbound outbound ticket email forward alerts notifications from address', `
-Admin → **Settings** → **Ticket email** (System Administrators). Command Center sends and receives email through Postmark:
+Admin → **Settings** → **Ticket email** (System Administrators). SBS Beacon sends and receives email through Postmark:
 1. In Postmark, create a server and verify your sending domain or From address (e.g. support@yourcompany.com).
 2. Paste the **Server API token** and the **From address**; send a test.
 3. For tickets by email, set Postmark's inbound webhook to the address shown, and forward your support mailbox to the inbound address.
@@ -263,16 +263,16 @@ Admin → **Import from Atera** (System Administrators): enter your Atera API ke
 - **Team** (System Administrators): add staff as Technician or System Administrator; reset passwords.
 - **Auth keys**: keys that enroll devices into your own organization.
 - **Audit log**: who did what, when.
-- **Settings** (System Administrators): provider settings, ticket email, ticket statuses, backup storage, and the AI key for Ask the Commander.`),
+- **Settings** (System Administrators): provider settings, ticket email, ticket statuses, backup storage, and the AI key for Ask Beacon.`),
 
-  A('commander', 'Ask the Commander (AI assistant)', 'all', 'commander ai assistant ask question chat help claude anthropic key', `
-**Ask the Commander** (top bar) answers questions in plain words and can look things up or do things for you:
+  A('commander', 'Ask Beacon (AI assistant)', 'all', 'commander ai assistant ask question chat help claude anthropic key', `
+**Ask Beacon** (top bar) answers questions in plain words and can look things up or do things for you:
 - *How do I…?* ("How do I give a contact portal access?")
 - *Look up information* ("Which of Acme's devices need a restart?", "What's breached its SLA today?", "Show me ticket 1042")
 - *Do something*: it proposes the action (open a ticket, change a status, acknowledge an alert, restart a device, run a script) and does it only when you click **Confirm**.
 It only sees what you're allowed to see, and it never shows passwords.
 
-**Setting it up** (System Administrators): Admin → **Settings** → **Ask the Commander**: paste an Anthropic API key (from console.anthropic.com), choose the model, and turn it on.`),
+**Setting it up** (System Administrators): Admin → **Settings** → **Ask Beacon**: paste an Anthropic API key (from console.anthropic.com), choose the model, and turn it on.`),
 ];
 
 function visible(user) {

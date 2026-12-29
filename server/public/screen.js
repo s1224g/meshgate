@@ -55,7 +55,7 @@ async function start() {
     if (res.status === 401) throw new Error('Your sign-in has expired. Sign in again in the console, then try again.');
     if (!res.ok) throw new Error(info.error || `Could not start (${res.status}).`);
   } catch (e) { return finish(e.message); }
-  document.title = `${info.name} — SBS Command Center`;
+  document.title = `${info.name} — SBS Beacon`;
   $('title').textContent = info.name;
   status(supportId ? `Connecting to support session ${info.code}…` : info.mode === 'ask' ? `Asking the person at ${info.name} for permission…` : `Connecting to ${info.name}…`);
 
