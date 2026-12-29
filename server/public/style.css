@@ -75,7 +75,7 @@ tr.click:hover td { background: #fafbfc; }
 label { display: block; font-weight: 600; font-size: 12.5px; margin: 0 0 5px; }
 .field { margin-bottom: 14px; }
 .field .hint { font-weight: 400; color: var(--muted); font-size: 12px; margin-top: 4px; }
-input[type=text], input[type=email], input[type=password], input[type=number], input[type=search], input[type=date], select, textarea {
+input[type=text], input[type=email], input[type=tel], input[type=url], input[type=time], input[type=password], input[type=number], input[type=search], input[type=date], select, textarea {
   width: 100%; font: inherit; color: inherit; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px;
 }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
@@ -1334,3 +1334,17 @@ th.sortable.on .sort-arrow { opacity: 1; }
 .kind-card.on { border-color: #1f6fb2; box-shadow: 0 0 0 2px #e3eff9; }
 .kind-card input { margin-top: 3px; }
 @media (max-width: 800px) { .kind-cards { grid-template-columns: 1fr; } }
+/* Customer Attachments */
+.fl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.fl-pic { margin: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #fff; }
+.fl-pic img { width: 100%; height: 140px; object-fit: cover; display: block; background: var(--soft); }
+.fl-pic figcaption { padding: 8px 10px; display: grid; gap: 4px; }
+.fl-pic .name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-table { margin: 0; width: 100%; }
+.fl-table td { vertical-align: middle; }
+.fl-acts { display: inline-flex; gap: 4px; }
+.fl-acts .sm { padding: 3px 8px; }
+.fl-empty { display: grid; justify-items: center; gap: 6px; padding: 34px 10px; border: 2px dashed var(--line); border-radius: 12px; cursor: pointer; text-align: center; }
+.fl-empty:hover { border-color: #9cc3ea; background: #f8fbfe; }
+.fl-drop { outline: 3px dashed #3b8fd6; outline-offset: -6px; border-radius: 12px; background: #f3f8fd; }
+.cf-tabs { flex-wrap: wrap; }

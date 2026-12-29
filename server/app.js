@@ -1342,6 +1342,7 @@ function createApp(opts = {}) {
   require('./contacts').install({ route, db, requireRole, HttpError, bad, audit, U });
   require('./docs').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, clientIp, sessionHash, U });
   require('./kb').install({ route, db, requireUser, roleIn, providerId, providerRole, HttpError, bad, audit, U });
+  require('./custfiles').install({ route, db, requireUser, providerRole, HttpError, bad, audit, U });
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => socket.destroy());
     if (!screen.onUpgrade(req, socket) && !support.onUpgrade(req, socket)) rd.onUpgrade(req, socket, head);

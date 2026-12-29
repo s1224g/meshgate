@@ -128,7 +128,7 @@ async function render() {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
     state.routeArg2 = m[4] || null;
-    const pages = { billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
+    const pages = { files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -232,24 +232,29 @@ function customerTabs(t, admin) {
   return [
     ['overview', 'Overview', 'dashboard'],
     ['machines', 'Devices', 'devices', ['machines', 'add', 'device']],
+    ['contacts', 'Users', 'customers', ['contacts', 'users']],
     ['assets', 'Assets', 'box', null, isStaff()],
     ['tickets', 'Tickets', 'tickets', ['tickets', 'newticket', 'ticket'], true, t.stats.tickets],
     ['monitoring', 'Alerts', 'alerts', null, true, t.stats.openAlerts],
-    ['vpn', 'VPN', 'vpn', ['vpn', 'sites', 'access'], true, t.stats.pendingRoutes],
-    ['remote', 'Remote', 'remote'],
-    ['software', 'Software', 'download', null, isStaff()],
-    ['docs', 'Documentation', 'doc', null, isStaff()],
-    ['knowledge', 'Knowledge', 'kb'],
-    ['passwords', 'Passwords', 'key', null, isStaff()],
-    ['backup', 'Backup', 'backup', null, admin],
-    ['patches', 'Patches', 'patch', null, admin],
-    ['network', 'Network', 'network', null, admin],
+    // Services (a Services ▾ menu on the customer page)
     ['protect', 'Antivirus', 'antivirus'],
-    ['security', 'Device Security', 'lock', null, !!t.deviceSecurity],
-    ['contacts', 'Contacts', 'customers', ['contacts', 'users']],
+    ['backup', 'Backup', 'backup', null, admin],
+    ['security', 'MDM', 'lock', null, !!t.deviceSecurity],
+    ['network', 'Network', 'network', null, admin],
+    ['remote', 'Remote', 'remote'],
+    ['vpn', 'VPN', 'vpn', ['vpn', 'sites', 'access'], true, t.stats.pendingRoutes],
+    ['passwords', 'Passwords', 'key', null, isStaff()],
+    ['patches', 'Patches', 'patch', null, admin],
+    ['files', 'Attachments', 'doc', null, isStaff()],
+    ['docs', 'Documentation', 'doc', null, isStaff()],
+    ['software', 'Software', 'download', null, isStaff()],
+    ['knowledge', 'Knowledge', 'kb'],
     ['settings', 'Settings', 'admin', ['settings', 'keys', 'audit']],
   ].filter((x) => x[4] !== false);
 }
+const SERVICE_TABS = ['protect', 'backup', 'security', 'network', 'remote', 'vpn'];
+// Not on the customer page for technicians: in the left menu, where they filter by customer.
+const STAFF_HIDDEN_TABS = ['software', 'knowledge'];
 const SUBTABS = { vpn: [['vpn', 'Overview'], ['sites', 'Sites & routes'], ['access', 'Access rules']], settings: [['settings', 'Settings'], ['keys', 'Auth keys'], ['audit', 'Audit log', 'admin']] };
 
 async function shell(tid, page, fn) {
@@ -290,15 +295,18 @@ async function shell(tid, page, fn) {
 }
 
 // A customer's tabs: the everyday ones in a row, the rest under More ▾ (the one you are on stays visible).
-const CF_PRIMARY = ['overview', 'machines', 'tickets', 'monitoring', 'contacts', 'docs', 'assets'];
+// A customer's tabs (technicians): everything in order, with the services under Services ▾.
 function customerTabBar(t, tabs, cur) {
   const tab = ([p, label, , , , count]) => h('a', { href: `#/t/${t.id}/${p}`, class: `cf-tab ${cur === p ? 'on' : ''}` }, label, count ? h('span', { class: 'count' }, count) : null);
-  const primary = tabs.filter(([p]) => CF_PRIMARY.includes(p) || p === cur);
-  const more = tabs.filter(([p]) => !CF_PRIMARY.includes(p) && p !== cur);
-  const box = h('div', { class: 'tb-menu cf-more-menu', style: 'display:none' }, more.map(([p, label, ic, , , count]) => h('a', { class: 'tb-mi', href: `#/t/${t.id}/${p}` }, h('span', {}, icon(ic), ' ', label), count ? h('span', { class: 'count' }, count) : null)));
-  const btn = h('button', { type: 'button', class: 'cf-tab cf-more', onclick: (e) => { e.stopPropagation(); const open = box.style.display === 'none'; for (const m of document.querySelectorAll('.tb-menu')) m.style.display = 'none'; box.style.display = open ? '' : 'none'; } },
-    'More', more.some((x) => x[5]) ? h('span', { class: 'count' }, more.reduce((a, x) => a + (x[5] || 0), 0)) : null, ' ▾');
-  return h('div', { class: 'cf-tabs' }, primary.map(tab), more.length ? h('div', { class: 'tb-wrap' }, btn, box) : null);
+  const shown = tabs.filter(([p]) => !STAFF_HIDDEN_TABS.includes(p) || p === cur);
+  const services = shown.filter(([p]) => SERVICE_TABS.includes(p));
+  const svcBox = h('div', { class: 'tb-menu cf-more-menu', style: 'display:none' }, services.map(([p, label, ic, , , count]) => h('a', { class: `tb-mi ${cur === p ? 'on' : ''}`, href: `#/t/${t.id}/${p}` }, h('span', {}, icon(ic), ' ', label), count ? h('span', { class: 'count' }, count) : null)));
+  const svcCur = services.find(([p]) => p === cur);
+  const svcBtn = h('button', { type: 'button', class: `cf-tab cf-more ${svcCur ? 'on' : ''}`, onclick: (e) => { e.stopPropagation(); const open = svcBox.style.display === 'none'; for (const m of document.querySelectorAll('.tb-menu')) m.style.display = 'none'; svcBox.style.display = open ? '' : 'none'; } },
+    svcCur ? `Services: ${svcCur[1]}` : 'Services', services.some((x) => x[5]) ? h('span', { class: 'count' }, services.reduce((a, x) => a + (x[5] || 0), 0)) : null, ' ▾');
+  const before = shown.filter(([p]) => !SERVICE_TABS.includes(p) && shown.findIndex((x) => x[0] === p) < shown.findIndex((x) => SERVICE_TABS.includes(x[0])));
+  const after = shown.filter(([p]) => !SERVICE_TABS.includes(p) && !before.some((x) => x[0] === p));
+  return h('div', { class: 'cf-tabs' }, before.map(tab), services.length ? h('div', { class: 'tb-wrap' }, svcBtn, svcBox) : null, after.map(tab));
 }
 
 // The header and tabs of one customer (provider staff).
@@ -313,7 +321,7 @@ async function customerFrame(main, t, page, admin) {
     h('div', { class: 'cf-crumb' }, h('a', { href: `#/t/${prov}/customers` }, 'Customers'), ' › ', t.name),
     h('div', { class: 'cf-head' },
       h('div', { class: 'cf-title' }, t.canManageLogo
-        ? h('button', { class: 'cf-logo-btn', title: t.logo ? 'Change logo' : 'Add a logo', onclick: () => logoModal(t) }, orgBadge(t.id, t.name, t.logo, 'cf-avatar'), h('span', { class: 'cf-logo-edit' }, t.logo ? '✎' : '+'))
+        ? h('button', { class: 'cf-logo-btn', title: 'Edit company profile', onclick: () => profileModal(t, prof || {}) }, orgBadge(t.id, t.name, t.logo, 'cf-avatar'), h('span', { class: 'cf-logo-edit' }, t.logo ? '✎' : '+'))
         : orgBadge(t.id, t.name, t.logo, 'cf-avatar'),
         h('div', {}, h('h1', {}, t.name), h('div', { class: 'sub' }, t.isProvider ? 'Your organization' : `Customer · ${t.stats.online} of ${t.stats.nodes} devices online`)),
         prof?.phone || addr ? h('div', { class: 'cf-contact' },
@@ -5163,7 +5171,9 @@ async function customerDetails(c, provId) {
 function profileModal(c, p = {}) {
   const err = h('div'), f = {};
   const field = (k, label, wide) => { f[k] = h(k === 'notes' ? 'textarea' : 'input', { type: k === 'phone' || k === 'fax' ? 'tel' : 'text', value: p[k] || '', rows: 4 }); if (k === 'notes') f[k].value = p[k] || ''; return h('div', { class: 'field', style: wide ? 'grid-column:1/-1' : '' }, h('label', {}, label), f[k]); };
-  openModal(`${c.name}: details`, err,
+  openModal(`${c.name}: company profile`, err,
+    c.canManageLogo ? h('div', { class: 'row', style: 'gap:14px;align-items:center;margin-bottom:14px' }, orgBadge(c.id, c.name, c.logo, 'cf-avatar'),
+      h('div', {}, h('b', {}, c.name), h('div', {}, h('button', { class: 'sm', style: 'margin-top:6px', onclick: () => logoModal(c) }, c.logo ? 'Change logo' : 'Add a logo')))) : null,
     h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:0 14px' },
       field('address', 'Address', true), field('city', 'City'), field('state', 'State'), field('zip', 'ZIP'), field('country', 'Country'),
       field('phone', 'Phone'), field('fax', 'Fax'), field('website', 'Website'), field('domain', 'Email domain'), field('businessNumber', 'Business number'), field('notes', 'Notes', true)),
@@ -5171,6 +5181,82 @@ function profileModal(c, p = {}) {
       await api('PUT', `/api/t/${c.id}/profile`, Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value])));
       toast('Saved'); closeModal(); render();
     }, err) }, 'Save'));
+}
+
+// ---------- a customer's Attachments: their files, and files attached elsewhere for them ----------
+const filesUI = { q: '', kind: '' };
+const FILE_KINDS = { image: 'Pictures', pdf: 'PDFs', doc: 'Word & text', sheet: 'Spreadsheets', other: 'Other' };
+const fileKind = (f) => (f.image || /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name) ? 'image' : /\.pdf$/i.test(f.name) ? 'pdf' : /\.(docx?|odt|rtf|txt|md)$/i.test(f.name) ? 'doc' : /\.(xlsx?|csv|ods)$/i.test(f.name) ? 'sheet' : 'other');
+async function customerFilesPage(main, t) {
+  const d = await api('GET', `/api/t/${t.id}/files`);
+  const err = h('div');
+  const pick = h('input', { type: 'file', multiple: true, style: 'display:none' });
+  const upload = async (files) => {
+    const failed = [];
+    let n = 0;
+    for (const f of files) {
+      if (f.size > 25 * 1024 * 1024) { failed.push(`${f.name} is over 25 MB`); continue; }
+      try { await api('POST', `/api/t/${t.id}/files`, { name: f.name, type: f.type, data: await readB64(f) }); n++; } catch (e) { failed.push(`${f.name}: ${e.message}`); }
+    }
+    toast([n ? `Uploaded ${n} file${n === 1 ? '' : 's'}` : '', failed.join('; ')].filter(Boolean).join(' · ') || 'Nothing uploaded');
+    render();
+  };
+  pick.addEventListener('change', () => { const f = [...pick.files]; pick.value = ''; upload(f); });
+  main.append(header('Attachments', `Pictures, PDFs, Word and Excel files for ${t.name}, up to 25 MB each. Drag files onto this page or use Upload.`,
+    pick, h('button', { class: 'primary', onclick: () => pick.click() }, '⬆ Upload files')), err);
+  // Drop anywhere on the page.
+  main.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); main.classList.add('fl-drop'); } });
+  main.addEventListener('dragleave', (e) => { if (e.target === main) main.classList.remove('fl-drop'); });
+  main.addEventListener('drop', (e) => { if (!e.dataTransfer?.files?.length) return; e.preventDefault(); main.classList.remove('fl-drop'); upload([...e.dataTransfer.files]); });
+
+  const q = h('input', { type: 'search', placeholder: 'Search file names and notes', value: filesUI.q, style: 'max-width:300px' });
+  const kind = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'All kinds'), Object.entries(FILE_KINDS).map(([k, l]) => h('option', { value: k, selected: filesUI.kind === k }, l)));
+  const ownBox = h('div'), elseBox = h('div');
+  main.append(h('div', { class: 'row', style: 'gap:8px;margin-bottom:12px' }, q, kind), ownBox, elseBox);
+  const url = (f, inline) => `/api/t/${t.id}/files/${f.id}${inline ? '?inline=1' : ''}`;
+  const match = (f) => (!filesUI.kind || fileKind(f) === filesUI.kind) && (!filesUI.q || `${f.name} ${f.note || ''} ${f.where || ''}`.toLowerCase().includes(filesUI.q.toLowerCase()));
+  const draw = () => {
+    filesUI.q = q.value; filesUI.kind = kind.value;
+    const own = d.files.filter(match), pics = own.filter((f) => f.image), rest = own.filter((f) => !f.image);
+    const act = (f) => h('span', { class: 'fl-acts' },
+      h('a', { class: 'button sm', href: url(f), download: f.name, title: 'Download' }, '⬇'),
+      h('button', { class: 'sm', title: 'Rename or add a note', onclick: () => fileEditModal(t, f) }, '✎'),
+      h('button', { class: 'sm danger', title: 'Delete', onclick: action(async () => { if (!confirm(`Delete ${f.name}?`)) return; await api('DELETE', `/api/t/${t.id}/files/${f.id}`); toast('Deleted'); render(); }, err) }, '🗑'));
+    ownBox.replaceChildren(h('div', { class: 'card' },
+      h('h3', { style: 'margin:0 0 12px' }, `Uploaded here (${d.files.length})`),
+      !d.files.length ? h('div', { class: 'fl-empty', onclick: () => pick.click() }, h('div', { style: 'font-size:28px' }, '📁'), h('b', {}, 'No attachments yet'), h('div', { class: 'sub' }, 'Drag files here or click to upload: pictures, PDFs, Word and Excel files.'))
+        : !own.length ? h('div', { class: 'sub' }, 'Nothing matches.') : [
+          pics.length ? h('div', { class: 'fl-grid' }, pics.map((f) => h('figure', { class: 'fl-pic' },
+            h('a', { href: url(f, true), target: '_blank', rel: 'noopener', title: 'Open full size' }, h('img', { src: url(f, true), alt: f.name, loading: 'lazy' })),
+            h('figcaption', {}, h('div', { class: 'name', title: f.name }, f.name), f.note ? h('div', { class: 'sub' }, f.note) : null, h('div', { class: 'row', style: 'justify-content:space-between' }, h('span', { class: 'sub' }, `${fmtBytes(f.size)} · ${ago(f.at)}`), act(f)))))) : null,
+          rest.length ? h('table', { class: 'fl-table' }, h('tbody', {}, rest.map((f) => h('tr', {},
+            h('td', { style: 'width:30px;font-size:20px' }, kbFileIcon(f.name)),
+            h('td', {}, h('a', { href: url(f), download: f.name, class: 'name' }, f.name), f.note ? h('div', { class: 'sub' }, f.note) : null),
+            h('td', { class: 'sub' }, fmtBytes(f.size)), h('td', { class: 'sub' }, `${f.by} · ${ago(f.at)}`), h('td', { style: 'text-align:right;white-space:nowrap' }, act(f)))))) : null]));
+    const other = d.elsewhere.filter(match);
+    const from = (f) => (f.from === 'ticket' ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); ticketModal(f.link.ticket); } }, `Ticket ${f.where}`)
+      : f.from === 'documentation' ? h('a', { href: f.link.href }, `Documentation: ${f.where}`) : h('a', { href: `#/t/${state.me.provider.id}/kb/${f.link.kb}` }, `Knowledge base: ${f.where}`));
+    elseBox.replaceChildren(d.elsewhere.length ? h('div', { class: 'card' },
+      h('h3', { style: 'margin:0 0 4px' }, `Attached elsewhere (${d.elsewhere.length})`),
+      h('div', { class: 'sub', style: 'margin-bottom:10px' }, `Files on ${t.name}'s tickets, IT documentation and knowledge base articles. Manage them where they are attached.`),
+      other.length ? h('table', { class: 'fl-table' }, h('tbody', {}, other.map((f) => h('tr', {},
+        h('td', { style: 'width:30px;font-size:20px' }, f.image ? '🖼️' : kbFileIcon(f.name)),
+        h('td', {}, h('a', { href: f.link.url, download: f.name, class: 'name' }, f.name), h('div', { class: 'sub' }, from(f))),
+        h('td', { class: 'sub' }, fmtBytes(f.size)), h('td', { class: 'sub' }, `${f.by} · ${ago(f.at)}`))))) : h('div', { class: 'sub' }, 'Nothing matches.')) : null);
+  };
+  let timer;
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(draw, 200); });
+  kind.addEventListener('change', draw);
+  draw();
+}
+function fileEditModal(t, f) {
+  const err = h('div');
+  const name = h('input', { type: 'text', value: f.name, maxlength: 200 });
+  const note = h('input', { type: 'text', value: f.note || '', maxlength: 300, placeholder: 'e.g. Signed service agreement 2026' });
+  openModal('Edit attachment', err, h('div', { class: 'field' }, h('label', {}, 'Name'), name), h('div', { class: 'field' }, h('label', {}, 'Note'), note),
+    h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: action(async () => {
+      await api('PATCH', `/api/t/${t.id}/files/${f.id}`, { name: name.value, note: note.value }); closeModal(); toast('Saved'); render();
+    }, err) }, 'Save')));
 }
 
 async function customersPage(main, t) {
