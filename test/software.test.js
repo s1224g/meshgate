@@ -120,6 +120,27 @@ test('a customer’s package only goes to that customer; link and winget package
   assert.equal((await call('GET', `/api/software?scope=${acme}&include=global`)).data.packages.length, 3);
 });
 
+test('who can use it: SBS only, Customer only, Everyone', async () => {
+  const mk = (body) => call('POST', '/api/software', { source: 'winget', wingetId: 'Vendor.Tool', ...body });
+  const sbsOnly = (await mk({ name: 'SBS toolkit', useBy: 'sbs' })).data;
+  assert.equal(sbsOnly.useBy, 'sbs');
+  assert.equal(sbsOnly.tenantId, sbs, 'filed under your own organization');
+  const everyone = (await mk({ name: 'Chrome', useBy: 'everyone', tenantId: acme })).data;
+  assert.equal(everyone.useBy, 'everyone');
+  assert.equal(everyone.tenantId, null, 'everyone ignores a customer');
+  assert.equal((await mk({ name: 'x', useBy: 'customer' })).status, 400, 'Customer only needs a customer');
+  assert.equal((await mk({ name: 'x', useBy: 'customer', tenantId: sbs })).status, 400, 'your own organization is SBS only');
+  assert.equal((await mk({ name: 'x', useBy: 'nobody' })).status, 400);
+  const cust = (await mk({ name: 'Acme ERP', useBy: 'customer', tenantId: acme })).data;
+  assert.equal(cust.useBy, 'customer');
+  const moved = (await call('PATCH', `/api/software/${cust.id}`, { useBy: 'everyone' })).data;
+  assert.equal(moved.useBy, 'everyone');
+  // An SBS-only package goes only to SBS's own computers.
+  const r = await call('POST', `/api/software/${sbsOnly.id}/deploy`, { targets: { tenantIds: [acme] } });
+  assert.equal(r.status, 400);
+  assert.match(r.data.error, /can only be installed on its devices/);
+});
+
 test('delete removes the file', async () => {
   assert.equal((await call('DELETE', `/api/software/${pkg.id}`)).status, 200);
   assert.equal((await call('GET', `/api/software/${pkg.id}`)).status, 404);

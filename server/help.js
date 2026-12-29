@@ -222,7 +222,13 @@ Admin → **Software** (global or per customer).
 **Manage templates** changes fields or adds your own templates (they apply to every customer). Documents keep a revision history.`),
 
   A('knowledge-base', 'Knowledge Base', 'all', 'knowledge base kb article how to guide procedure', `
-**Knowledge Base** in the left menu for articles shared with every customer, or a customer's **Knowledge** tab for theirs. Write articles with headings, lists, links and attachments; paste or drag screenshots straight into the text. Each article shows how many times it has been read (a person counts once per 30 minutes). Customers see articles shared with them in their portal.`),
+**Knowledge Base** in the left menu. Each article is one of three kinds, which decides who can read it:
+- **SBS only**: your technicians only. It can still be about one customer (for your own notes on them).
+- **Customer only**: that customer's users (and your technicians).
+- **Everyone**: every customer's users (and your technicians).
+Write articles with headings, lists, links and attachments; paste or drag screenshots straight into the text. Each article shows how many times it has been read (a person counts once per 30 minutes). Customers read theirs under Help articles in their portal.
+
+**Software** (Admin → Software) uses the same three kinds for who can use an installer: SBS only (your own computers), Customer only (one customer's computers), or Everyone.`),
 
   A('passwords', 'Password vault', 'staff', 'password vault passwords credentials secret lastpass unlock export', `
 **Password Vault** in the left menu (global) or a customer's **Passwords** tab.

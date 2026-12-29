@@ -33,8 +33,10 @@ function install(deps) {
   const files = (id) => db.all('SELECT id, name, type, size, uploaded_by, created_at FROM kb_files WHERE article_id = ? ORDER BY created_at', id)
     .map((f) => ({ id: f.id, name: f.name, type: f.type, size: f.size, image: IMAGE.test(f.type), by: f.uploaded_by, at: f.created_at }));
   const snippet = (body) => String(body).replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\*\*|__|~~|[*`#>]/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim().replace(/^(.{180}).+$/, '$1…');
+  // The three kinds: SBS only (technicians), Customer only (one customer's users), Everyone (every customer).
+  const kindOf = (a) => (a.visibility !== 'customer' ? 'sbs' : a.tenant_id ? 'customer' : 'everyone');
   const publicArticle = (a, full) => ({
-    id: a.id, title: a.title, tenantId: a.tenant_id, customer: tenantName(a.tenant_id), category: a.category, tags: a.tags ? a.tags.split(',').filter(Boolean) : [],
+    id: a.id, kind: kindOf(a), title: a.title, tenantId: a.tenant_id, customer: tenantName(a.tenant_id), category: a.category, tags: a.tags ? a.tags.split(',').filter(Boolean) : [],
     visibility: a.visibility, createdBy: a.created_by, updatedBy: a.updated_by, createdAt: a.created_at, updatedAt: a.updated_at, views: a.views,
     // The list's 📎 count leaves out pictures that are shown in the article text.
     ...(full ? { body: a.body, files: files(a.id) } : { snippet: snippet(a.body), files: db.all('SELECT id FROM kb_files WHERE article_id = ?', a.id).filter((f) => !a.body.includes(`/api/kb/files/${f.id}?inline=1`)).length }),
@@ -56,6 +58,10 @@ function install(deps) {
       where.push(`a.visibility = 'customer' AND (a.tenant_id IS NULL OR a.tenant_id IN (${mine.map(() => '?').join(',') || "''"}))`); args.push(...mine);
     }
     if (q.get('category')) { where.push('a.category = ?'); args.push(q.get('category')); }
+    const kind = q.get('kind');
+    if (kind === 'sbs') where.push("a.visibility != 'customer'");
+    else if (kind === 'customer') where.push("a.visibility = 'customer' AND a.tenant_id IS NOT NULL");
+    else if (kind === 'everyone') where.push("a.visibility = 'customer' AND a.tenant_id IS NULL");
     const text = (q.get('q') || '').trim().toLowerCase();
     if (text) {
       for (const w of text.split(/\s+/).slice(0, 8)) {
@@ -88,7 +94,14 @@ function install(deps) {
     let tenantId = b.tenantId !== undefined ? (b.tenantId || null) : cur ? cur.tenant_id : null;
     if (tenantId && !db.get('SELECT 1 FROM tenants WHERE id = ?', String(tenantId))) throw bad('unknown customer');
     if (tenantId) tenantId = String(tenantId);
-    const visibility = (b.visibility ?? cur?.visibility ?? 'internal') === 'customer' ? 'customer' : 'internal';
+    let visibility = (b.visibility ?? cur?.visibility ?? 'internal') === 'customer' ? 'customer' : 'internal';
+    // Or one of the three kinds, which sets both who reads it and whether it belongs to a customer.
+    if (b.kind !== undefined) {
+      if (!['sbs', 'customer', 'everyone'].includes(b.kind)) throw bad('choose SBS only, Customer only or Everyone');
+      if (b.kind === 'customer' && !tenantId) throw bad('choose the customer who can read it');
+      if (b.kind === 'everyone') tenantId = null;
+      visibility = b.kind === 'sbs' ? 'internal' : 'customer';
+    }
     const tags = (Array.isArray(b.tags) ? b.tags : String(b.tags ?? cur?.tags ?? '').split(',')).map((t) => String(t).trim().slice(0, 40)).filter(Boolean).slice(0, 20);
     return { title, tenantId, visibility, body: str(b.body ?? cur?.body ?? '', 200_000), category: str(b.category ?? cur?.category ?? '', 60).trim(), tags: [...new Set(tags)].join(',') };
   }
