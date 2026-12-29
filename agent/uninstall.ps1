@@ -1,4 +1,4 @@
-# Run by the SBS Command Center installer (.msi) when it is uninstalled:
+# Run by the SBS Beacon installer (.msi) when it is uninstalled:
 # disconnects this PC (removes the tunnel, the startup and tray tasks, and its registration).
 $ErrorActionPreference = 'Continue'
 $log = Join-Path $env:ProgramData 'Meshgate\uninstall.log'

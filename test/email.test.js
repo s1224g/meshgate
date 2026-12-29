@@ -166,7 +166,7 @@ test('in: new requests only from contacts, logins and technicians; everyone else
 test('new accounts and password resets get their temporary password by email', async () => {
   const r = await owner.post(`/api/t/${sbs}/members`, { email: 'anthony@sbsva.com', role: 'admin' });
   assert.equal(r.data.emailed, true);
-  const m = sent.find((x) => x.To === 'anthony@sbsva.com' && x.Subject === 'Your SBS Command Center account');
+  const m = sent.find((x) => x.To === 'anthony@sbsva.com' && x.Subject === 'Your SBS Beacon account');
   assert.ok(m && m.TextBody.includes(r.data.tempPassword) && m.TextBody.includes('https://command.example.com'));
   const uid = app.db.get("SELECT id FROM users WHERE email = 'anthony@sbsva.com'").id;
   const z = await owner.post(`/api/t/${sbs}/members/${uid}/reset-password`, {});

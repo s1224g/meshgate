@@ -1,4 +1,4 @@
-# SBS Command Center (Meshgate) agent installer for Windows.
+# SBS Beacon (Meshgate) agent installer for Windows. (Task and folder names keep "SBS Command Center" so updates find them.)
 #
 # Installs Node.js LTS and WireGuard for Windows if they are missing, downloads
 # the agent from your server, registers this PC with an enrollment key and adds
@@ -112,7 +112,7 @@ try {
   New-Item -ItemType Directory -Force $dir | Out-Null
   $agent = Join-Path $dir 'meshgate-agent.js'
   Invoke-WebRequest "$Server/agent/meshgate-agent.js" -OutFile $agent -UseBasicParsing
-  Say 'registering with SBS Command Center'
+  Say 'registering with SBS Beacon'
   # Native programs: judge them by exit code (in Windows PowerShell 5.1, redirected stderr would otherwise stop the script).
   $ErrorActionPreference = 'Continue'
   $upArgs = @($agent, 'up', '--server', $Server, '--auth-key', $AuthKey, '--once')
@@ -121,7 +121,7 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "registration failed (exit code $LASTEXITCODE)" }
   & $node $agent install-service --server $Server 2>&1 | ForEach-Object { Say $_ }
   if ($LASTEXITCODE -ne 0) { throw "could not add the startup task (exit code $LASTEXITCODE)" }
-  Say 'done: this PC is connected to SBS Command Center'
+  Say 'done: this PC is connected to SBS Beacon'
   $code = 0
 } catch {
   Say ("install failed: " + $_.Exception.Message)

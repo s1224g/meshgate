@@ -1,6 +1,6 @@
-# Hosting SBS Command Center
+# Hosting SBS Beacon
 
-This puts SBS Command Center on its own server at a web address like `https://command.sbsva.com`, so customers, technicians and agents can reach it from anywhere. It takes about 20 minutes.
+This puts SBS Beacon on its own server at a web address like `https://command.sbsva.com`, so customers, technicians and agents can reach it from anywhere. It takes about 20 minutes.
 
 You need:
 - a cloud server running **Ubuntu 24.04** (the smallest plan is enough to start)
@@ -74,7 +74,7 @@ Customer backups should go to object storage, not the server's disk. With **Back
 
 1. Create a **private** bucket, e.g. `sbs-meshgate-backups`.
 2. Create an **application key** limited to that bucket, with read and write access.
-3. In SBS Command Center, open **Settings → Backup storage (platform)** and enter:
+3. In SBS Beacon, open **Settings → Backup storage (platform)** and enter:
    - **Endpoint:** the bucket's S3 endpoint, e.g. `https://s3.us-east-005.backblazeb2.com`
    - **Region:** the region part, e.g. `us-east-005`
    - **Bucket**, plus the key ID and key

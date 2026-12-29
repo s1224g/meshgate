@@ -9,7 +9,7 @@
  * - Safe to run again: everything is matched by its Atera ID (customers also
  *   by name the first time), so a second run updates instead of duplicating,
  *   and only adds ticket comments that aren't there yet.
- * - Devices are listed per customer, marked when a Command Center agent with the
+ * - Devices are listed per customer, marked when a SBS Beacon agent with the
  *   same computer name is already installed, so you can see what's left to roll out.
  */
 const crypto = require('node:crypto');
@@ -403,7 +403,7 @@ function install(deps) {
     return status();
   });
 
-  // Devices Atera knows for a customer, and whether the Command Center agent is on each.
+  // Devices Atera knows for a customer, and whether the SBS Beacon agent is on each.
   route('GET', '/api/atera/devices', ({ req }) => {
     requireAdmin(req);
     const rows = db.all(`SELECT d.*, t.name AS customer FROM atera_devices d JOIN tenants t ON t.id = d.tenant_id ORDER BY t.name, d.name`);

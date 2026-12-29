@@ -187,7 +187,7 @@ rt.listenOrExplain(server, port, undefined, async () => {
     return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
   };
   const kb1 = await call('POST', '/api/kb', { title: 'Connect to the office VPN', category: 'Networking', tags: 'vpn, remote work', visibility: 'customer',
-    body: '## Before you start\nYou need the SBS Command Center agent installed and your work email.\n\n## Steps\n1. Click the **SBS** icon by the clock\n2. Choose **Connect**\n3. Sign in with your work email\n\nStill stuck? Call the help desk and ask for a support code.' });
+    body: '## Before you start\nYou need the SBS Beacon agent installed and your work email.\n\n## Steps\n1. Click the **SBS** icon by the clock\n2. Choose **Connect**\n3. Sign in with your work email\n\nStill stuck? Call the help desk and ask for a support code.' });
   await call('POST', `/api/kb/${kb1.id}/files`, { name: 'vpn-diagram.png', type: 'image/png', data: png(320, 150).toString('base64') });
   await call('POST', `/api/kb/${kb1.id}/files`, { name: 'VPN quick guide.pdf', type: 'application/pdf', data: Buffer.from('%PDF-1.4 demo').toString('base64') });
   await call('POST', '/api/kb', { title: 'Reset a Windows local admin password', category: 'Windows', tags: 'password, admin', body: 'Use **Automation → reset_password_for_local_user** on the device, or from the device page run the script with the user name and new password.' });

@@ -51,7 +51,7 @@ async function start() {
 
   let info;
   try { info = await getToken(); } catch (e) { return status(e.message, again); }
-  document.title = `${info.name} — SBS Command Center`;
+  document.title = `${info.name} — SBS Beacon`;
   $('title').textContent = info.name;
   status(`Connecting to ${info.name}…`);
 

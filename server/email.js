@@ -200,7 +200,7 @@ function install(deps) {
     if (!canManage(user)) throw new HttpError(403, 'provider admins only');
     if (!configured()) throw bad('enter the Postmark server token and the From address first');
     const to = String(body.to || user.email);
-    const ok = await send({ to, subject: 'SBS Command Center: test email', text: 'Ticket email is working.' });
+    const ok = await send({ to, subject: 'SBS Beacon: test email', text: 'Ticket email is working.' });
     if (!ok) throw new HttpError(502, get(S.lastError) || 'sending failed');
     return { ok: true, to };
   });

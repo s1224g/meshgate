@@ -228,7 +228,7 @@ test('suggest again; with the AI off, a clear message', async () => {
   await owner.put('/api/platform/commander', { enabled: false });
   const r = await tech.post(`/api/eventscan/findings/${finding.id}/suggest`);
   assert.equal(r.status, 400);
-  assert.match(r.data.error, /Ask the Commander is off/);
+  assert.match(r.data.error, /Ask Beacon is off/);
 });
 
 test('convert an alert to a ticket: billable time, technician, and the alert acknowledged or resolved', async () => {

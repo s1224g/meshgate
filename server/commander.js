@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Ask the Commander: an AI assistant inside Command Center (Anthropic's Claude).
+ * Ask Beacon: an AI assistant inside SBS Beacon (Anthropic's Claude).
  *
  * - How-to questions are answered from the built-in Help articles.
  * - Lookups go through this server's own API *with the asker's session*, so the
@@ -8,7 +8,7 @@
  * - Changes are never made by the assistant: it proposes an action, the person
  *   clicks Confirm, and their browser makes the call like any other click.
  *
- * Settings (System Administrators): Admin → Settings → Ask the Commander.
+ * Settings (System Administrators): Admin → Settings → Ask Beacon.
  */
 const help = require('./help');
 const { loadKey, box } = require('./lib/secrets');
@@ -68,9 +68,9 @@ const ACTIONS = {
 const SAFE_ID = /^[\w-]{1,80}$/;
 
 const TOOLS = [
-  { name: 'search_help', description: 'Search the Command Center help articles (how to do things in the app). Use for any how-to or "where is" question.', input_schema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } },
+  { name: 'search_help', description: 'Search the SBS Beacon help articles (how to do things in the app). Use for any how-to or "where is" question.', input_schema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } },
   { name: 'find', description: 'Find customers, devices and tickets by name, IP, user, ticket number or words. Returns ids to use with api_get or actions.', input_schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } },
-  { name: 'api_get', description: `Read data from Command Center (as the current user). Paths:\n${CATALOG}`, input_schema: { type: 'object', properties: { path: { type: 'string', description: 'e.g. /api/provider/devices or /api/t/org_x/tickets?status=all' } }, required: ['path'] } },
+  { name: 'api_get', description: `Read data from SBS Beacon (as the current user). Paths:\n${CATALOG}`, input_schema: { type: 'object', properties: { path: { type: 'string', description: 'e.g. /api/provider/devices or /api/t/org_x/tickets?status=all' } }, required: ['path'] } },
   { name: 'propose_action', description: 'Propose a change for the user to confirm (nothing happens until they click Confirm). kinds: create_ticket {tenantId, subject, body?, priority? (low|normal|high|urgent), nodeId?, requesterEmail?}; update_ticket {ticketId, status?, priority?, assigneeId?}; comment_ticket {ticketId, body, internal?}; acknowledge_alert {tenantId, alertId}; resolve_alert {tenantId, alertId}; device_power {nodeId, action: restart|shutdown|cancel, delay? seconds}; run_script {scriptId, nodeIds[], args?}.',
     input_schema: { type: 'object', properties: { kind: { type: 'string', enum: Object.keys(ACTIONS) }, label: { type: 'string', description: 'Short button text, e.g. "Restart dana-thinkpad"' }, summary: { type: 'string', description: 'One sentence describing exactly what will happen' }, args: { type: 'object' } }, required: ['kind', 'label', 'summary', 'args'] } },
 ];
@@ -185,7 +185,7 @@ function install(deps) {
   const asked = new Map(); // user → recent ask times (a simple hourly limit)
   route('POST', '/api/commander/ask', async ({ req, body }) => {
     const u = requireUser(req);
-    if (!enabled()) throw bad('Ask the Commander is not set up yet: a System Administrator can turn it on in Admin → Settings');
+    if (!enabled()) throw bad('Ask Beacon is not set up yet: a System Administrator can turn it on in Admin → Settings');
     const now = U.now();
     const times = (asked.get(u.id) || []).filter((t) => now - t < 3600_000);
     if (times.length >= PER_HOUR) throw new HttpError(429, 'that is a lot of questions for one hour; try again a little later');
@@ -202,7 +202,7 @@ function install(deps) {
     const type = u.sysadmin ? 'System Administrator' : staff ? 'Technician' : 'customer user';
     const page = String(body.page || '').slice(0, 200);
     const nowEt = new Date().toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'full', timeStyle: 'short' });
-    const system = `You are "the Commander", the assistant built into SBS Command Center, an MSP platform (RMM, tickets, remote access, VPN, backup, patching, documentation, SLAs and billing) run by ${db.get('SELECT name FROM tenants WHERE id = ?', prov || '')?.name || 'the provider'}.
+    const system = `You are "Beacon", the assistant built into SBS Beacon, an MSP platform (RMM, tickets, remote access, VPN, backup, patching, documentation, SLAs and billing) run by ${db.get('SELECT name FROM tenants WHERE id = ?', prov || '')?.name || 'the provider'}.
 You are talking with ${u.name || u.email} (${u.email}), a ${type}.${prov ? ` The provider organization's id is ${prov}.` : ''}${!staff && ctx.tenantId ? ` Their organization's id is ${ctx.tenantId}.` : ''} It is ${nowEt} (Eastern). They are on the page ${page || '(unknown)'}.
 
 How to help:
@@ -212,7 +212,7 @@ How to help:
 - Link pages in the app with markdown links whose target starts with #/, e.g. [Acme's devices](#/t/{tenantId}/machines), [the device](#/t/{tenantId}/device/{nodeId}), [Tickets](#/t/${prov || '{tid}'}/tickets), [SLAs & Contracts](#/t/${prov || '{tid}'}/contracts). To open a ticket, link #/t/{tenantId}/ticket/{ticketId}.
 - Never reveal passwords or secrets; for passwords, point to Docs → Passwords.
 - Be brief and plain: a sentence or two, then steps or a short list. Use the app's words (Customers, Devices, Tickets, Admin → Settings…).
-- If something isn't possible in Command Center, say so plainly.`;
+- If something isn't possible in SBS Beacon, say so plainly.`;
     const actions = [];
     const messages = history.map((m) => ({ ...m }));
     const model = getS().model || DEFAULT_MODEL;
@@ -237,7 +237,7 @@ How to help:
     return { reply: reply || 'I could not come up with an answer to that.', actions };
   }, { maxBody: 100_000 });
 
-  // For other parts of Command Center (event log scan suggestions): the same key and model.
+  // For other parts of SBS Beacon (event log scan suggestions): the same key and model.
   return { enabled, model: () => getS().model || DEFAULT_MODEL, claude };
 }
 

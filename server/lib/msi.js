@@ -62,9 +62,9 @@ function wxs({ name, customer, version, upgradeCode }) {
   return `<?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="${xml(name)}" Language="1033" Version="${version}" Manufacturer="Small Business Solutions" UpgradeCode="${upgradeCode}">
-    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" Description="${xml(name)}" Comments="Connects this PC to SBS Command Center for ${xml(customer)}" />
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" Description="${xml(name)}" Comments="Connects this PC to SBS Beacon for ${xml(customer)}" />
     <Media Id="1" Cabinet="agent.cab" EmbedCab="yes" />
-    <MajorUpgrade DowngradeErrorMessage="A newer SBS Command Center installer is already installed." />
+    <MajorUpgrade DowngradeErrorMessage="A newer SBS Beacon installer is already installed." />
     <Icon Id="logo.ico" SourceFile="logo.ico" />
     <Property Id="ARPPRODUCTICON" Value="logo.ico" />
     <Property Id="ARPNOMODIFY" Value="1" />
@@ -81,7 +81,7 @@ function wxs({ name, customer, version, upgradeCode }) {
         </Directory>
       </Directory>
     </Directory>
-    <Feature Id="Agent" Title="SBS Command Center agent" Level="1">
+    <Feature Id="Agent" Title="SBS Beacon agent" Level="1">
       <ComponentRef Id="SetupFiles" />
     </Feature>
     <CustomAction Id="MG_Install" FileKey="install.ps1" ExeCommand="placeholder" Execute="deferred" Impersonate="no" Return="check" />
@@ -130,7 +130,7 @@ async function buildMsi(opts) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-msi-'));
   try {
     for (const [name, src] of Object.entries(files)) fs.copyFileSync(src, path.join(dir, name));
-    const name = `SBS Command Center Agent (${customer})`.slice(0, 100);
+    const name = `SBS Beacon Agent (${customer})`.slice(0, 100);
     fs.writeFileSync(path.join(dir, 'product.wxs'), wxs({ name, customer, version: opts.version || versionNow(), upgradeCode: opts.upgradeCode || guidFrom(customer) }));
     const out = path.join(dir, 'out.msi');
     await run(wixl, ['-a', 'x64', '-o', out, 'product.wxs'], { cwd: dir });

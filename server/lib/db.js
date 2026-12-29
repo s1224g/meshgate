@@ -221,7 +221,7 @@ CREATE TABLE IF NOT EXISTS atera_map (
   imported_at INTEGER NOT NULL,
   PRIMARY KEY (kind, atera_id)
 );
--- Devices Atera manages, per customer (to see where the Command Center agent is still missing).
+-- Devices Atera manages, per customer (to see where the SBS Beacon agent is still missing).
 CREATE TABLE IF NOT EXISTS atera_devices (
   atera_id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
