@@ -565,6 +565,13 @@ CREATE TABLE IF NOT EXISTS kb_files (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS kb_files_article ON kb_files(article_id);
+-- Who read which article last (a person counts once per 30 minutes).
+CREATE TABLE IF NOT EXISTS kb_views (
+  article_id TEXT NOT NULL REFERENCES kb_articles(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (article_id, user_id)
+);
 -- Password vault (technicians only). secret_* columns are AES-256-GCM sealed; pw_fp is a keyed hash to spot reuse.
 CREATE TABLE IF NOT EXISTS vault_items (
   id TEXT PRIMARY KEY,

@@ -3694,6 +3694,13 @@ function editorToMd(root) {
     if (n.nodeType !== 1) return '';
     const tag = n.tagName.toLowerCase();
     if (tag === 'br') return '\n';
+    // Pictures in an article: our own knowledge-base files, or ones pasted and not uploaded yet.
+    if (tag === 'img') {
+      const alt = (n.getAttribute('alt') || 'image').replace(/[\[\]\n]/g, '').slice(0, 80);
+      if (n.dataset.kbf) return `\n![${alt}](/api/kb/files/${n.dataset.kbf}?inline=1)\n`;
+      if (n.dataset.pending) return `\n![${alt}](pending:${n.dataset.pending})\n`;
+      return '';
+    }
     const inner = [...n.childNodes].map(inline).join('');
     if (!inner.trim()) return inner;
     const st = n.style || {};
@@ -3743,6 +3750,9 @@ function mdView(text) {
     list = null;
     const hd = /^(#{2,3})\s+(.+)$/.exec(line);
     if (hd) { box.append(h(hd[1].length === 2 ? 'h3' : 'h4', {}, ...inlineMd(hd[2]))); continue; }
+    // A picture on its own line: only knowledge-base files (never an outside address).
+    const im = /^\s*!\[([^\]]*)\]\(\/api\/kb\/files\/(kbf_[A-Za-z0-9_-]+)\?inline=1\)\s*$/.exec(line);
+    if (im) { box.append(h('div', { class: 'md-img' }, h('a', { href: `/api/kb/files/${im[2]}?inline=1`, target: '_blank', rel: 'noopener', title: 'Open full size' }, h('img', { src: `/api/kb/files/${im[2]}?inline=1`, alt: im[1], 'data-kbf': im[2], loading: 'lazy' })))); continue; }
     box.append(line.trim() ? h('div', {}, ...inlineMd(line)) : h('div', { class: 'md-gap' }));
   }
   return box;
@@ -3753,7 +3763,39 @@ function richEditor(placeholder, opts = {}) {
   const btn = (label, title, fn, cls = '') => h('button', { type: 'button', class: `rte-btn ${cls}`, title, onmousedown: fn }, label);
   const sync = () => ed.classList.toggle('is-empty', !ed.textContent.trim() && !ed.querySelector('li'));
   ed.addEventListener('input', sync);
-  ed.addEventListener('paste', (e) => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')); });
+  const pending = []; // pictures pasted or dropped, uploaded when the article is saved
+  const addImages = (files) => {
+    for (const f of files) {
+      if (!/^image\/(png|jpeg|gif|webp|bmp)$/.test(f.type)) continue;
+      if (f.size > 25 * 1024 * 1024) { toast(`${f.name || 'That picture'} is over 25 MB`); continue; }
+      const n = pending.push(f) - 1;
+      const img = h('img', { src: URL.createObjectURL(f), alt: (f.name && f.name !== 'image.png' ? f.name.replace(/\.[^.]+$/, '') : 'screenshot').slice(0, 80), 'data-pending': String(n) });
+      const sel = window.getSelection();
+      if (sel.rangeCount && ed.contains(sel.getRangeAt(0).startContainer)) {
+        const r = sel.getRangeAt(0); r.deleteContents();
+        const block = h('div', {}, img); r.insertNode(block);
+        r.setStartAfter(block); r.collapse(true); sel.removeAllRanges(); sel.addRange(r);
+      } else ed.append(h('div', {}, img));
+    }
+    sync();
+  };
+  ed.addEventListener('paste', (e) => {
+    const pics = opts.images ? [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/')) : [];
+    e.preventDefault();
+    if (pics.length) { addImages(pics); return; }
+    document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+  });
+  if (opts.images) {
+    ed.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.items || [])].some((i) => i.type.startsWith('image/'))) e.preventDefault(); });
+    ed.addEventListener('drop', (e) => {
+      const pics = [...(e.dataTransfer?.files || [])].filter((f) => f.type.startsWith('image/'));
+      if (!pics.length) return;
+      e.preventDefault();
+      const r = document.caretRangeFromPoint?.(e.clientX, e.clientY);
+      if (r) { const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r); }
+      addImages(pics);
+    });
+  }
   const bar = h('div', { class: 'rte-bar' },
     btn(h('b', {}, 'B'), 'Bold (Ctrl+B)', cmd('bold')), btn(h('i', {}, 'I'), 'Italic (Ctrl+I)', cmd('italic')),
     btn(h('u', {}, 'U'), 'Underline (Ctrl+U)', cmd('underline')), btn(h('s', {}, 'S'), 'Strikethrough', cmd('strikeThrough')),
@@ -3766,7 +3808,9 @@ function richEditor(placeholder, opts = {}) {
   if (opts.value) ed.append(...[...mdView(opts.value).childNodes].map((n) => (n.classList?.contains('md-gap') ? h('div', {}, h('br')) : n)));
   sync();
   const el = h('div', { class: 'rte' }, ed, bar);
-  return { el, ed, value: () => editorToMd(ed), clear: () => { ed.replaceChildren(); sync(); } };
+  return { el, ed, value: () => editorToMd(ed), clear: () => { ed.replaceChildren(); sync(); },
+    // Pictures pasted into the text that are still in the article, by their placeholder number.
+    pendingImages: () => [...ed.querySelectorAll('img[data-pending]')].map((i) => [+i.dataset.pending, pending[+i.dataset.pending]]).filter(([, f]) => f) };
 }
 // Files picked to attach (sent after the ticket is created).
 function filePicker(maxMB = 10, label = '📎 Attach files') {
@@ -5348,7 +5392,7 @@ async function kbPage(main, t, ctx) {
       h('div', { class: 'kb-title' }, a.title),
       a.snippet ? h('div', { class: 'kb-snip' }, a.snippet) : null,
       h('div', { class: 'kb-meta' }, kbChips(a, ctx), a.tags.map((x) => h('span', { class: 'chip tag' }, x)), a.files ? h('span', { class: 'sub' }, `📎 ${a.files}`) : null)),
-    h('div', { class: 'kb-when sub' }, `Updated ${ago(a.updatedAt)}`, h('div', {}, a.updatedBy))))));
+    h('div', { class: 'kb-when sub' }, h('div', { class: 'kb-views', title: 'Times read' }, `👁 ${a.views.toLocaleString()} read${a.views === 1 ? '' : 's'}`), `Updated ${ago(a.updatedAt)}`, h('div', {}, a.updatedBy))))));
 }
 function kbChips(a, ctx) {
   return [
@@ -5360,7 +5404,8 @@ function kbChips(a, ctx) {
 async function kbArticle(main, ctx, id) {
   const a = await api('GET', `/api/kb/${id}`);
   const fileUrl = (f, inline) => `/api/kb/files/${f.id}${inline ? '?inline=1' : ''}`;
-  const images = a.files.filter((f) => f.image), others = a.files.filter((f) => !f.image);
+  const inText = (f) => a.body.includes(`/api/kb/files/${f.id}?inline=1`);
+  const images = a.files.filter((f) => f.image && !inText(f)), others = a.files.filter((f) => !f.image);
   const delFile = (f) => action(async () => { if (!confirm(`Remove ${f.name}?`)) return; await api('DELETE', `/api/kb/files/${f.id}`); render(); });
   const upload = h('input', { type: 'file', multiple: true, style: 'display:none' });
   upload.addEventListener('change', action(async () => {
@@ -5375,10 +5420,11 @@ async function kbArticle(main, ctx, id) {
       h('button', { onclick: () => kbEditor(main, ctx, a) }, 'Edit'),
       h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete “${a.title}” and its attachments?`)) return; await api('DELETE', `/api/kb/${a.id}`); toast('Article deleted'); go(ctx.base); }) }, 'Delete')] : null),
     h('div', { class: 'kb-meta', style: 'margin:-8px 0 14px' }, kbChips(a, { main: true }), a.tags.map((x) => h('span', { class: 'chip tag' }, x)),
-      h('span', { class: 'sub' }, `Written by ${a.createdBy} ${fmtDate(a.createdAt)}`, a.updatedAt !== a.createdAt ? ` · updated by ${a.updatedBy} ${ago(a.updatedAt)}` : '')),
+      h('span', { class: 'sub' }, `Written by ${a.createdBy} ${fmtDate(a.createdAt)}`, a.updatedAt !== a.createdAt ? ` · updated by ${a.updatedBy} ${ago(a.updatedAt)}` : ''),
+      h('span', { class: 'kb-views', title: 'How many times it has been read (each person counts once per 30 minutes)' }, `👁 ${a.views.toLocaleString()} read${a.views === 1 ? '' : 's'}`)),
     h('div', { class: 'card kb-body' }, a.body ? mdView(a.body) : h('div', { class: 'sub' }, 'No text — see the attachments.')),
-    (a.files.length || a.canWrite) ? h('div', { class: 'card' },
-      h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:10px' }, h('h3', { style: 'margin:0' }, `Attachments${a.files.length ? ` (${a.files.length})` : ''}`),
+    (images.length + others.length || a.canWrite) ? h('div', { class: 'card' },
+      h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:10px' }, h('h3', { style: 'margin:0' }, `Attachments${images.length + others.length ? ` (${images.length + others.length})` : ''}`),
         a.canWrite ? [upload, h('button', { class: 'sm', onclick: () => upload.click() }, '📎 Add files')] : null),
       images.length ? h('div', { class: 'kb-images' }, images.map((f) => h('figure', { class: 'kb-img' },
         h('a', { href: fileUrl(f, true), target: '_blank', rel: 'noopener', title: 'Open full size' }, h('img', { src: fileUrl(f, true), alt: f.name, loading: 'lazy' })),
@@ -5387,7 +5433,7 @@ async function kbArticle(main, ctx, id) {
       others.length ? h('div', { class: 'att-list' }, others.map((f) => h('span', { class: 'att' },
         h('a', { href: fileUrl(f), download: f.name, style: 'color:inherit;text-decoration:none' }, `${kbFileIcon(f.name)} ${f.name}`), h('span', { class: 'sub' }, fmtBytes(f.size)),
         a.canWrite ? h('button', { class: 'att-x', title: 'Remove', onclick: delFile(f) }, '×') : h('span', { style: 'width:6px' })))) : null,
-      !a.files.length ? h('div', { class: 'sub' }, 'Pictures, PDFs, spreadsheets and other files up to 25 MB each.') : null) : null);
+      !(images.length + others.length) ? h('div', { class: 'sub' }, 'PDFs, spreadsheets and other files up to 25 MB each. Pictures can go straight into the article text: paste or drag them in while editing.') : null) : null);
 }
 const kbFileIcon = (name) => (/\.pdf$/i.test(name) ? '📕' : /\.(xlsx?|csv|ods)$/i.test(name) ? '📊' : /\.(docx?|odt|rtf|txt|md)$/i.test(name) ? '📄' : /\.(zip|7z|rar|gz)$/i.test(name) ? '🗜️' : /\.(ps1|bat|cmd|sh|reg)$/i.test(name) ? '⌨️' : '📎');
 async function kbUpload(id, files) {
@@ -5407,11 +5453,23 @@ async function kbEditor(main, ctx, a) {
   const vis = h('select', {}, h('option', { value: 'internal', selected: a?.visibility !== 'customer' }, 'Internal — technicians only'), h('option', { value: 'customer', selected: a?.visibility === 'customer' }, 'Shared — the customer’s users can read it'));
   const category = h('input', { type: 'text', value: a?.category || '', list: 'kb-cats', placeholder: 'e.g. Networking', maxlength: 60 });
   const tags = h('input', { type: 'text', value: a?.tags.join(', ') || '', placeholder: 'comma separated, e.g. vpn, fortinet' });
-  const ed = richEditor('Write the article: steps, settings, links…', { headings: true, value: a?.body || '' });
+  const ed = richEditor('Write the article: steps, settings, links… Paste or drag screenshots straight in.', { headings: true, images: true, value: a?.body || '' });
   const picker = filePicker(25, '📎 Attach pictures, PDFs, spreadsheets…');
   const save = action(async () => {
     const body = { title: title.value, tenantId: scope.value || null, visibility: vis.value, category: category.value, tags: tags.value, body: ed.value() };
     const out = a ? await api('PATCH', `/api/kb/${a.id}`, body) : await api('POST', '/api/kb', body);
+    // Pictures pasted into the text: upload each, then point the article at it.
+    const pics = ed.pendingImages();
+    if (pics.length) {
+      let text = body.body;
+      for (const [n, f] of pics) {
+        const r = await api('POST', `/api/kb/${out.id}/files`, { name: f.name && f.name !== 'image.png' ? f.name : `screenshot-${n + 1}.png`, type: f.type, data: await readB64(f) });
+        text = text.split(`](pending:${n})`).join(`](/api/kb/files/${r.id}?inline=1)`);
+        for (const img of ed.ed.querySelectorAll(`img[data-pending="${n}"]`)) { img.removeAttribute('data-pending'); img.dataset.kbf = r.id; }
+      }
+      text = text.replace(/\n?!\[[^\]]*\]\(pending:\d+\)\n?/g, '\n');
+      await api('PATCH', `/api/kb/${out.id}`, { body: text });
+    }
     const failed = await kbUpload(out.id, picker.files);
     if (failed.length) toast(`Saved, but some files were not attached: ${failed.join('; ')}`); else toast('Article saved');
     if (a && state.routeArg === a.id) render(); else go(`${ctx.base}/${out.id}`);
