@@ -1318,3 +1318,11 @@ th.sortable .sort-arrow { margin-left: 5px; font-size: 10px; opacity: .35; }
 th.sortable.on { color: #1f6fb2; }
 th.sortable.on .sort-arrow { opacity: 1; }
 .asset-money { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* Knowledge base: pictures in the text, read counter */
+.md-img { margin: 10px 0; }
+.md-img img { max-width: 100%; max-height: 640px; border-radius: 8px; border: 1px solid var(--line); display: block; }
+.rte-body img { max-width: 100%; max-height: 420px; border-radius: 6px; border: 1px solid var(--line); display: block; margin: 6px 0; }
+.rte-body img[data-pending] { outline: 2px dashed #9cc3ea; outline-offset: 2px; }
+.kb-views { color: #1f6fb2; font-weight: 600; font-size: 12.5px; white-space: nowrap; }
+.kb-meta .kb-views { margin-left: 10px; }
