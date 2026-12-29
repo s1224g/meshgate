@@ -98,6 +98,10 @@ If the device is offline, the action waits until it comes back (up to a day).`),
 
 Customers can open tickets in the portal, by email (if set up) and from "Request support" on the tray icon.`),
 
+  A('member-rights', 'What customer Members can do', 'sysadmin', 'member members permissions rights access customer user ticket status close reopen solved', `
+Admin → **Settings** → **What customer Members can do** (System Administrators). It applies to every customer's **Members**, their everyday users. **Customer Administrators** and your technicians can always do these.
+- **Change a ticket's status**: off by default. When off, Members can't mark their ticket solved or closed, or reopen it; they can still reply, and a reply to a solved ticket reopens it so you see it.`),
+
   A('ticket-statuses', 'Ticket statuses', 'sysadmin', 'ticket status statuses custom add rename color waiting scheduled on hold', `
 Admin → **Settings** → **Ticket statuses** (System Administrators).
 - Rename and recolor any status; reorder with ↑ ↓.
