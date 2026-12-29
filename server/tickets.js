@@ -279,7 +279,7 @@ function install(deps) {
     if (!tech) rows = rows.filter((t) => canSee(req.user, t));
     const machines = db.all('SELECT id, name FROM nodes WHERE tenant_id = ? AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY name', p.tid);
     return {
-      tech, all, role,
+      tech, all, role, canSetStatus: canSetStatus(req.user, p.tid),
       tickets: (() => { const cache = new Map(); return rows.map((t) => publicTicket(t, tech, req.user, cache)); })(),
       technicians: tech ? technicians() : [],
       customers: all ? techTenants(req.user) : [],
@@ -313,6 +313,26 @@ function install(deps) {
     const t = create({ tid, subject, body: text, priority, nodeId: body.nodeId || null, requester, assigneeId, source: tech ? 'web' : 'portal', author: req.user, extra, work });
     audit(tid, req.user.email, 'ticket.create', `#${t.number} ${subject}`);
     return publicTicket(t, tech);
+  });
+
+  // ---------- what a customer's Members may do (set by a System Administrator) ----------
+  const MEMBER_RIGHTS = { ticketStatus: false };
+  const memberRights = () => { try { return { ...MEMBER_RIGHTS, ...JSON.parse(db.get("SELECT value FROM platform_settings WHERE key = 'member_rights'")?.value || '{}') }; } catch { return { ...MEMBER_RIGHTS }; } };
+  // Technicians and a customer's administrators always can; Members only when that is switched on.
+  const canSetStatus = (user, tid) => isTech(user, tid) || ROLE_RANK[roleIn(user, tid)] >= ROLE_RANK.admin || memberRights().ticketStatus;
+  route('GET', '/api/settings/member-rights', ({ req }) => {
+    const user = requireUser(req);
+    if (!user.sysadmin) throw new HttpError(403, 'only a System Administrator can see this');
+    return memberRights();
+  });
+  route('PUT', '/api/settings/member-rights', ({ req, body }) => {
+    const user = requireUser(req);
+    if (!user.sysadmin) throw new HttpError(403, 'only a System Administrator can change this');
+    const v = memberRights();
+    for (const k of Object.keys(MEMBER_RIGHTS)) if (body[k] !== undefined) v[k] = !!body[k];
+    db.run("INSERT INTO platform_settings (key, value) VALUES ('member_rights', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", JSON.stringify(v));
+    audit(providerId() || '', user.email, 'settings.member_rights', 'What Members can do', v);
+    return v;
   });
 
   // ---------- statuses ----------
@@ -394,7 +414,7 @@ function install(deps) {
       .map((f) => ({ id: f.id, name: f.name, type: f.type, size: f.size, internal: !!f.internal, by: f.uploaded_by, at: f.created_at }));
     const time = tech ? db.all('SELECT * FROM ticket_time WHERE ticket_id = ? ORDER BY started_at DESC, created_at DESC', t.id).map(publicTime) : [];
     if (tech) markRead(t.id, user.id);
-    return { ticket: publicTicket(t, tech), comments, files, time, workSeconds: tech ? workSeconds(t.id) : undefined, timer: tech ? timerOf(t.id, user.id) : undefined, tech, technicians: tech ? technicians() : [], groups: tech ? groups() : [], rates: tech ? laborRates() : [] };
+    return { ticket: publicTicket(t, tech), canSetStatus: canSetStatus(user, t.tenant_id), comments, files, time, workSeconds: tech ? workSeconds(t.id) : undefined, timer: tech ? timerOf(t.id, user.id) : undefined, tech, technicians: tech ? technicians() : [], groups: tech ? groups() : [], rates: tech ? laborRates() : [] };
   });
 
   route('PATCH', '/api/tickets/:id', ({ req, p, body }) => {
@@ -408,8 +428,9 @@ function install(deps) {
       if (!st) throw bad('unknown status');
       if (!st.builtin) { if (!tech) throw new HttpError(403, 'only technicians set that status'); sub = st.key; body.status = st.base; } else { sub = null; body.status = st.key; }
       if (!STATUSES.includes(body.status)) throw bad('unknown status');
-      // Customers can close their own ticket or reopen it.
+      // Customers can close their own ticket or reopen it; a Member only when System Administrators allow it.
       if (!tech && !['resolved', 'closed', 'open'].includes(body.status)) throw new HttpError(403, 'only technicians set that status');
+      if (!canSetStatus(user, t.tenant_id)) throw new HttpError(403, 'only your administrator or your IT provider can change a ticket\'s status');
       set.status = body.status;
       set.resolved_at = ['resolved', 'closed'].includes(body.status) ? (t.resolved_at || U.now()) : null;
     }

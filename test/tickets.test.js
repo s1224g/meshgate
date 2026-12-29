@@ -233,7 +233,8 @@ test('tickets: a customer opens one; technicians work it; internal notes stay in
   assert.equal((await outsider.get(`/api/tickets/${t1.id}`)).status, 401);
   assert.equal((await junior.get(`/api/tickets/${t1.id}`)).status, 404);
   // Close it.
-  assert.equal((await acmeUser.patch(`/api/tickets/${t1.id}`, { status: 'resolved' })).data.status, 'resolved');
+  assert.equal((await acmeUser.patch(`/api/tickets/${t1.id}`, { status: 'resolved' })).status, 403, 'a Member can\'t (unless allowed in Settings)');
+  assert.equal((await acmeAdmin.patch(`/api/tickets/${t1.id}`, { status: 'resolved' })).data.status, 'resolved');
   assert.equal((await tech.get(`/api/t/${sbs}/tickets`)).data.tickets.length, 0, 'resolved tickets leave the active list');
   assert.equal((await tech.get(`/api/t/${sbs}/tickets?status=all`)).data.tickets.length, 1);
 });
