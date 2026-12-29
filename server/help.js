@@ -6,9 +6,9 @@ const A = (id, title, who, keywords, body) => ({ id, title, who, keywords, body:
 
 const ARTICLES = [
   A('getting-started', 'Getting around SBS Beacon', 'all', 'menu navigation sidebar layout start overview new', `
-**The left menu** has the main areas: Dashboard, Tickets, Alerts, Customers, Devices, Automation, Docs, Knowledge Base and Reports. **Admin** at the bottom holds Team, Billing, SLAs & Contracts, Auth keys, Audit log, Settings and Import from Atera (most are for System Administrators).
+**The left menu** has the main areas: Dashboard, Tickets, Customers, Devices, Alerts, Patch Management, Reports, Help Desk, Knowledge Base, IT Documentation, Assets and Password Vault. **Admin** at the bottom holds Automation (scripts and event log scans), Software, Team, Billing, SLAs & Contracts, Auth keys, Audit log, Settings and Import from Atera (some are for System Administrators only).
 
-**Tabs at the top** of a section show its pages, for example Automation has Scripts, Patch Management and Software; Docs has IT Documentation, Passwords and Assets; Tickets has Tickets and Help Desk.
+**Tabs at the top** of a page show its parts, for example Automation has Scripts and Event log scans.
 
 **The top bar** has:
 - **Search** (Ctrl+K, or ⌘K on a Mac): jump to any customer, device, ticket or page.
@@ -106,7 +106,7 @@ Admin → **Settings** → **Ticket statuses** (System Administrators).
 Click **Save statuses**.`),
 
   A('event-log-scans', 'Event log scans and suggested fixes', 'staff', 'event log scan scans event viewer errors windows schedule daily weekly monthly fix suggested approve run ai problems', `
-Automation → **Event log scans** checks each Windows device's **System** and **Application** logs and lists the problems that need fixing.
+Admin → Automation → **Event log scans** checks each Windows device's **System** and **Application** logs and lists the problems that need fixing.
 
 **Schedules**: click **+ Schedule**. Choose every customer or one, **daily**, **weekly** or **monthly**, the time (Eastern), and whether to include warnings. Each run looks back over its period. **Scan now** runs one right away.
 
@@ -193,14 +193,14 @@ Thresholds (CPU, memory, disk, temperature, services, antivirus) are set per cus
 A device's alerts also show on its **Overview**.`),
 
   A('scripts', 'Scripts and automations', 'staff', 'scripts script run powershell batch bash automation schedule library one-off arguments', `
-Automation → **Scripts**.
+Admin → **Automation** → Scripts.
 - **The library**: PowerShell, Batch and Bash scripts (built-in SBS ones and your own). Add or edit scripts with a name, category, description, default arguments and time limit.
 - **Run**: pick a script → choose customers or devices → Run. Or **Type a one-off script**. Results (output and exit code) appear under Runs.
 - **Automations**: run a script on a schedule (daily, weekly, monthly, in each customer's time zone), or once on every **new device** when it first checks in.
 From a device: device page → **Scripts**, or **Actions ▾ → Run a script…**.`),
 
   A('patches', 'Patch management', 'staff', 'patch patches windows update updates winget apps install scan reboot policy schedule security critical', `
-Automation → **Patch Management** (all customers) or a customer's **Patches** tab.
+**Patch Management** in the left menu (all customers) or a customer's **Patches** tab.
 - **Overview**: the share of Windows devices fully patched, a donut per device type, tiles (devices missing critical patches, missing OS patches, pending reboot, missing software updates, failed and available OS patches; click one to see those devices), the top vulnerable devices and the top missing OS patches (click a patch to install it on every device missing it). The filter chips (customers, device types, online/offline, classifications) apply to the Overview and Devices tabs.
 - **Devices**: each Windows device's missing security, critical and other updates, apps with updates (winget), restart pending, last scan and install.
 - Tick devices → **Scan now** or **Install updates…** (choose categories, apps, and reboot: never, if needed, always).
@@ -208,13 +208,13 @@ Automation → **Patch Management** (all customers) or a customer's **Patches** 
 - **History** of installs.`),
 
   A('software', 'Software repository', 'staff', 'software repository install deploy package msi exe winget uninstall', `
-Automation → **Software** (global or per customer).
+Admin → **Software** (global or per customer).
 - **Add software**: upload an installer (.msi, .exe, .msix, .ps1, .zip), give a download link, or use a **winget** package ID. Set install arguments (silent defaults are filled in) and an uninstall command.
 - **Install**: on the package → Install → choose customers or devices. Or from a device: device page → **Software → Install from repository**.
 - Each install shows its result per device.`),
 
   A('documentation', 'IT Documentation (templates)', 'staff', 'documentation docs it glue template templates network internet firewall wifi microsoft 365 servers active directory vendor expiration', `
-Docs → **IT Documentation** (all customers) or a customer's **Documentation** tab.
+**IT Documentation** in the left menu (all customers) or a customer's **Documentation** tab.
 **Using a template for a customer**: open the customer → **Documentation** → click a template on the left (or **+ add** on the overview) → **+ New …** → fill in the form → Save.
 - **Secret** fields (Wi-Fi keys, admin passwords) are encrypted.
 - **Link** fields connect the document to devices, assets, passwords, contacts or other documents.
@@ -225,14 +225,14 @@ Docs → **IT Documentation** (all customers) or a customer's **Documentation** 
 **Knowledge Base** in the left menu for articles shared with every customer, or a customer's **Knowledge** tab for theirs. Write articles with headings, lists, links and attachments. Customers see articles shared with them in their portal.`),
 
   A('passwords', 'Password vault', 'staff', 'password vault passwords credentials secret lastpass unlock export', `
-Docs → **Passwords** (global) or a customer's **Passwords** tab.
+**Password Vault** in the left menu (global) or a customer's **Passwords** tab.
 - **Unlock** the vault with your own password; it locks again after a while.
 - Add entries (name, username, password, URL, notes), reveal or copy passwords; every view is logged.
 - **Export** is for System Administrators only.
 Ask Beacon never shows passwords: open the vault instead.`),
 
   A('assets', 'Assets and inventory', 'staff', 'assets inventory hardware stock warranty serial cost', `
-Docs → **Assets** (all customers) or a customer's **Assets** tab: hardware and inventory with type, status (in stock, ordered, in use…), serial number, quantity, cost, sell price, warranty, folder, customer and linked device. Custom fields and types are configurable. Export to CSV.`),
+**Assets** in the left menu (all customers) or a customer's **Assets** tab: hardware and inventory with type, status (in stock, ordered, in use…), serial number, quantity, cost, sell price, warranty, folder, customer and linked device. Custom fields and types are configurable. Export to CSV.`),
 
   A('reports', 'Reports', 'staff', 'reports report custom writer inventory health tickets time summary export', `
 **Reports** has ready-made reports (inventory, patch and backup health, tickets and time, customer summary) and the **custom report writer**: choose a dataset (devices, tickets, time, alerts, patches, backups, sessions, scripts, assets, customers, people, antivirus, network, audit), pick columns, filters, grouping and totals, save it, and export to CSV.`),
