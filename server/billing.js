@@ -91,6 +91,8 @@ function install(deps) {
       }
       // Contracts: monthly fees, block / project fees, and the labor they cover.
       if (deps.sla) lines.push(...deps.sla.billingLines(c.id, month, lines.filter((l) => l.item.startsWith('labor:'))));
+      // Computers and parts sold from inventory this month (one-time charges).
+      if (deps.inventory) lines.push(...deps.inventory.billingLines(c.id, month));
       return { id: c.id, name: c.name, days, lines, total: round2(lines.reduce((t, l) => t + l.amount, 0)) };
     });
     return { month, currency: s.currency, customers: out, total: round2(out.reduce((t, c) => t + c.total, 0)) };

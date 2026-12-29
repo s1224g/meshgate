@@ -760,6 +760,56 @@ CREATE TABLE IF NOT EXISTS doc_files (
   created_at INTEGER NOT NULL
 );
 -- A customer's own attachments (Attachments tab).
+-- Inventory: what SBS sells. Each item (a model) is counted by serial number (one row per unit) or by quantity.
+CREATE TABLE IF NOT EXISTS inv_items (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  tracking TEXT NOT NULL DEFAULT 'serial' CHECK (tracking IN ('serial','quantity')),
+  type TEXT NOT NULL DEFAULT 'Computer',
+  sku TEXT NOT NULL DEFAULT '',
+  cost REAL,                          -- purchase price each (the default for new stock)
+  price REAL,                         -- selling price each (the default when selling)
+  warranty_months INTEGER,
+  on_hand INTEGER NOT NULL DEFAULT 0, -- quantity items only
+  notes TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS inv_units (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES inv_items(id) ON DELETE CASCADE,
+  serial TEXT NOT NULL,
+  cost REAL,
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'in_stock' CHECK (status IN ('in_stock','sold')),
+  received_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS inv_units_item ON inv_units(item_id, status);
+-- One line per computer sold (or per quantity of a part sold).
+CREATE TABLE IF NOT EXISTS inv_sales (
+  id TEXT PRIMARY KEY,
+  number INTEGER NOT NULL,            -- the sale (several lines when several computers go together)
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  item_id TEXT REFERENCES inv_items(id) ON DELETE SET NULL,
+  item_name TEXT NOT NULL,
+  item_type TEXT NOT NULL DEFAULT '',
+  unit_id TEXT,
+  serial TEXT NOT NULL DEFAULT '',
+  quantity INTEGER NOT NULL DEFAULT 1,
+  cost REAL,                          -- each
+  price REAL NOT NULL,                -- each
+  sold_on TEXT NOT NULL,              -- YYYY-MM-DD
+  billed INTEGER NOT NULL DEFAULT 1,
+  asset_id TEXT,
+  ticket_id TEXT,
+  note TEXT NOT NULL DEFAULT '',
+  sold_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS inv_sales_tenant ON inv_sales(tenant_id, sold_on);
+CREATE INDEX IF NOT EXISTS inv_sales_day ON inv_sales(sold_on);
+
 CREATE TABLE IF NOT EXISTS customer_files (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -1173,15 +1223,27 @@ function open(file) {
     if (!s) { s = db.prepare(sql); cache.set(sql, s); }
     return s;
   };
+  let depth = 0; // open transactions (see tx)
   return {
     raw: db,
     get: (sql, ...a) => prep(sql).get(...a),
     all: (sql, ...a) => prep(sql).all(...a),
     run: (sql, ...a) => prep(sql).run(...a),
+    // A transaction; one started inside another becomes a savepoint, so the whole thing still rolls back together.
     tx(fn) {
+      if (depth) {
+        const sp = `sp${depth}`;
+        db.exec(`SAVEPOINT ${sp}`);
+        depth++;
+        try { const r = fn(); db.exec(`RELEASE ${sp}`); return r; }
+        catch (e) { db.exec(`ROLLBACK TO ${sp}`); db.exec(`RELEASE ${sp}`); throw e; }
+        finally { depth--; }
+      }
       db.exec('BEGIN IMMEDIATE');
+      depth = 1;
       try { const r = fn(); db.exec('COMMIT'); return r; }
       catch (e) { db.exec('ROLLBACK'); throw e; }
+      finally { depth = 0; }
     },
   };
 }
