@@ -3666,7 +3666,7 @@ async function ticketsPage(main, t) {
         prioSel.addEventListener('change', patch(x, { priority: prioSel.value }, `#${x.number}: priority ${T_PRIO[prioSel.value]}`));
         const readSel = h('select', { class: `tk-inline tk-read ${x.unread ? 'unread' : ''}`, onclick: stop }, h('option', { value: 'read', selected: !x.unread }, '● Read'), h('option', { value: 'unread', selected: !!x.unread }, '● Unread'));
         readSel.addEventListener('change', action(async () => { await api('POST', `/api/tickets/${x.id}/read`, { read: readSel.value === 'read' }); x.unread = readSel.value === 'unread'; draw(); }));
-        const stSel = h('select', { class: `tk-status ${stClass(x.status)}`, onclick: stop, disabled: !tech && !['resolved', 'closed', 'open'].includes(x.status) },
+        const stSel = h('select', { class: `tk-status ${stClass(x.status)}`, onclick: stop, disabled: !tech && (!d.canSetStatus || !['resolved', 'closed', 'open'].includes(x.status)) },
           Object.entries(T_STATUS).filter(([k]) => tech || ['open', 'resolved', 'closed', x.status].includes(k)).map(([k, l]) => h('option', { value: k, selected: k === x.status }, l)));
         stSel.addEventListener('change', patch(x, { status: stSel.value }, `#${x.number}: ${T_STATUS[stSel.value]}`));
         const who = x.requester?.name || x.requester?.email || '';
@@ -4060,9 +4060,9 @@ async function ticketPage(main, t) {
   const replyFiles = filePicker();
   let internal = false;
   const modeBtns = h('div', { class: 'tkp-modes' });
-  const drawModes = () => modeBtns.replaceChildren(
+  const drawModes = () => modeBtns.replaceChildren(...[
     h('button', { class: `tkp-mode ${!internal ? 'on' : ''}`, onclick: () => { internal = false; drawModes(); } }, 'Public reply'),
-    d.tech ? h('button', { class: `tkp-mode ${internal ? 'on' : ''}`, onclick: () => { internal = true; drawModes(); } }, 'Internal note') : null);
+    d.tech ? h('button', { class: `tkp-mode ${internal ? 'on' : ''}`, onclick: () => { internal = true; drawModes(); } }, 'Internal note') : null].filter(Boolean));
   drawModes();
   const replyBox = h('div', { class: 'tkp-reply' }, modeBtns, reply.el,
     h('div', { class: 'row', style: 'justify-content:space-between;margin-top:8px' }, replyFiles.el,
@@ -4102,7 +4102,7 @@ async function ticketPage(main, t) {
         h('a', { class: 'tkp-back', href: `#/t/${t.id}/tickets`, title: 'Back to tickets' }, '←'),
         h('h1', {}, h('span', { class: 'tkp-num' }, `#${k.number}`), h('span', { class: 'tkp-bar' }, '|'), k.subject),
         h('span', { style: 'flex:1' }), manage,
-        d.tech || ['resolved', 'closed', 'open'].includes(k.status) ? statusSel : statusChip(k.status)),
+        d.tech || (d.canSetStatus && ['resolved', 'closed', 'open'].includes(k.status)) ? statusSel : statusChip(k.status)),
       h('div', { class: 'tkp-meta' }, `Created: ${ago(k.createdAt)}`, h('span', {}, '•'), `Modified: ${ago(k.updatedAt || k.createdAt)}`, h('span', {}, '•'), T_SOURCE[k.source] || k.source));
     // ---- tabs
     tabsEl.replaceChildren(
@@ -4181,7 +4181,7 @@ async function ticketPage(main, t) {
           pick.addEventListener('change', () => { if (pick.value) update({ nodeId: pick.value }, 'Device linked')(); });
           return h('div', {}, h('button', { class: 'sm', disabled: !nodes.length, title: nodes.length ? '' : 'This customer has no devices yet', onclick: (e) => { e.target.style.display = 'none'; pick.style.display = ''; pick.focus(); } }, '🖥 Link device'), pick);
         })() : h('div', { class: 'sub' }, 'None'),
-      !d.tech ? h('div', { style: 'margin-top:14px' }, closed(k) ? h('button', { onclick: update({ status: 'open' }) }, 'Reopen') : h('button', { onclick: update({ status: 'resolved' }) }, 'Mark as solved')) : null].flat(2).filter(Boolean));
+      !d.tech && d.canSetStatus ? h('div', { style: 'margin-top:14px' }, closed(k) ? h('button', { onclick: update({ status: 'open' }) }, 'Reopen') : h('button', { onclick: update({ status: 'resolved' }) }, 'Mark as solved')) : null].flat(2).filter(Boolean));
     const showTimer = () => { timerTxt.textContent = fmtDur(timerSecs(d.timer, timerGot)); };
     showTimer();
     clearInterval(tick);
@@ -5395,7 +5395,7 @@ async function settingsPage(main, t, admin) {
   if (isSysAdmin()) await backupStorageCard(main);
   const staff = state.me.user.superadmin || state.me.provider?.staff;
   if (staff && t.isProvider) await ticketEmailCard(main);
-  if (staff && t.isProvider && isSysAdmin()) await ticketStatusesCard(main);
+  if (staff && t.isProvider && isSysAdmin()) { await ticketStatusesCard(main); await memberRightsCard(main); }
   if (t.isProvider && isSysAdmin()) { await commanderCard(main); await portalCard(main); }
   if (staff && !t.isProvider) await emailDomainsCard(main, t);
   if (!t.isProvider) await customerProfileCard(main, t, admin);
@@ -8398,4 +8398,17 @@ async function commanderCard(main) {
       }, err) }, 'Save'),
       h('button', { onclick: action(async () => { const r = await api('POST', '/api/platform/commander/test'); res.replaceChildren(h('div', { class: 'okbox' }, `The AI answered: ${r.reply}`)); }, err) }, 'Test'),
       s.keySet ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm('Remove the API key and turn Ask Beacon off?')) return; await api('PUT', '/api/platform/commander', { apiKey: '', enabled: false }); cmdState.enabled = null; toast('Removed'); render(); }, err) }, 'Remove key') : null)));
+}
+
+// What a customer's Members may do (Customer Administrators always can).
+async function memberRightsCard(main) {
+  const r = await api('GET', '/api/settings/member-rights').catch(() => null);
+  if (!r) return;
+  const box = (key, label, hint) => {
+    const c = h('input', { type: 'checkbox', checked: !!r[key], onchange: action(async () => { await api('PUT', '/api/settings/member-rights', { [key]: c.checked }); toast(c.checked ? 'Members can now do this' : 'Members can no longer do this'); }) });
+    return h('label', { class: 'check' }, c, h('span', {}, h('b', {}, label), h('div', { class: 'sub' }, hint)));
+  };
+  main.append(h('div', { class: 'card', style: 'margin-top:22px' }, h('h2', {}, 'What customer Members can do'),
+    h('p', { class: 'muted small' }, 'For every customer\'s Members (their everyday users). Customer Administrators and your technicians can always do these.'),
+    box('ticketStatus', 'Change a ticket\'s status', 'Mark their ticket solved or closed, or reopen it. When off, they can still reply; a reply to a solved ticket reopens it so you see it.')));
 }
