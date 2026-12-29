@@ -2753,6 +2753,43 @@ function devPatchCell(x) {
   return h('a', { href: `#/t/${x.tenantId}/patches`, onclick: (e) => e.stopPropagation(), title: `${parts} update${n === 1 ? '' : 's'}${x.patches.urgent ? `, ${x.patches.urgent} security/critical` : ''} · scanned ${ago(x.patches.scannedAt)}` },
     h('span', { class: `chip ${x.patches.urgent ? 'bad' : 'warn'}` }, String(n)));
 }
+// Sortable table headers: click to sort by that column, click again to reverse.
+// cols: [label, key or null, natural: 1 smallest first / -1 largest first]; ui.sort = { key, dir: 1 | -1 } (1 = natural).
+// The arrow shows the real direction: ▲ smallest / oldest / A first, ▼ largest / newest / Z first.
+function sortHead(cols, ui, redraw) {
+  return h('tr', {}, cols.map(([label, key, natural = 1]) => {
+    if (!key) return h('th', {}, label);
+    const on = ui.sort?.key === key, up = on && ui.sort.dir * natural > 0;
+    return h('th', { class: `sortable ${on ? 'on' : ''}`, title: `Sort by ${label.toLowerCase()}`, 'aria-sort': on ? (up ? 'ascending' : 'descending') : 'none',
+      onclick: () => { ui.sort = on ? { key, dir: -ui.sort.dir } : { key, dir: 1 }; redraw(); } },
+      label, h('span', { class: 'sort-arrow' }, on ? (up ? '▲' : '▼') : '↕'));
+  }));
+}
+// Compare for sorting: numbers and dates as numbers, text case-blind, and empty values always last.
+function sortBy(list, get, dir) {
+  const val = (x) => { const v = get(x); return v === '' || v === undefined ? null : v; };
+  return [...list].sort((a, b) => {
+    const x = val(a), y = val(b);
+    if (x === null && y === null) return 0;
+    if (x === null) return 1;
+    if (y === null) return -1;
+    const c = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: 'base' });
+    return c * dir;
+  });
+}
+const ipNum = (ip) => { const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)/.exec(ip || ''); return m ? ((+m[1] * 256 + +m[2]) * 256 + +m[3]) * 256 + +m[4] : null; };
+const verNum = (v) => { const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v || ''); return m ? +m[1] * 1e6 + +m[2] * 1e3 + +m[3] : null; };
+// Devices page: what each column sorts by. Busiest or newest first when you click once, where that is what you want.
+const DEV_SORT = {
+  name: [(x) => x.name, 1], customer: [(x) => x.customer, 1],
+  services: [(x) => Object.values(x.features || {}).filter(Boolean).length, -1],
+  ip: [(x) => ipNum(x.ip), 1], agent: [(x) => (x.managed ? verNum(x.agentVersion) ?? 0 : null), -1],
+  lastUser: [(x) => (x.lastUser ? (x.lastUser.signedIn ? Date.now() + 1 : x.lastUser.at || 0) : null), -1],
+  alerts: [(x) => (x.alerts ? x.alerts + (x.critical ? 1000 : 0) : null), -1],
+  patches: [(x) => (x.patches ? x.patches.os + x.patches.apps || null : null), -1],
+  reboot: [(x) => (x.rebootPending ? 1 : null), -1],
+  lastSeen: [(x) => (x.online ? Date.now() + 1 : x.lastSeen || null), -1],
+};
 async function allDevicesPage(main, t) {
   const d = await api('GET', '/api/provider/devices');
   const customers = [...new Map(d.devices.map((x) => [x.tenantId, x.customer])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
@@ -2782,9 +2819,12 @@ async function allDevicesPage(main, t) {
       && (!st.value || (st.value === 'online' ? x.online : st.value === 'offline' ? !x.online && x.managed : st.value === 'alerts' ? x.alerts > 0
         : st.value === 'patches' ? x.patches && x.patches.os + x.patches.apps > 0 : st.value === 'reboot' ? x.rebootPending : !x.managed))
       && (!s || [x.name, x.hostname, x.ip, x.os, x.customer, x.lastUser?.user].join(' ').toLowerCase().includes(s)));
+    // First click on a column sorts the way you'd want (A to Z for names, most first for counts and times).
+    const sk = devUI.sort && DEV_SORT[devUI.sort.key];
+    const rows = sk ? sortBy(list, sk[0], devUI.sort.dir * sk[1]) : list;
     wrap.replaceChildren(list.length ? h('table', { class: 'devtable' },
-      h('thead', {}, h('tr', {}, ['Device', 'Customer', 'Services', 'IP', 'Agent', 'Last logged in', 'Alerts', 'Patches', 'Reboot', 'Last seen', ''].map((x) => h('th', {}, x)))),
-      h('tbody', {}, list.map((x) => h('tr', { class: 'click', onclick: () => go(`#/t/${x.tenantId}/device/${x.id}`) },
+      h('thead', {}, sortHead([['Device', 'name'], ['Customer', 'customer'], ['Services', 'services'], ['IP', 'ip'], ['Agent', 'agent'], ['Last logged in', 'lastUser'], ['Alerts', 'alerts'], ['Patches', 'patches'], ['Reboot', 'reboot'], ['Last seen', 'lastSeen'], ['', null]].map(([l, k]) => [l, k, k ? DEV_SORT[k][1] : 1]), devUI, draw)),
+      h('tbody', {}, rows.map((x) => h('tr', { class: 'click', onclick: () => go(`#/t/${x.tenantId}/device/${x.id}`) },
         h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${x.online ? 'on' : ''}` }), x.name), h('div', { class: 'sub' }, [x.os, x.disabled && 'disabled'].filter(Boolean).join(' · '))),
         h('td', {}, h('a', { href: `#/t/${x.tenantId}/overview`, onclick: (e) => e.stopPropagation() }, x.customer)),
         h('td', {}, h('span', { class: 'svcs' }, d.services.filter((sv) => x.features[sv.key]).map((sv) => h('span', { class: 'svci on', title: sv.label }, serviceIcon(sv))))),

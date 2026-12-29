@@ -1310,3 +1310,10 @@ textarea.es-script { resize: vertical; border: 2px solid #f59e0b; }
 .bk-tabs.dev-tabs { overflow: visible; flex-wrap: wrap; }
 .dev-tabs .tb-wrap { position: relative; }
 .dev-more-menu { top: 100%; z-index: 30; }
+
+/* Sortable table headers */
+th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+th.sortable:hover { color: var(--ink); }
+th.sortable .sort-arrow { margin-left: 5px; font-size: 10px; opacity: .35; }
+th.sortable.on { color: #1f6fb2; }
+th.sortable.on .sort-arrow { opacity: 1; }
