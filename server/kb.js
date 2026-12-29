@@ -36,7 +36,8 @@ function install(deps) {
   const publicArticle = (a, full) => ({
     id: a.id, title: a.title, tenantId: a.tenant_id, customer: tenantName(a.tenant_id), category: a.category, tags: a.tags ? a.tags.split(',').filter(Boolean) : [],
     visibility: a.visibility, createdBy: a.created_by, updatedBy: a.updated_by, createdAt: a.created_at, updatedAt: a.updated_at, views: a.views,
-    ...(full ? { body: a.body, files: files(a.id) } : { snippet: snippet(a.body), files: db.get('SELECT COUNT(*) AS n FROM kb_files WHERE article_id = ?', a.id).n }),
+    // The list's 📎 count leaves out pictures that are shown in the article text.
+    ...(full ? { body: a.body, files: files(a.id) } : { snippet: snippet(a.body), files: db.all('SELECT id FROM kb_files WHERE article_id = ?', a.id).filter((f) => !a.body.includes(`/api/kb/files/${f.id}?inline=1`)).length }),
   });
 
   // List and search. scope: all | global | <tenant id> (with ?include=global to add global articles).
@@ -71,7 +72,13 @@ function install(deps) {
   route('GET', '/api/kb/:id', ({ req, p }) => {
     const u = requireUser(req);
     const a = getArticle(u, p.id);
-    db.run('UPDATE kb_articles SET views = views + 1 WHERE id = ?', a.id);
+    // A read: each person counts at most once per 30 minutes (reloading or editing doesn't add up).
+    const seen = db.get('SELECT at FROM kb_views WHERE article_id = ? AND user_id = ?', a.id, u.id);
+    if (!seen || U.now() - seen.at > 30 * 60_000) {
+      db.run('UPDATE kb_articles SET views = views + 1 WHERE id = ?', a.id);
+      db.run('INSERT INTO kb_views (article_id, user_id, at) VALUES (?,?,?) ON CONFLICT (article_id, user_id) DO UPDATE SET at = excluded.at', a.id, u.id, U.now());
+      a.views += 1;
+    }
     return { ...publicArticle(a, true), canWrite: isTech(u) };
   });
 

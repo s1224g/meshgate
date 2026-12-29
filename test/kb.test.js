@@ -80,6 +80,28 @@ test('customers see only articles shared with them', async () => {
   assert.equal((await globexUser.get(`/api/kb?scope=${acme}`)).status, 404);
 });
 
+test('read counter: each person counts once per 30 minutes', async () => {
+  const v0 = (await owner.get('/api/kb?scope=all')).data.articles.find((a) => a.id === gShared.id).views;
+  const first = (await acmeUser.get(`/api/kb/${gShared.id}`)).data;
+  assert.equal(first.views, v0 + 1, 'a read counts, and the article shows the new count');
+  assert.equal((await acmeUser.get(`/api/kb/${gShared.id}`)).data.views, v0 + 1, 'reloading right away does not');
+  assert.equal((await globexUser.get(`/api/kb/${gShared.id}`)).data.views, v0 + 2, 'another person does');
+  app.db.run('UPDATE kb_views SET at = at - ? WHERE article_id = ?', 31 * 60_000, gShared.id);
+  assert.equal((await acmeUser.get(`/api/kb/${gShared.id}`)).data.views, v0 + 3, 'and the same person again after 30 minutes');
+  assert.equal((await owner.get('/api/kb?scope=all')).data.articles.find((a) => a.id === gShared.id).views, v0 + 3, 'the list shows it');
+});
+
+test('pictures in the article text: shown inline, not counted as attachments in the list', async () => {
+  const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
+  const f = (await owner.post(`/api/kb/${gShared.id}/files`, { name: 'step1.png', type: 'image/png', data: png.toString('base64') })).data;
+  const before = (await owner.get('/api/kb?scope=all')).data.articles.find((a) => a.id === gShared.id).files;
+  await owner.patch(`/api/kb/${gShared.id}`, { body: `Step one:\n\n![step1](/api/kb/files/${f.id}?inline=1)\n\nDone.` });
+  const after = (await owner.get('/api/kb?scope=all')).data.articles.find((a) => a.id === gShared.id);
+  assert.equal(after.files, before - 1, 'the picture in the text is not an attachment');
+  assert.ok(!/!\[/.test(after.snippet), 'the list preview has no picture markup');
+  assert.equal((await owner.del(`/api/kb/files/${f.id}`)).status, 200);
+});
+
 test('attachments: any file type, images inline, everything else a download', async () => {
   const img = (await owner.post(`/api/kb/${aShared.id}/files`, { name: 'screen.png', type: 'image/png', data: PNG.toString('base64') })).data;
   assert.equal(img.image, true);

@@ -222,7 +222,7 @@ Docs → **IT Documentation** (all customers) or a customer's **Documentation** 
 **Manage templates** changes fields or adds your own templates (they apply to every customer). Documents keep a revision history.`),
 
   A('knowledge-base', 'Knowledge Base', 'all', 'knowledge base kb article how to guide procedure', `
-**Knowledge Base** in the left menu for articles shared with every customer, or a customer's **Knowledge** tab for theirs. Write articles with headings, lists, links and attachments. Customers see articles shared with them in their portal.`),
+**Knowledge Base** in the left menu for articles shared with every customer, or a customer's **Knowledge** tab for theirs. Write articles with headings, lists, links and attachments; paste or drag screenshots straight into the text. Each article shows how many times it has been read (a person counts once per 30 minutes). Customers see articles shared with them in their portal.`),
 
   A('passwords', 'Password vault', 'staff', 'password vault passwords credentials secret lastpass unlock export', `
 Docs → **Passwords** (global) or a customer's **Passwords** tab.
