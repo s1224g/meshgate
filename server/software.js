@@ -125,7 +125,8 @@ function install(deps) {
   function pub(p) {
     const s = stats(p.id);
     return {
-      id: p.id, tenantId: p.tenant_id, customer: tenantName(p.tenant_id), name: p.name, version: p.version, vendor: p.vendor, description: p.description, category: p.category,
+      // Who can use it: SBS only (your own computers), Customer only (one customer's), Everyone (every customer's).
+      id: p.id, tenantId: p.tenant_id, customer: tenantName(p.tenant_id), useBy: !p.tenant_id ? 'everyone' : p.tenant_id === providerId() ? 'sbs' : 'customer', name: p.name, version: p.version, vendor: p.vendor, description: p.description, category: p.category,
       source: p.source, kind: p.kind, fileName: p.file_name, size: p.size, sha256: p.sha256, url: p.url, wingetId: p.winget_id, installArgs: p.install_args, installCmd: p.install_cmd,
       uninstallCmd: p.uninstall_cmd, timeout: p.timeout_min, ready: ready(p), canUninstall: p.source === 'winget' || !!p.uninstall_cmd,
       createdBy: p.created_by, createdAt: p.created_at, updatedAt: p.updated_at,
@@ -138,6 +139,12 @@ function install(deps) {
     const name = str(g('name', 'name'), 120).trim();
     if (!name) throw bad('give the package a name');
     let tenantId = g('tenantId', 'tenant_id') || null;
+    if (b.useBy !== undefined) {
+      if (!['sbs', 'customer', 'everyone'].includes(b.useBy)) throw bad('choose SBS only, Customer only or Everyone');
+      if (b.useBy === 'everyone') tenantId = null;
+      else if (b.useBy === 'sbs') tenantId = providerId() || null;
+      else if (!tenantId || tenantId === providerId()) throw bad('choose the customer who can use it');
+    }
     if (tenantId && !db.get('SELECT 1 FROM tenants WHERE id = ?', String(tenantId))) throw bad('unknown customer');
     const source = SOURCES.includes(g('source', 'source')) ? g('source', 'source') : 'upload';
     let kind = source === 'winget' ? 'winget' : String(g('kind', 'kind') || '').toLowerCase();

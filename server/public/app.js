@@ -5352,9 +5352,33 @@ async function newOrgPage(main) {
     h('button', { class: 'primary', type: 'submit' }, asCustomer ? 'Create customer' : 'Create organization'))));
 }
 
+// ---------- the three kinds (knowledge base articles, software) ----------
+const KINDS = { sbs: ['SBS only', 'warn', 'Your technicians only'], customer: ['Customer only', 'accent', 'One customer (and your technicians)'], everyone: ['Everyone', 'ok', 'Every customer (and your technicians)'] };
+function kindChip(kind, customer) {
+  const [l, cls] = KINDS[kind] || ['', ''];
+  return h('span', { class: `chip ${cls}` }, kind === 'customer' && customer ? `Customer only · ${customer}` : kind === 'sbs' && customer ? `SBS only · ${customer}` : l);
+}
+// The chooser: three cards, and a customer box (required for Customer only, optional for SBS only).
+function kindChooser(kind0, tenant0, opts = {}) {
+  let kind = kind0 || 'sbs';
+  const cust = h('select', {}, h('option', { value: '' }, opts.sbsCustomerLabel || '— none —'), kbCustomers().map((c) => h('option', { value: c.id, selected: tenant0 === c.id }, c.name)));
+  const custField = h('div', { class: 'field', style: 'margin-top:10px' });
+  const cards = h('div', { class: 'kind-cards' });
+  const draw = () => {
+    cards.replaceChildren(...Object.entries(KINDS).map(([k, [l, , hint]]) => h('label', { class: `kind-card ${kind === k ? 'on' : ''}` },
+      h('input', { type: 'radio', name: 'kind', checked: kind === k, onchange: () => { kind = k; draw(); } }),
+      h('div', {}, h('b', {}, l), h('div', { class: 'sub' }, (opts.hints || {})[k] || hint)))));
+    custField.replaceChildren(...(kind === 'everyone' || (kind === 'sbs' && opts.sbsNoCustomer) ? [] : [h('label', {}, kind === 'customer' ? 'Which customer' : (opts.sbsLabel || 'About a customer (optional)')), cust]));
+    if (kind === 'customer' && !cust.value) cust.querySelector('option[value=""]').textContent = 'Choose a customer…';
+    else cust.querySelector('option[value=""]').textContent = opts.sbsCustomerLabel || '— none —';
+  };
+  draw();
+  return { el: h('div', {}, cards, custField), kind: () => kind, tenantId: () => (kind === 'everyone' ? null : cust.value || null) };
+}
+
 // ---------- knowledge base ----------
 // Global articles (every customer) and per-customer ones; internal (technicians) or shared with the customer.
-const kbUI = { q: '', scope: 'all', cat: '', onlyThis: false };
+const kbUI = { q: '', scope: 'all', cat: '', onlyThis: false, kind: '' };
 const kbCustomers = () => state.me.tenants.filter((x) => x.id !== state.me.provider?.id).sort((a, b) => a.name.localeCompare(b.name));
 function kbMainPage(main, t) { return kbPage(main, t, { base: `#/t/${t.id}/kb`, main: true }); }
 function kbCustomerPage(main, t) { return kbPage(main, t, { base: `#/t/${t.id}/knowledge`, main: false, tenant: t, staff: isStaff() }); }
@@ -5367,8 +5391,9 @@ async function kbPage(main, t, ctx) {
   else if (ctx.staff) { params.set('scope', ctx.tenant.id); if (!kbUI.onlyThis) params.set('include', 'global'); }
   if (kbUI.q) params.set('q', kbUI.q);
   if (kbUI.cat) params.set('category', kbUI.cat);
+  if (kbUI.kind && (ctx.main || ctx.staff)) params.set('kind', kbUI.kind);
   const d = await api('GET', `/api/kb?${params}`);
-  const sub = ctx.main ? 'How-tos, fixes and documentation: global articles for every customer, or one customer’s own.'
+  const sub = ctx.main ? 'How-tos, fixes and documentation. Each article is SBS only, for one customer, or for everyone.'
     : ctx.staff ? `${ctx.tenant.name}’s articles, plus the global ones.` : 'Guides and answers from your IT team.';
   main.append(header(ctx.main ? 'Knowledge Base' : 'Knowledge', sub, d.canWrite ? h('button', { class: 'primary', onclick: () => go(`${ctx.base}/new`) }, '+ New article') : null));
   const q = h('input', { type: 'search', placeholder: 'Search titles, text, tags and file names', value: kbUI.q, style: 'max-width:340px' });
@@ -5376,11 +5401,13 @@ async function kbPage(main, t, ctx) {
   q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { kbUI.q = q.value.trim(); render(); }, 300); });
   const cats = [...new Set([...d.categories, kbUI.cat].filter(Boolean))];
   const cat = h('select', { style: 'width:auto', onchange: (e) => { kbUI.cat = e.target.value; render(); } }, h('option', { value: '' }, 'All categories'), cats.map((c) => h('option', { value: c, selected: kbUI.cat === c }, c)));
+  const kindSel = (ctx.main || ctx.staff) && h('select', { style: 'width:auto', onchange: (e) => { kbUI.kind = e.target.value; render(); } },
+    h('option', { value: '' }, 'All kinds'), Object.entries(KINDS).map(([k, [l]]) => h('option', { value: k, selected: kbUI.kind === k }, l)));
   const scope = ctx.main && h('select', { style: 'width:auto', onchange: (e) => { kbUI.scope = e.target.value; render(); } },
-    h('option', { value: 'all', selected: kbUI.scope === 'all' }, 'Global and all customers'), h('option', { value: 'global', selected: kbUI.scope === 'global' }, 'Global only'),
+    h('option', { value: 'all', selected: kbUI.scope === 'all' }, 'All customers'), h('option', { value: 'global', selected: kbUI.scope === 'global' }, 'Not about a customer'),
     kbCustomers().map((c) => h('option', { value: c.id, selected: kbUI.scope === c.id }, c.name)));
   const only = !ctx.main && ctx.staff && h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: kbUI.onlyThis, onchange: (e) => { kbUI.onlyThis = e.target.checked; render(); } }), ` Only ${ctx.tenant.name}`);
-  main.append(h('div', { class: 'row kb-filters' }, q, scope, cat, only));
+  main.append(h('div', { class: 'row kb-filters' }, q, kindSel, scope, cat, only));
   if (kbUI.q) setTimeout(() => { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 0);
   if (!d.articles.length) {
     main.append(h('div', { class: 'card empty' }, kbUI.q || kbUI.cat ? 'No articles match.' : d.canWrite ? 'No articles yet. Write the first one with “+ New article”.' : 'No articles have been shared with you yet.'));
@@ -5396,8 +5423,7 @@ async function kbPage(main, t, ctx) {
 }
 function kbChips(a, ctx) {
   return [
-    a.tenantId ? (ctx.main ? h('span', { class: 'chip accent' }, a.customer) : null) : h('span', { class: 'chip' }, 'Global'),
-    isStaff() ? (a.visibility === 'customer' ? h('span', { class: 'chip ok' }, 'Shared with customer') : h('span', { class: 'chip warn' }, 'Internal')) : null,
+    isStaff() ? kindChip(a.kind, ctx.main ? a.customer : '') : null,
     a.category ? h('span', { class: 'chip' }, a.category) : null,
   ];
 }
@@ -5449,14 +5475,13 @@ async function kbEditor(main, ctx, a) {
   const err = h('div');
   const title = h('input', { type: 'text', value: a?.title || '', placeholder: 'e.g. Connect to the office VPN', maxlength: 200 });
   const defScope = a ? a.tenantId || '' : ctx.main ? (kbUI.scope !== 'all' && kbUI.scope !== 'global' ? kbUI.scope : '') : ctx.tenant.id;
-  const scope = h('select', {}, h('option', { value: '' }, 'Global — every customer'), kbCustomers().map((c) => h('option', { value: c.id, selected: defScope === c.id }, c.name)));
-  const vis = h('select', {}, h('option', { value: 'internal', selected: a?.visibility !== 'customer' }, 'Internal — technicians only'), h('option', { value: 'customer', selected: a?.visibility === 'customer' }, 'Shared — the customer’s users can read it'));
+  const who = kindChooser(a ? a.kind : ctx.main ? 'sbs' : 'customer', defScope, { hints: { sbs: 'Your technicians only', customer: 'One customer\'s users (and your technicians)', everyone: 'Every customer\'s users (and your technicians)' } });
   const category = h('input', { type: 'text', value: a?.category || '', list: 'kb-cats', placeholder: 'e.g. Networking', maxlength: 60 });
   const tags = h('input', { type: 'text', value: a?.tags.join(', ') || '', placeholder: 'comma separated, e.g. vpn, fortinet' });
   const ed = richEditor('Write the article: steps, settings, links… Paste or drag screenshots straight in.', { headings: true, images: true, value: a?.body || '' });
   const picker = filePicker(25, '📎 Attach pictures, PDFs, spreadsheets…');
   const save = action(async () => {
-    const body = { title: title.value, tenantId: scope.value || null, visibility: vis.value, category: category.value, tags: tags.value, body: ed.value() };
+    const body = { title: title.value, kind: who.kind(), tenantId: who.tenantId(), category: category.value, tags: tags.value, body: ed.value() };
     const out = a ? await api('PATCH', `/api/kb/${a.id}`, body) : await api('POST', '/api/kb', body);
     // Pictures pasted into the text: upload each, then point the article at it.
     const pics = ed.pendingImages();
@@ -5479,7 +5504,7 @@ async function kbEditor(main, ctx, a) {
     header(a ? 'Edit article' : 'New article', null, h('button', { onclick: () => (a ? render() : go(ctx.base)) }, 'Cancel'), h('button', { class: 'primary', onclick: save }, 'Save')),
     h('div', { class: 'card' }, err,
       h('div', { class: 'field' }, h('label', {}, 'Title'), title),
-      h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Knowledge base'), scope), h('div', { class: 'field' }, h('label', {}, 'Who can read it'), vis)),
+      h('div', { class: 'field' }, h('label', {}, 'Who can read it'), who.el),
       h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Category'), category, h('datalist', { id: 'kb-cats' }, cats.map((c) => h('option', { value: c })))), h('div', { class: 'field' }, h('label', {}, 'Tags'), tags)),
       h('div', { class: 'field' }, h('label', {}, 'Article'), ed.el),
       a?.files.length ? h('div', { class: 'sub', style: 'margin-bottom:6px' }, `${a.files.length} file(s) already attached — manage them on the article page.`) : null,
@@ -6293,7 +6318,7 @@ function rbChart(r, vi, kind) {
 
 // ---------- software repository ----------
 // Installers for every customer (global) or one customer; install on Windows devices through the agent.
-const swUI = { q: '', scope: 'all', cat: '', onlyThis: false };
+const swUI = { q: '', scope: 'all', cat: '', onlyThis: false, kind: '' };
 const SW_KIND = { msi: 'MSI', exe: 'EXE', msix: 'MSIX', ps1: 'PowerShell', zip: 'ZIP', winget: 'winget' };
 const SW_ARGS_HINT = {
   msi: 'MSI: /qn /norestart installs silently (add PROPERTY=value options here).',
@@ -6318,22 +6343,23 @@ async function softwareList(main, t, isMain) {
   q.addEventListener('input', () => { swUI.q = q.value; draw(); });
   const sel = (key, opts) => h('select', { style: 'width:auto', onchange: (e) => { swUI[key] = e.target.value; render(); } }, opts.map(([v, l]) => h('option', { value: v, selected: swUI[key] === v }, l)));
   main.append(h('div', { class: 'row kb-filters' }, q,
-    isMain ? sel('scope', [['all', 'Global and all customers'], ['global', 'Global only'], ...assetOrgs().map((o) => [o.id, o.name])]) : null,
+    h('select', { style: 'width:auto', onchange: (e) => { swUI.kind = e.target.value; draw(); } }, h('option', { value: '' }, 'All kinds'), Object.entries(KINDS).map(([k, [l]]) => h('option', { value: k, selected: swUI.kind === k }, l))),
+    isMain ? sel('scope', [['all', 'All customers'], ...assetOrgs().map((o) => [o.id, o.name])]) : null,
     h('select', { style: 'width:auto', onchange: (e) => { swUI.cat = e.target.value; draw(); } }, h('option', { value: '' }, 'All categories'), d.categories.map((c) => h('option', { value: c, selected: swUI.cat === c }, c))),
     !isMain ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: swUI.onlyThis, onchange: (e) => { swUI.onlyThis = e.target.checked; render(); } }), ` Only ${t.name}`) : null));
   const box = h('div');
   main.append(box);
   function draw() {
     const words = swUI.q.toLowerCase().split(/\s+/).filter(Boolean);
-    const list = d.packages.filter((p) => (!swUI.cat || p.category === swUI.cat) && words.every((w) => `${p.name} ${p.vendor} ${p.version} ${p.wingetId} ${p.fileName} ${p.category} ${p.customer}`.toLowerCase().includes(w)));
+    const list = d.packages.filter((p) => (!swUI.kind || p.useBy === swUI.kind) && (!swUI.cat || p.category === swUI.cat) && words.every((w) => `${p.name} ${p.vendor} ${p.version} ${p.wingetId} ${p.fileName} ${p.category} ${p.customer}`.toLowerCase().includes(w)));
     if (!list.length) { box.replaceChildren(h('div', { class: 'card empty' }, d.packages.length ? 'Nothing matches.' : 'The repository is empty. Add an installer (MSI, EXE, MSIX, PowerShell or ZIP), a download link, or a winget package.')); return; }
     box.replaceChildren(h('div', { class: 'tablewrap' }, h('table', { class: 'sw-table' },
-      h('thead', {}, h('tr', {}, ['Software', 'Repository', 'Installer', 'Installs', ''].map((x) => h('th', {}, x)))),
+      h('thead', {}, h('tr', {}, ['Software', 'Who can use it', 'Installer', 'Installs', ''].map((x) => h('th', {}, x)))),
       h('tbody', {}, list.map((p) => h('tr', {},
         h('td', {}, h('div', { class: 'sw-name' }, h('span', { class: 'sw-ico' }, p.source === 'winget' ? '📦' : p.kind === 'ps1' ? '📜' : p.kind === 'zip' ? '🗜️' : '💿'),
           h('div', {}, h('a', { href: '#', class: 'name', onclick: (e) => { e.preventDefault(); softwareModal(p, null, d); } }, p.name, p.version ? h('span', { class: 'sub' }, ` ${p.version}`) : null),
             h('div', { class: 'sub' }, [p.vendor, p.category].filter(Boolean).join(' · ') || ' '), !p.ready ? h('span', { class: 'chip warn' }, 'no file uploaded yet') : null))),
-        h('td', {}, p.tenantId ? h('span', { class: 'chip accent' }, p.customer) : h('span', { class: 'chip' }, 'Global')),
+        h('td', {}, kindChip(p.useBy, p.useBy === 'customer' ? p.customer : '')),
         h('td', {}, h('span', { class: 'chip' }, SW_KIND[p.kind] || '—'), h('div', { class: 'sub' },
           p.source === 'upload' ? (p.fileName ? `${p.fileName} · ${fmtBytes(p.size)}` : '') : p.source === 'url' ? `from ${hostOf(p.url)}` : p.wingetId)),
         h('td', {}, p.installs.runs ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); softwareHistory(p); } },
@@ -6365,7 +6391,8 @@ function softwareModal(p, defScope, d) {
   const version = h('input', { type: 'text', value: v('version'), placeholder: 'e.g. 24.002' });
   const vendor = h('input', { type: 'text', value: v('vendor'), placeholder: 'e.g. Adobe' });
   const category = h('input', { type: 'text', value: v('category'), list: 'sw-cats', placeholder: 'e.g. Productivity' });
-  const scope = h('select', {}, h('option', { value: '' }, 'Global — every customer'), assetOrgs().map((o) => h('option', { value: o.id, selected: (p ? p.tenantId || '' : defScope) === o.id }, o.name)));
+  const who = kindChooser(p ? p.useBy : defScope ? (defScope === state.me.provider?.id ? 'sbs' : 'customer') : 'everyone', p ? p.tenantId : defScope,
+    { sbsNoCustomer: true, hints: { sbs: 'Only your own (SBS) computers', customer: 'One customer\'s computers', everyone: 'Every customer\'s computers' } });
   const desc = h('input', { type: 'text', value: v('description'), placeholder: 'Notes for technicians (optional)' });
   const file = h('input', { type: 'file', accept: '.msi,.exe,.msix,.msixbundle,.appx,.appxbundle,.ps1,.zip' });
   const url = h('input', { type: 'text', value: v('url'), placeholder: 'https://vendor.com/downloads/setup.msi' });
@@ -6404,7 +6431,7 @@ function softwareModal(p, defScope, d) {
   };
   drawSource();
   const save = action(async () => {
-    const body = { name: name.value, version: version.value, vendor: vendor.value, category: category.value, tenantId: scope.value || null, description: desc.value,
+    const body = { name: name.value, version: version.value, vendor: vendor.value, category: category.value, useBy: who.kind(), tenantId: who.tenantId(), description: desc.value,
       installArgs: args.value, installCmd: cmd.value, uninstallCmd: uninstall.value, timeout: Number(timeout.value) || 30 };
     if (!p) body.source = source;
     if (source === 'url') Object.assign(body, { url: url.value, kind: urlKind.value, sha256: sha.value });
@@ -6420,7 +6447,8 @@ function softwareModal(p, defScope, d) {
     tabs, srcBody,
     h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Name'), name), h('div', { class: 'field' }, h('label', {}, 'Version'), version)),
     h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Vendor'), vendor), h('div', { class: 'field' }, h('label', {}, 'Category'), category, h('datalist', { id: 'sw-cats' }, (d?.categories || []).map((c) => h('option', { value: c }))))),
-    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Repository'), scope), h('div', { class: 'field' }, h('label', {}, 'Notes'), desc)),
+    h('div', { class: 'field' }, h('label', {}, 'Who can use it'), who.el),
+    h('div', { class: 'field' }, h('label', {}, 'Notes'), desc),
     h('div', { class: 'field' }, h('label', {}, 'Silent install options'), args, argsHint),
     cmdField,
     h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Uninstall command'), uninstall), h('div', { class: 'field' }, h('label', {}, 'Time limit (minutes)'), timeout)),

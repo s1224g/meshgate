@@ -1326,3 +1326,11 @@ th.sortable.on .sort-arrow { opacity: 1; }
 .rte-body img[data-pending] { outline: 2px dashed #9cc3ea; outline-offset: 2px; }
 .kb-views { color: #1f6fb2; font-weight: 600; font-size: 12.5px; white-space: nowrap; }
 .kb-meta .kb-views { margin-left: 10px; }
+
+/* The three kinds chooser */
+.kind-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.kind-card { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; background: #fff; margin: 0; }
+.kind-card:hover { border-color: #9cc3ea; }
+.kind-card.on { border-color: #1f6fb2; box-shadow: 0 0 0 2px #e3eff9; }
+.kind-card input { margin-top: 3px; }
+@media (max-width: 800px) { .kind-cards { grid-template-columns: 1fr; } }

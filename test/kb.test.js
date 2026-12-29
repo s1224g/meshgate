@@ -102,6 +102,31 @@ test('pictures in the article text: shown inline, not counted as attachments in 
   assert.equal((await owner.del(`/api/kb/files/${f.id}`)).status, 200);
 });
 
+test('three kinds: SBS only, Customer only, Everyone', async () => {
+  const sbsNote = (await owner.post('/api/kb', { title: 'SBS escalation list', kind: 'sbs' })).data;
+  assert.equal(sbsNote.kind, 'sbs');
+  const sbsAbout = (await owner.post('/api/kb', { title: 'Acme firewall notes', kind: 'sbs', tenantId: acme })).data;
+  assert.deepEqual([sbsAbout.kind, sbsAbout.tenantId], ['sbs', acme], 'SBS only can still be about one customer');
+  const custOnly = (await owner.post('/api/kb', { title: 'Acme: connect to Wi-Fi', kind: 'customer', tenantId: acme })).data;
+  assert.equal(custOnly.kind, 'customer');
+  const all = (await owner.post('/api/kb', { title: 'Reset your password', kind: 'everyone', tenantId: acme })).data;
+  assert.deepEqual([all.kind, all.tenantId], ['everyone', null], 'Everyone is not one customer\'s');
+  assert.equal((await owner.post('/api/kb', { title: 'x', kind: 'customer' })).status, 400, 'Customer only needs a customer');
+  assert.equal((await owner.post('/api/kb', { title: 'x', kind: 'secret' })).status, 400);
+  // Who reads what
+  const acmeSees = (await acmeUser.get('/api/kb')).data.articles.map((a) => a.title);
+  assert.ok(acmeSees.includes('Acme: connect to Wi-Fi') && acmeSees.includes('Reset your password'));
+  assert.ok(!acmeSees.includes('SBS escalation list') && !acmeSees.includes('Acme firewall notes'));
+  const globexSees = (await globexUser.get('/api/kb')).data.articles.map((a) => a.title);
+  assert.ok(globexSees.includes('Reset your password') && !globexSees.includes('Acme: connect to Wi-Fi'));
+  // Filter by kind
+  for (const k of ['sbs', 'customer', 'everyone']) assert.ok((await owner.get(`/api/kb?kind=${k}`)).data.articles.every((a) => a.kind === k));
+  // Change kind
+  assert.equal((await owner.patch(`/api/kb/${custOnly.id}`, { kind: 'sbs' })).data.kind, 'sbs');
+  assert.equal((await acmeUser.get(`/api/kb/${custOnly.id}`)).status, 404, 'no longer readable by the customer');
+  for (const a of [sbsNote, sbsAbout, custOnly, all]) await owner.del(`/api/kb/${a.id}`);
+});
+
 test('attachments: any file type, images inline, everything else a download', async () => {
   const img = (await owner.post(`/api/kb/${aShared.id}/files`, { name: 'screen.png', type: 'image/png', data: PNG.toString('base64') })).data;
   assert.equal(img.image, true);
