@@ -5771,8 +5771,8 @@ async function assetsPage(main, t) {
   main.append(h('div', { class: 'stats assets-stats' },
     stat(tot.assets, 'Assets'),
     stat(tot.inStock, 'Items in stock', '', () => { assetUI.status = 'in_stock'; render(); }),
-    stat(fmtMoney(tot.stockCost), 'Stock at cost'),
-    stat(fmtMoney(tot.stockPrice), 'Stock at sell price'),
+    stat(fmtMoney(tot.stockCost), 'Stock at purchase price'),
+    stat(fmtMoney(tot.stockPrice), 'Stock at sold price'),
     stat(tot.warrantySoon, 'Warranties ending in 30 days', tot.warrantySoon ? 'warn' : '', () => { assetUI.warranty = 'soon'; render(); })));
   const q = h('input', { type: 'search', placeholder: 'Search name, serial, asset #, contact…', value: assetUI.q, style: 'max-width:280px' });
   let timer;
@@ -5802,7 +5802,10 @@ async function assetsPage(main, t) {
     h('span', { class: 'sub', style: 'margin-left:auto' }, `Showing ${d.items.length} of ${tot.assets}`)));
 
   if (!d.items.length) { main.append(h('div', { class: 'card empty' }, tot.assets ? 'No assets match.' : 'No assets yet. Add one, or import a CSV (for example your Atera asset export).')); return; }
-  const cols = ['Name', 'Asset type', 'Status', 'Qty', 'Purchase date', 'Warranty', isMain ? 'Customer' : null, 'Contact', 'Folder', 'Linked device'].filter(Boolean);
+  const cols = ['Name', 'Asset type', 'Status', 'Qty', 'Purchase price', 'Sold price', 'Purchase date', 'Warranty', isMain ? 'Customer' : null, 'Linked device'].filter(Boolean);
+  // A price cell: each, and the line total underneath when there is more than one.
+  const priceCell = (v, qty) => (v == null || v === '' ? h('span', { class: 'sub' }, '—')
+    : h('div', { class: 'asset-money' }, fmtMoney(+v), qty > 1 ? h('div', { class: 'sub' }, `${qty} × = ${fmtMoney(+v * qty)}`) : null));
   const allBox = h('input', { type: 'checkbox', checked: d.items.every((a) => assetUI.sel.has(a.id)), onchange: (e) => { for (const a of d.items) e.target.checked ? assetUI.sel.add(a.id) : assetUI.sel.delete(a.id); render(); } });
   const row = (a) => {
     const st = h('select', { class: `asset-status ${ASSET_STATUS[a.status]?.[1] || ''}`, onchange: action(async (e) => { await api('PATCH', `/api/assets/${a.id}`, { status: e.target.value }); toast('Status changed'); render(); }) },
@@ -5811,9 +5814,9 @@ async function assetsPage(main, t) {
       h('td', {}, h('input', { type: 'checkbox', checked: assetUI.sel.has(a.id), onchange: (e) => { e.target.checked ? assetUI.sel.add(a.id) : assetUI.sel.delete(a.id); render(); } })),
       h('td', {}, h('a', { class: 'name', href: `${base}/${a.id}` }, a.name), h('div', { class: 'sub' }, `#${a.number}${a.serial ? ` · SN ${a.serial}` : ''}`)),
       h('td', {}, a.type), h('td', {}, st), h('td', {}, String(a.quantity)),
+      h('td', {}, priceCell(a.cost, a.quantity)), h('td', {}, priceCell(a.price, a.quantity)),
       h('td', {}, a.purchaseDate ? fmtDay(a.purchaseDate) : h('span', { class: 'sub' }, '—')), h('td', {}, warrantyCell(a.warrantyDate)),
       isMain ? h('td', {}, h('a', { href: `#/t/${a.tenantId}/assets` }, a.customer), a.isProvider ? h('div', { class: 'sub' }, 'your stock') : null) : null,
-      h('td', {}, a.contactName || h('span', { class: 'sub' }, '—')), h('td', {}, a.folder || h('span', { class: 'sub' }, '—')),
       h('td', {}, a.nodeId ? h('a', { href: `#/t/${a.tenantId}/device/${a.nodeId}` }, a.nodeName) : h('span', { class: 'sub' }, '—')));
   };
   const key = { type: (a) => a.type, status: (a) => ASSET_STATUS[a.status]?.[0] || a.status, folder: (a) => a.folder || '(no folder)', customer: (a) => a.customer }[assetUI.group];
@@ -5885,7 +5888,7 @@ async function assetDetail(main, t, id, base, isMain) {
       field('Serial number', f.serial),
       h('div', { class: 'grid2' }, field('Status', f.status), field('Customer', f.tenantId, true)),
       h('div', { class: 'grid2' }, field('Contact', h('div', {}, f.contact, contactsList)), field('Folder', h('div', {}, f.folder, foldersList))),
-      h('div', { class: 'grid3' }, field('Quantity', f.quantity), field('Cost (each)', f.cost), field('Sell for (each)', f.price)),
+      h('div', { class: 'grid3' }, field('Quantity', f.quantity), field('Purchase price (each)', f.cost), field('Sold price (each)', f.price)),
       h('div', { class: 'grid2' }, field('Purchase date', f.purchaseDate), field('Warranty expiration', f.warrantyDate)),
       field('Linked device', f.node),
       field('Description', f.description)),
@@ -5935,7 +5938,7 @@ function assetImportModal(defTenant, d) {
     const low = head.map((x) => x.toLowerCase());
     const col = (...names) => names.map((nm) => low.indexOf(nm)).find((i) => i >= 0);
     const map = { name: col('name', 'asset name', 'title'), type: col('asset type', 'type'), status: col('status'), serial: col('serial number', 'serial'), quantity: col('quantity', 'qty'),
-      cost: col('cost'), price: col('sell for', 'sell price', 'price'), customer: col('customer', 'customer name'), contactName: col('contact', 'contact name'), contactEmail: col('contact email'),
+      cost: col('purchase price', 'cost'), price: col('sold price', 'sell for', 'sell price', 'price'), customer: col('customer', 'customer name'), contactName: col('contact', 'contact name'), contactEmail: col('contact email'),
       folder: col('folder'), purchaseDate: col('purchase date'), warrantyDate: col('warranty expiration', 'warranty expiration date', 'warranty'), description: col('description', 'notes') };
     if (map.name == null) { info.textContent = 'The file needs a “Name” column.'; return; }
     const used = new Set(Object.values(map).filter((x) => x != null).concat(col('asset #', 'linked device')).filter((x) => x != null));
@@ -5951,7 +5954,7 @@ function assetImportModal(defTenant, d) {
       extra.length ? h('div', {}, `Columns not imported (add them as custom fields first to keep them): ${extra.join(', ')}`) : null);
   }, err));
   openModal('Import assets', err,
-    h('p', {}, 'A CSV file with a header row: Name, Asset type, Status, Serial number, Customer, Contact, Folder, Purchase date, Warranty expiration, Description, Quantity, Cost, Sell for — plus any custom field by its name. Atera’s asset export works as is.'),
+    h('p', {}, 'A CSV file with a header row: Name, Asset type, Status, Serial number, Customer, Contact, Folder, Purchase date, Warranty expiration, Description, Quantity, Purchase price (or Cost), Sold price (or Sell for) — plus any custom field by its name. Atera’s asset export works as is.'),
     h('div', { class: 'field' }, h('label', {}, 'CSV file'), file, info),
     h('div', { class: 'field' }, h('label', {}, 'Customer for rows without one'), tenant),
     h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => {

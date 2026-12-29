@@ -1317,3 +1317,4 @@ th.sortable:hover { color: var(--ink); }
 th.sortable .sort-arrow { margin-left: 5px; font-size: 10px; opacity: .35; }
 th.sortable.on { color: #1f6fb2; }
 th.sortable.on .sort-arrow { opacity: 1; }
+.asset-money { white-space: nowrap; font-variant-numeric: tabular-nums; }

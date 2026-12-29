@@ -1,7 +1,7 @@
 'use strict';
 /*
  * Assets and inventory: hardware, cables, licenses… for each customer and for the provider itself (its stock).
- * Technicians only. Each asset has a type, status, serial number, quantity, cost and sell price, contact, folder,
+ * Technicians only. Each asset has a type, status, serial number, quantity, purchase price and sold price, contact, folder,
  * purchase and warranty dates, a linked device, and any custom fields the provider defines.
  */
 const STATUSES = ['in_stock', 'ordered', 'in_use', 'assigned', 'in_repair', 'retired', 'disposed'];
@@ -244,7 +244,7 @@ function install(deps) {
     requireTech(req);
     const rows = query(url.searchParams);
     const fs = fields();
-    const head = ['Asset #', 'Name', 'Asset type', 'Status', 'Serial number', 'Quantity', 'Cost', 'Sell for', 'Customer', 'Contact', 'Contact email', 'Folder', 'Purchase date', 'Warranty expiration', 'Linked device', 'Description', ...fs.map((f) => f.name)];
+    const head = ['Asset #', 'Name', 'Asset type', 'Status', 'Serial number', 'Quantity', 'Purchase price', 'Sold price', 'Customer', 'Contact', 'Contact email', 'Folder', 'Purchase date', 'Warranty expiration', 'Linked device', 'Description', ...fs.map((f) => f.name)];
     const lines = [head.map(cell).join(',')];
     for (const r of rows) {
       const a = publicAsset(r);
