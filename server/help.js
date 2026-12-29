@@ -232,7 +232,7 @@ Admin → **Software** (global or per customer).
 Ask Beacon never shows passwords: open the vault instead.`),
 
   A('assets', 'Assets and inventory', 'staff', 'assets inventory hardware stock warranty serial cost', `
-**Assets** in the left menu (all customers) or a customer's **Assets** tab: hardware and inventory with type, status (in stock, ordered, in use…), serial number, quantity, cost, sell price, warranty, folder, customer and linked device. Custom fields and types are configurable. Export to CSV.`),
+**Assets** in the left menu (all customers) or a customer's **Assets** tab: hardware and inventory with type, status (in stock, ordered, in use…), serial number, quantity, purchase price, sold price, warranty, folder, customer and linked device. Custom fields and types are configurable. Export to CSV.`),
 
   A('reports', 'Reports', 'staff', 'reports report custom writer inventory health tickets time summary export', `
 **Reports** has ready-made reports (inventory, patch and backup health, tickets and time, customer summary) and the **custom report writer**: choose a dataset (devices, tickets, time, alerts, patches, backups, sessions, scripts, assets, customers, people, antivirus, network, audit), pick columns, filters, grouping and totals, save it, and export to CSV.`),
