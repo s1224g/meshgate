@@ -243,7 +243,7 @@ Ask Beacon never shows passwords: open the vault instead.`),
 
   A('inventory', 'Inventory and selling computers', 'staff', 'inventory stock sell sale serial computers parts profit sales report return', `
 **Inventory** in the left menu: the computers and parts SBS sells.
-- **+ New item** for each model. Keep it **by serial number** (computers: each unit has its own record and purchase price) or **by quantity** (cables, docks, RAM). Set a purchase price, a selling price and a warranty in months.
+- **+ New item** for each model. Keep it **by quantity** (the default: cables, docks, RAM) or **by serial number** (computers: each unit has its own record and purchase price). Set a purchase price, a selling price and a warranty in months.
 - **+ Stock** adds serial numbers (one per line; a barcode scanner works) or a quantity. For quantity items the purchase price becomes the average of what is on hand; a minus number takes stock off.
 - **Sell**: choose the customer, the serial numbers (or how many), the price and the date. Then, as you tick: it is **added to their Assets** (serial, prices, warranty counted from the sale), **put on their bill** as a one-time charge in Billing for that month, and a **setup ticket** is opened. The dialog shows the profit before you sell.
 - **Return** on a sale puts it back in stock and takes it off the customer's assets and bill. The ticket stays.

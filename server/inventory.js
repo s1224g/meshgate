@@ -72,7 +72,7 @@ function install(deps) {
     const has = (k) => b[k] !== undefined;
     const name = has('name') ? str(b.name, 200) : cur.name;
     if (!name) throw bad('give the item a name, e.g. Dell Latitude 5450');
-    const tracking = cur ? cur.tracking : String(b.tracking || 'serial');
+    const tracking = cur ? cur.tracking : String(b.tracking || 'quantity');
     if (!TRACKING.includes(tracking)) throw bad('track it by serial number or by quantity');
     const wm = has('warrantyMonths') ? (b.warrantyMonths === '' || b.warrantyMonths === null ? null : whole(b.warrantyMonths, 'Warranty months')) : cur ? cur.warranty_months : null;
     return {

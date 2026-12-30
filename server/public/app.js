@@ -8495,13 +8495,13 @@ function invSalesTable(rows, { item = true } = {}) {
 function invItemModal(d, i) {
   const err = h('div');
   const name = h('input', { type: 'text', value: i?.name || '', placeholder: 'e.g. Dell Latitude 5450 (i5, 16 GB, 512 GB)', maxlength: 200 });
-  let tracking = i?.tracking || 'serial';
+  let tracking = i?.tracking || 'quantity';
   const kinds = h('div', { class: 'kind-cards' });
-  const drawKinds = () => kinds.replaceChildren(...[['serial', 'By serial number', 'Computers, laptops, servers: each unit has its own record'], ['quantity', 'By quantity', 'Parts and accessories: cables, docks, RAM']].map(([k, l, hint]) =>
+  const drawKinds = () => kinds.replaceChildren(...[['quantity', 'By quantity', 'Parts and accessories: cables, docks, RAM'], ['serial', 'By serial number', 'Computers, laptops, servers: each unit has its own record']].map(([k, l, hint]) =>
     h('label', { class: `kind-card ${tracking === k ? 'on' : ''}`, style: i ? 'cursor:default;opacity:.8' : '' }, h('input', { type: 'radio', name: 'invtrack', checked: tracking === k, disabled: !!i, onchange: () => { tracking = k; type.value = k === 'serial' ? 'Laptop' : 'Peripheral'; drawKinds(); } }),
       h('div', {}, h('b', {}, l), h('div', { class: 'sub' }, hint)))));
   drawKinds();
-  const type = h('select', {}, [...new Set([...d.types, i?.type].filter(Boolean))].map((x) => h('option', { value: x, selected: (i?.type || 'Laptop') === x }, x)));
+  const type = h('select', {}, [...new Set([...d.types, i?.type].filter(Boolean))].map((x) => h('option', { value: x, selected: (i?.type || 'Peripheral') === x }, x)));
   const sku = h('input', { type: 'text', value: i?.sku || '', placeholder: 'Optional' });
   const cost = h('input', { type: 'number', step: '0.01', min: 0, value: i?.cost ?? '', placeholder: '0.00' });
   const price = h('input', { type: 'number', step: '0.01', min: 0, value: i?.price ?? '', placeholder: '0.00' });
