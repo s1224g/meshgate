@@ -3272,11 +3272,13 @@ async function reportsPage(main, t) {
   const bar = h('div', { class: 'row no-print', style: 'gap:8px;margin-bottom:12px' }, cust);
   const out = h('div');
   main.append(bar, out);
+  const custName = () => (rpUI.tenant ? all.find((c) => c.id === rpUI.tenant)?.name : 'All customers');
+  const pdfBtn = (name, range) => reportPdfButton(out, name, [custName(), range].filter(Boolean).join(' · '));
   const num = (v, cls) => (v ? h('span', { class: `chip ${cls}` }, String(v)) : h('span', { class: 'sub' }, '0'));
 
   if (rpUI.tab === 'inventory') {
     const d = await api('GET', `/api/reports/inventory?${q()}`);
-    bar.append(h('span', { class: 'sub' }, `${d.rows.length} devices`), h('span', { style: 'flex:1' }), csvBtn('inventory'));
+    bar.append(h('span', { class: 'sub' }, `${d.rows.length} devices`), h('span', { style: 'flex:1' }), csvBtn('inventory'), pdfBtn('Device inventory'));
     out.append(h('div', { class: 'tablewrap' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Device', 'Customer', 'OS', 'Address', 'Agent', 'CPU', 'Memory', 'Disk (free)', 'Uptime', 'Last seen'].map((x) => h('th', {}, x)))),
       h('tbody', {}, d.rows.map((r) => h('tr', {},
@@ -3292,7 +3294,7 @@ async function reportsPage(main, t) {
     const prob = h('input', { type: 'checkbox', checked: rpUI.problems });
     prob.addEventListener('change', () => { rpUI.problems = prob.checked; render(); });
     const d = await api('GET', `/api/reports/health?${q({ problems: rpUI.problems ? '1' : '' })}`);
-    bar.append(h('label', { class: 'check', style: 'margin:0' }, prob, h('span', {}, 'Only devices that need attention')), h('span', { class: 'sub' }, `${d.rows.length} devices`), h('span', { style: 'flex:1' }), csvBtn('health', { problems: rpUI.problems ? '1' : '' }));
+    bar.append(h('label', { class: 'check', style: 'margin:0' }, prob, h('span', {}, 'Only devices that need attention')), h('span', { class: 'sub' }, `${d.rows.length} devices`), h('span', { style: 'flex:1' }), csvBtn('health', { problems: rpUI.problems ? '1' : '' }), pdfBtn('Patch & backup status', rpUI.problems ? 'only devices that need attention' : ''));
     const BK = { ok: ['ok', 'OK'], running: ['run', 'Backing up'], failure: ['bad', 'Failed'], canceled: ['', 'Canceled'], notProtected: ['warn', 'Not protected'], blocked: ['off', 'Off'] };
     out.append(h('div', { class: 'tablewrap' }, d.rows.length ? h('table', {},
       h('thead', {}, h('tr', {}, ['Device', 'Customer', 'Patches', 'Security', 'Critical', 'Other', 'Apps', 'Restart', 'Backup', 'Last good backup'].map((x) => h('th', {}, x)))),
@@ -3307,12 +3309,12 @@ async function reportsPage(main, t) {
       }))) : h('div', { class: 'empty' }, rpUI.problems ? 'Nothing needs attention. 🎉' : 'No devices.')));
   }
 
-  if (rpUI.tab === 'sales') return salesReportTab(bar, out, q);
+  if (rpUI.tab === 'sales') return salesReportTab(bar, out, q, pdfBtn);
   if (rpUI.tab === 'tickets') {
     const from = h('input', { type: 'date', value: rpUI.from, style: 'width:auto' }), to = h('input', { type: 'date', value: rpUI.to, style: 'width:auto' });
     for (const el of [from, to]) el.addEventListener('change', () => { rpUI.from = from.value; rpUI.to = to.value; render(); });
     const d = await api('GET', `/api/reports/tickets?${q({ from: rpUI.from, to: rpUI.to })}`);
-    bar.append(h('span', { class: 'sub' }, 'From'), from, h('span', { class: 'sub' }, 'to'), to, h('span', { style: 'flex:1' }), csvBtn('tickets', { from: rpUI.from, to: rpUI.to }));
+    bar.append(h('span', { class: 'sub' }, 'From'), from, h('span', { class: 'sub' }, 'to'), to, h('span', { style: 'flex:1' }), csvBtn('tickets', { from: rpUI.from, to: rpUI.to }), pdfBtn('Tickets & time', rangeText(rpUI.from, rpUI.to)));
     const tt = d.totals;
     out.append(h('div', { class: 'stats' }, [['Tickets opened', tt.opened], ['Tickets resolved', tt.closed], ['Hours worked', tt.hours], ['Billable', `${tt.billableHours} h · ${tt.amount.toFixed(2)}`]]
       .map(([l, n]) => h('div', { class: 'stat' }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))),
@@ -3337,7 +3339,7 @@ async function reportsPage(main, t) {
     const month = h('input', { type: 'month', value: rpUI.month, style: 'width:auto' });
     month.addEventListener('change', () => { rpUI.month = month.value; render(); });
     const d = await api('GET', `/api/reports/summary?${q({ month: rpUI.month })}`);
-    bar.append(month, h('span', { style: 'flex:1' }), h('button', { class: 'primary', onclick: () => window.print() }, '🖨 Print / Save as PDF'));
+    bar.append(month, h('span', { style: 'flex:1' }), h('button', { class: 'primary', onclick: () => savePdf(`${custName()} summary ${month.value || ''}`.trim()) }, '⬇ PDF'));
     const monthName = new Date(`${d.month}-15`).toLocaleDateString([], { month: 'long', year: 'numeric' });
     const sec = (title, ...kids) => h('section', { class: 'rp-sec' }, h('h2', {}, title), ...kids);
     const kv = (pairs) => h('div', { class: 'rp-kv' }, pairs.map(([l, v, cls]) => h('div', { class: `rp-k ${cls || ''}` }, h('div', { class: 'n' }, v), h('div', { class: 'l' }, l))));
@@ -5398,7 +5400,7 @@ async function settingsPage(main, t, admin) {
   if (isSysAdmin()) await backupStorageCard(main);
   const staff = state.me.user.superadmin || state.me.provider?.staff;
   if (staff && t.isProvider) await ticketEmailCard(main);
-  if (staff && t.isProvider && isSysAdmin()) { await ticketStatusesCard(main); await memberRightsCard(main); }
+  if (staff && t.isProvider && isSysAdmin()) { await ticketStatusesCard(main); await autoTicketsCard(main); await memberRightsCard(main); }
   if (t.isProvider && isSysAdmin()) { await commanderCard(main); await portalCard(main); }
   if (staff && !t.isProvider) await emailDomainsCard(main, t);
   if (!t.isProvider) await customerProfileCard(main, t, admin);
@@ -6362,7 +6364,7 @@ function rbResults() {
     h('div', { class: 'row', style: 'margin-bottom:10px' }, h('h2', { style: 'margin:0' }, title),
       h('span', { class: 'sub' }, `${r.rows.length.toLocaleString()} row${r.rows.length === 1 ? '' : 's'}${r.truncated ? ` (first ${r.rows.length.toLocaleString()} — narrow the filters to see the rest)` : ''} · ${r.ms} ms`),
       h('span', { style: 'flex:1' }),
-      h('button', { class: 'sm no-print', onclick: exportCsv }, '⬇ Export CSV'), h('button', { class: 'sm no-print', onclick: () => window.print() }, '🖨 Print')),
+      h('button', { class: 'sm no-print', onclick: exportCsv }, '⬇ Export CSV'), h('button', { class: 'sm no-print', title: 'Opens the print dialog: choose "Save as PDF"', onclick: () => savePdf(title || 'Custom report') }, '⬇ PDF')),
     h('div', { class: 'sub print-only' }, `${new Date().toLocaleString()} · ${rbUI.meta.datasets.find((d) => d.id === spec.dataset)?.label}`),
     chart,
     r.rows.length ? h('div', { class: 'tablewrap rb-table' }, h('table', {},
@@ -8600,12 +8602,12 @@ async function invSellModal(i, customers, preselect) {
 }
 
 // Reports → Sales: profit per month and per sale.
-async function salesReportTab(bar, out, q) {
+async function salesReportTab(bar, out, q, pdfBtn) {
   const from = h('input', { type: 'date', value: rpUI.from, style: 'width:auto' }), to = h('input', { type: 'date', value: rpUI.to, style: 'width:auto' });
   for (const el of [from, to]) el.addEventListener('change', () => { rpUI.from = from.value; rpUI.to = to.value; render(); });
   const qs = q({ from: rpUI.from, to: rpUI.to });
   const d = await api('GET', `/api/inventory/sales?${qs}`);
-  bar.append(h('span', { class: 'sub' }, 'From'), from, h('span', { class: 'sub' }, 'to'), to, h('span', { style: 'flex:1' }), h('a', { class: 'btn', href: `/api/inventory/sales?${qs}&format=csv` }, '⬇ Export CSV'));
+  bar.append(h('span', { class: 'sub' }, 'From'), from, h('span', { class: 'sub' }, 'to'), to, h('span', { style: 'flex:1' }), h('a', { class: 'btn', href: `/api/inventory/sales?${qs}&format=csv` }, '⬇ Export CSV'), pdfBtn('Sales', rangeText(rpUI.from, rpUI.to)));
   const t = d.totals;
   out.append(h('div', { class: 'stats' }, [['Sales', t.sales], ['Units sold', t.units], ['Revenue', fmtMoney(t.revenue)], ['Cost', fmtMoney(t.cost)], ['Profit', `${fmtMoney(t.profit)}${t.margin != null ? ` · ${t.margin}%` : ''}`]]
     .map(([l, n]) => h('div', { class: 'stat' }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
@@ -8630,4 +8632,46 @@ async function memberRightsCard(main) {
   main.append(h('div', { class: 'card', style: 'margin-top:22px' }, h('h2', {}, 'What customer Members can do'),
     h('p', { class: 'muted small' }, 'For every customer\'s Members (their everyday users). Customer Administrators and your technicians can always do these.'),
     box('ticketStatus', 'Change a ticket\'s status', 'Mark their ticket solved or closed, or reopen it. When off, they can still reply; a reply to a solved ticket reopens it so you see it.')));
+}
+
+// Reports as PDF: the browser's print dialog, set to "Save as PDF", with a title on top and the file named after the report.
+function savePdf(fileName) {
+  const was = document.title;
+  document.title = `SBS ${fileName}`.replace(/[\\/:*?"<>|]+/g, '-');
+  const restore = () => { document.title = was; window.removeEventListener('afterprint', restore); };
+  window.addEventListener('afterprint', restore);
+  window.print();
+}
+function reportPdfButton(out, name, sub) {
+  return h('button', { title: 'Opens the print dialog: choose "Save as PDF"', onclick: () => {
+    out.querySelector(':scope > .rp-print-head')?.remove();
+    out.classList.add('rp-wide');
+    out.prepend(h('div', { class: 'print-only rp-print-head' }, h('div', { class: 'rp-print-brand' }, 'SBS Beacon'), h('h1', {}, name),
+      h('div', { class: 'sub' }, [sub, `Made ${new Date().toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`].filter(Boolean).join(' · '))));
+    savePdf(`${name} ${sub || ''}`.trim());
+  } }, '⬇ PDF');
+}
+function rangeText(from, to) {
+  const f = (d) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { dateStyle: 'medium' });
+  return from && to ? `${f(from)} to ${f(to)}` : from ? `from ${f(from)}` : to ? `to ${f(to)}` : 'all dates';
+}
+
+// Tickets the system opens by itself, and who they are assigned to.
+async function autoTicketsCard(main) {
+  let r = await api('GET', '/api/settings/auto-tickets').catch(() => null);
+  if (!r) return;
+  const save = async (body) => { r = await api('PUT', '/api/settings/auto-tickets', body); toast('Saved'); };
+  const box = (key, label, hint) => {
+    const c = h('input', { type: 'checkbox', checked: !!r[key], onchange: action(async () => save({ [key]: c.checked })) });
+    return h('label', { class: 'check' }, c, h('span', {}, h('b', {}, label), h('div', { class: 'sub' }, hint)));
+  };
+  const who = h('select', { style: 'width:auto', onchange: action(async (e) => save({ assignee: e.target.value })) },
+    r.technicians.map((x) => h('option', { value: x.id, selected: x.id === r.assignee }, x.id === 'usr_automation' ? 'SBS Automation (automatic technician)' : x.name)));
+  main.append(h('div', { class: 'card', style: 'margin-top:22px' }, h('h2', {}, 'Automatic tickets'),
+    h('p', { class: 'muted small' }, 'The system opens a ticket for each of these, for that customer. Only things that happen after a switch is turned on make tickets.'),
+    box('automation', 'An automation task runs', 'Scheduled automations: one ticket per customer per run, listing each device. Solved right away when every device succeeded; left open when any failed.'),
+    box('backup', 'A backup fails', 'A failed backup, no successful backup for too long, or a failed backup check. Solved by itself when the backup works again.'),
+    box('offline', 'A device stops checking in', 'When its offline alert opens. Which devices and after how many minutes is set per customer: Alerts tab → Alert rules. Solved by itself when it checks in again.'),
+    h('div', { class: 'field', style: 'margin-top:10px' }, h('label', {}, 'Assign them to'), who,
+      h('div', { class: 'sub' }, 'SBS Automation is a technician that can\'t sign in. A ticket solves itself only while it is still assigned here and still Open; reassign it or reply to take it over.'))));
 }

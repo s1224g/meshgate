@@ -402,15 +402,15 @@ function createApp(opts = {}) {
 
   // ---- public / auth
   // Public sign-up: always for the very first account; afterwards only if allowed and no provider runs this server.
-  const signupOpen = () => !db.get('SELECT 1 FROM users LIMIT 1') || (cfg.allowSignup && !providerId());
+  const signupOpen = () => !db.get("SELECT 1 FROM users WHERE id != 'usr_automation' LIMIT 1") || (cfg.allowSignup && !providerId());
   route('GET', '/api/config', () => ({
     allowSignup: signupOpen(),
-    needsSetup: !db.get('SELECT 1 FROM users LIMIT 1'),
-    setupCodeRequired: !db.get('SELECT 1 FROM users LIMIT 1') && !!cfg.setupToken,
+    needsSetup: !db.get("SELECT 1 FROM users WHERE id != 'usr_automation' LIMIT 1"),
+    setupCodeRequired: !db.get("SELECT 1 FROM users WHERE id != 'usr_automation' LIMIT 1") && !!cfg.setupToken,
   }));
 
   route('POST', '/api/auth/signup', ({ body, req, res }) => {
-    const first = !db.get('SELECT 1 FROM users LIMIT 1');
+    const first = !db.get("SELECT 1 FROM users WHERE id != 'usr_automation' LIMIT 1");
     if (!first && !signupOpen()) throw new HttpError(403, 'sign-up is closed; ask your provider or an admin to invite you');
     if (first && cfg.setupToken) {
       const given = Buffer.from(String(body.setupCode || '').trim());
@@ -1356,6 +1356,7 @@ function createApp(opts = {}) {
   const sla = require('./sla').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U });
   const tickets = require('./tickets').install({ route, db, requireRole, requireUser, roleIn, providerId, providerRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, U, bus, sla });
 
+  const autoTickets = require('./autotickets').install({ route, db, requireUser, providerId, HttpError, audit, U, tickets });
   const inventory = require('./inventory').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, assets, tickets });
 
   // ---- ticket email (Postmark)
@@ -1440,7 +1441,7 @@ function createApp(opts = {}) {
   sweeper.unref();
   server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); support.shutdown(); security.shutdown(); backup.shutdown(); network.shutdown(); billing.shutdown(); });
 
-  return { server, db, cfg, sweep, monitor, backup, network, automation, support, eventscan };
+  return { server, db, cfg, sweep, monitor, backup, network, automation, support, eventscan, autoTickets };
 }
 
 module.exports = { createApp };

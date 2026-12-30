@@ -760,6 +760,15 @@ CREATE TABLE IF NOT EXISTS doc_files (
   created_at INTEGER NOT NULL
 );
 -- A customer's own attachments (Attachments tab).
+-- Tickets made automatically (autotickets.js): what made each one, so it is made once.
+CREATE TABLE IF NOT EXISTS auto_tickets (
+  key TEXT PRIMARY KEY,               -- alert:<alert id> | run:<batch id>:<tenant id>
+  ticket_id TEXT,
+  closed INTEGER NOT NULL DEFAULT 0,  -- alert tickets: the alert cleared and this was handled
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auto_tickets_ticket ON auto_tickets(ticket_id);
+
 -- Inventory: what SBS sells. Each item (a model) is counted by serial number (one row per unit) or by quantity.
 CREATE TABLE IF NOT EXISTS inv_items (
   id TEXT PRIMARY KEY,
