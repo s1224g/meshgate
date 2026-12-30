@@ -141,6 +141,36 @@ test('who can use it: SBS only, Customer only, Everyone', async () => {
   assert.match(r.data.error, /can only be installed on its devices/);
 });
 
+test('bundles: several programs installed together, in order; a customer bundle stays with that customer', async () => {
+  const mk = (name, id, extra = {}) => call('POST', '/api/software', { name, source: 'winget', wingetId: id, ...extra }).then((r) => r.data);
+  const chrome = await mk('Chrome (bundle)', 'Google.Chrome');
+  const zip = await mk('7-Zip', '7zip.7zip');
+  const reader = await mk('Reader', 'Adobe.Acrobat.Reader.64-bit');
+  const acmeOnly = await mk('Acme app', 'Acme.App', { useBy: 'customer', tenantId: acme });
+  assert.equal((await call('POST', '/api/software/bundles', { name: 'New workstation', packageIds: [] })).status, 400, 'needs programs');
+  assert.equal((await call('POST', '/api/software/bundles', { name: 'New workstation', packageIds: [chrome.id, acmeOnly.id] })).status, 400, 'a customer\'s program can\'t go in a bundle for everyone');
+  const b = (await call('POST', '/api/software/bundles', { name: 'New workstation', packageIds: [chrome.id, zip.id, reader.id] })).data;
+  assert.deepEqual(b.packages.map((x) => x.name), ['Chrome (bundle)', '7-Zip', 'Reader']);
+  assert.equal(b.useBy, 'everyone');
+  assert.equal(b.ready, true);
+  const r = (await call('POST', `/api/software/bundles/${b.id}/deploy`, { targets: { nodeIds: [acmePc, globexPc] } })).data;
+  assert.equal(r.installed.length, 3);
+  assert.equal(r.devices, 2);
+  // In order on each device: Chrome, then 7-Zip, then Reader.
+  const runs = app.db.all("SELECT script_name FROM script_runs WHERE node_id = ? AND script_name LIKE 'Install: %' ORDER BY created_at, rowid", acmePc).map((x) => x.script_name).slice(-3);
+  assert.deepEqual(runs, ['Install: Chrome (bundle)', 'Install: 7-Zip', 'Install: Reader']);
+  // A bundle for Acme can hold Acme's program, and only goes to Acme's devices.
+  const ab = (await call('POST', '/api/software/bundles', { name: 'Acme setup', useBy: 'customer', tenantId: acme, packageIds: [acmeOnly.id, chrome.id] })).data;
+  assert.equal(ab.customer, 'Acme');
+  assert.equal((await call('POST', `/api/software/bundles/${ab.id}/deploy`, { targets: { nodeIds: [globexPc] } })).status, 400);
+  assert.equal((await call('POST', `/api/software/bundles/${ab.id}/deploy`, { targets: { all: true } })).data.devices, 1);
+  const list = (await call('GET', `/api/software/bundles?scope=${globex}`)).data.bundles.map((x) => x.name);
+  assert.deepEqual(list, ['New workstation'], 'Globex sees bundles for everyone and its own');
+  const ch = (await call('PATCH', `/api/software/bundles/${b.id}`, { packageIds: [reader.id, chrome.id] })).data;
+  assert.deepEqual(ch.packages.map((x) => x.name), ['Reader', 'Chrome (bundle)']);
+  assert.equal((await call('DELETE', `/api/software/bundles/${b.id}`)).status, 200);
+});
+
 test('delete removes the file', async () => {
   assert.equal((await call('DELETE', `/api/software/${pkg.id}`)).status, 200);
   assert.equal((await call('GET', `/api/software/${pkg.id}`)).status, 404);

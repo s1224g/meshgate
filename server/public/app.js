@@ -6463,7 +6463,7 @@ function rbChart(r, vi, kind) {
 
 // ---------- software repository ----------
 // Installers for every customer (global) or one customer; install on Windows devices through the agent.
-const swUI = { q: '', scope: 'all', cat: '', onlyThis: false, kind: '' };
+const swUI = { q: '', scope: 'all', cat: '', onlyThis: false, kind: '', tab: 'programs' };
 const SW_KIND = { msi: 'MSI', exe: 'EXE', msix: 'MSIX', ps1: 'PowerShell', zip: 'ZIP', winget: 'winget' };
 const SW_ARGS_HINT = {
   msi: 'MSI: /qn /norestart installs silently (add PROPERTY=value options here).',
@@ -6483,7 +6483,9 @@ async function softwareList(main, t, isMain) {
   const d = await api('GET', `/api/software?${params}`);
   const defScope = isMain ? (!['all', 'global'].includes(swUI.scope) ? swUI.scope : '') : t.id;
   main.append(header('Software', isMain ? `Installers for every customer or for one. Install them on Windows computers with the agent — silently, as SYSTEM. ${d.storage.files} file${d.storage.files === 1 ? '' : 's'}, ${fmtBytes(d.storage.bytes)} stored.` : `${t.name}’s software, plus the global repository.`,
-    h('button', { class: 'primary', onclick: () => softwareModal(null, defScope, d) }, '+ Add software')));
+    swUI.tab === 'bundles' ? h('button', { class: 'primary', onclick: () => bundleModal(null, d, defScope) }, '+ New bundle') : h('button', { class: 'primary', onclick: () => softwareModal(null, defScope, d) }, '+ Add software')));
+  main.append(h('div', { class: 'bk-tabs', style: 'margin-bottom:12px' }, [['programs', 'Programs'], ['bundles', 'Bundles']].map(([k, l]) => h('button', { class: `bk-tab ${swUI.tab === k ? 'on' : ''}`, onclick: () => { swUI.tab = k; render(); } }, l))));
+  if (swUI.tab === 'bundles') return bundleList(main, t, isMain, d);
   const q = h('input', { type: 'search', placeholder: 'Search name, vendor, winget ID…', value: swUI.q, style: 'max-width:300px' });
   q.addEventListener('input', () => { swUI.q = q.value; draw(); });
   const sel = (key, opts) => h('select', { style: 'width:auto', onchange: (e) => { swUI[key] = e.target.value; render(); } }, opts.map(([v, l]) => h('option', { value: v, selected: swUI[key] === v }, l)));
@@ -8905,4 +8907,77 @@ async function devProcesses(body, t, n) {
   show(d);
   if (d.pendingRunId) refresh(d.pendingRunId).catch((e) => toast(e.message));
   else refresh().catch((e) => toast(e.message)); // programs change all the time: always fetch a fresh list
+}
+
+// ---------- Software bundles: several programs installed together, in order ----------
+async function bundleList(main, t, isMain, d) {
+  const { bundles } = await api('GET', `/api/software/bundles?scope=${isMain ? 'all' : t.id}`);
+  main.append(h('p', { class: 'muted small' }, 'A bundle installs several programs from the repository on the computers you choose, one after another in the order shown (for example, everything a new workstation needs).'));
+  if (!bundles.length) { main.append(h('div', { class: 'card empty' }, 'No bundles yet. Make one from programs in the repository: + New bundle.')); return; }
+  main.append(h('div', { class: 'tablewrap' }, h('table', {},
+    h('thead', {}, h('tr', {}, ['Bundle', 'Who can use it', 'Programs (in order)', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, bundles.map((b) => h('tr', {},
+      h('td', {}, h('a', { href: '#', class: 'name', onclick: (e) => { e.preventDefault(); bundleModal(b, d); } }, b.name), b.description ? h('div', { class: 'sub' }, b.description) : null),
+      h('td', {}, kindChip(b.useBy, b.useBy === 'customer' ? b.customer : '')),
+      h('td', {}, h('ol', { class: 'bdl-list' }, b.packages.map((p) => h('li', {}, p.name, p.version ? h('span', { class: 'sub' }, ` ${p.version}`) : null, !p.ready ? h('span', { class: 'chip warn', style: 'margin-left:4px' }, 'no file yet') : null)))),
+      h('td', { style: 'text-align:right;white-space:nowrap' },
+        h('button', { class: 'sm primary', disabled: !b.ready, title: b.ready ? 'Install every program on devices' : 'Upload the missing installers first', onclick: () => bundleDeploy(b) }, 'Install…'), ' ',
+        h('button', { class: 'sm', onclick: () => bundleModal(b, d) }, 'Edit'), ' ',
+        h('button', { class: 'sm danger', onclick: action(async () => { if (!confirm(`Delete the bundle ${b.name}? The programs stay in the repository.`)) return; await api('DELETE', `/api/software/bundles/${b.id}`); toast('Deleted'); render(); }) }, 'Delete'))))))));
+}
+
+function bundleModal(b, d, defScope) {
+  const err = h('div');
+  const name = h('input', { type: 'text', value: b?.name || '', placeholder: 'e.g. New workstation', maxlength: 120 });
+  const desc = h('input', { type: 'text', value: b?.description || '', placeholder: 'Optional: what it is for', maxlength: 300 });
+  const who = kindChooser(b ? b.useBy : defScope ? (defScope === state.me.provider?.id ? 'sbs' : 'customer') : 'everyone', b ? b.tenantId : defScope,
+    { sbsNoCustomer: true, hints: { sbs: 'Only your own (SBS) computers', customer: 'One customer\'s computers (can hold that customer\'s programs)', everyone: 'Every customer\'s computers' } });
+  let chosen = (b?.packages || []).map((p) => p.id);
+  const all = d.packages;
+  const byId = new Map(all.map((p) => [p.id, p]));
+  const order = h('div', { class: 'bdl-order' });
+  const pickBox = h('div', { class: 'inv-pick', style: 'max-height:200px' });
+  const q = h('input', { type: 'search', placeholder: `Search ${all.length} programs` });
+  const label = (p) => `${p.name}${p.version ? ` ${p.version}` : ''}`;
+  const drawOrder = () => order.replaceChildren(...(chosen.length ? chosen.map((id, i) => {
+    const p = byId.get(id) || b?.packages.find((x) => x.id === id) || { name: '(removed)' };
+    return h('div', { class: 'bdl-row' }, h('span', { class: 'bdl-n' }, String(i + 1)), h('span', { style: 'flex:1' }, label(p), p.useBy === 'customer' ? h('span', { class: 'sub' }, ` · ${p.customer} only`) : null),
+      h('button', { class: 'sm', disabled: i === 0, title: 'Earlier', onclick: () => { [chosen[i - 1], chosen[i]] = [chosen[i], chosen[i - 1]]; drawOrder(); } }, '↑'),
+      h('button', { class: 'sm', disabled: i === chosen.length - 1, title: 'Later', onclick: () => { [chosen[i + 1], chosen[i]] = [chosen[i], chosen[i + 1]]; drawOrder(); } }, '↓'),
+      h('button', { class: 'sm', title: 'Take out', onclick: () => { chosen = chosen.filter((x) => x !== id); drawOrder(); drawPick(); } }, '✕'));
+  }) : [h('div', { class: 'sub' }, 'No programs yet: tick them below.')]));
+  const drawPick = () => pickBox.replaceChildren(...all.filter((p) => !q.value || label(p).toLowerCase().includes(q.value.toLowerCase())).map((p) =>
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: chosen.includes(p.id), onchange: (e) => { if (e.target.checked) chosen.push(p.id); else chosen = chosen.filter((x) => x !== p.id); drawOrder(); } }),
+      h('span', {}, label(p)), h('span', { class: 'sub' }, ` · ${p.useBy === 'customer' ? `${p.customer} only` : p.useBy === 'sbs' ? 'SBS only' : 'everyone'}${p.ready ? '' : ' · no file yet'}`))));
+  q.addEventListener('input', drawPick);
+  drawOrder(); drawPick();
+  const f = (l, el) => h('div', { class: 'field' }, h('label', {}, l), el);
+  openModal(b ? `Edit ${b.name}` : 'New bundle', err, f('Name', name), f('Description', desc), f('Who can use it', who.el),
+    f('Programs, in the order they install', order), f('Add programs', h('div', {}, all.length > 8 ? q : null, pickBox)),
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary', onclick: action(async () => {
+      const body = { name: name.value, description: desc.value, useBy: who.kind(), tenantId: who.tenantId(), packageIds: chosen };
+      if (b) await api('PATCH', `/api/software/bundles/${b.id}`, body); else await api('POST', '/api/software/bundles', body);
+      closeModal(); toast('Bundle saved'); swUI.tab = 'bundles'; render();
+    }, err) }, 'Save'), h('button', { onclick: closeModal }, 'Cancel')));
+  modal.classList.add('wide');
+  const onClose = () => { if (modal.open) return; modal.removeEventListener('close', onClose); modal.classList.remove('wide'); };
+  modal.addEventListener('close', onClose);
+}
+
+async function bundleDeploy(b) {
+  const d = await api('GET', '/api/automation');
+  const scoped = b.tenantId ? { ...d, tenants: d.tenants.filter((x) => x.id === b.tenantId), devices: d.devices.filter((x) => x.tenantId === b.tenantId) } : d;
+  const err = h('div');
+  const picker = targetPicker(scoped, b.tenantId ? { tenantIds: [b.tenantId] } : {}, () => 'powershell');
+  openModal(`Install ${b.name}`, err,
+    h('p', { class: 'sub' }, `Installs ${b.packages.length} program${b.packages.length === 1 ? '' : 's'} silently as SYSTEM on each Windows computer you choose, one after another: ${b.packages.map((p) => p.name).join(', ')}. Computers that are offline install when they next connect.`),
+    picker.el,
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary', onclick: action(async () => {
+      const r = await api('POST', `/api/software/bundles/${b.id}/deploy`, { targets: picker.value() });
+      closeModal();
+      toast(`Installing ${r.installed.length} program${r.installed.length === 1 ? '' : 's'} on ${r.devices} computer${r.devices === 1 ? '' : 's'}${r.skipped.length ? ` · skipped: ${r.skipped.map((x) => `${x.name} (${x.why})`).join(', ')}` : ''}`);
+    }, err) }, 'Install'), h('button', { onclick: closeModal }, 'Cancel')));
+  modal.classList.add('wide');
+  const onClose = () => { if (modal.open) return; modal.removeEventListener('close', onClose); modal.classList.remove('wide'); };
+  modal.addEventListener('close', onClose);
 }

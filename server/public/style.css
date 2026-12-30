@@ -1377,3 +1377,9 @@ th.sortable.on .sort-arrow { opacity: 1; }
 .sw-menu-head { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted, #6b7685); margin: 6px 0 0; }
 .sw-menu-head:first-child { margin-top: 0; }
 @media (max-width: 640px) { .sw-menu.sw-menu-2 { grid-template-columns: 1fr; } }
+
+/* Software bundles */
+.bdl-list { margin: 0; padding-left: 18px; }
+.bdl-order { display: flex; flex-direction: column; gap: 4px; }
+.bdl-row { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.bdl-n { width: 22px; height: 22px; border-radius: 11px; background: var(--soft, #eef1f5); display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; }
