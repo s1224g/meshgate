@@ -1367,7 +1367,9 @@ function createApp(opts = {}) {
     requireRole(req, p.tid, 'admin');
     const a = db.get('SELECT a.*, t.name AS customer, n.os, n.ip FROM mon_alerts a JOIN tenants t ON t.id = a.tenant_id LEFT JOIN nodes n ON n.id = a.node_id WHERE a.tenant_id = ? AND a.id = ?', p.tid, p.id);
     if (!a) throw new HttpError(404, 'alert not found');
-    if (!mailer.configured()) throw bad('email is not set up yet: add the Postmark token and From address in Settings → Ticket email');
+    // Without Postmark the browser opens the person's own email program with this filled in (body.draft).
+    const draft = !mailer.configured();
+    if (draft && !body.draft) throw bad('email is not set up yet: add the Postmark token and From address in Settings → Ticket email');
     const EMAIL = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:"]+$/;
     const to = [...new Set((Array.isArray(body.to) ? body.to : String(body.to || '').split(/[,;\s]+/)).map((x) => String(x).trim().toLowerCase()).filter(Boolean))];
     if (!to.length) throw bad('enter an email address or choose a contact');
@@ -1383,6 +1385,10 @@ function createApp(opts = {}) {
       + `Alert:     ${a.message}\nSeverity:  ${a.severity === 'critical' ? 'Critical' : 'Warning'}\nDevice:    ${a.node_name}${a.os ? ` (${a.os})` : ''}\nCustomer:  ${a.customer}\n`
       + `Type:      ${a.rule}\nOpened:    ${fmt(a.opened_at)}\nStatus:    ${a.resolved_at ? `Resolved ${fmt(a.resolved_at)}` : a.acked_at ? `Acknowledged by ${a.acked_by}` : 'Open'}\n`
       + `${link ? `\nOpen the device: ${link}\n` : ''}\n${db.get('SELECT name FROM tenants WHERE id = ?', providerId() || p.tid)?.name || 'SBS Beacon'}`;
+    if (draft) {
+      audit(p.tid, req.user.email, 'alert.forward', a.node_name, `${a.message} → ${to.join(', ')} (from their email program)`);
+      return { draft: true, to, subject, text };
+    }
     const sent = [], failed = [];
     for (const r of to) ((await mailer.send({ to: r, subject, text })) ? sent : failed).push(r);
     audit(p.tid, req.user.email, 'alert.forward', a.node_name, `${a.message} → ${sent.join(', ') || 'nobody'}${failed.length ? ` (failed: ${failed.join(', ')})` : ''}`);

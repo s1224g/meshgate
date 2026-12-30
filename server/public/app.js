@@ -2877,8 +2877,12 @@ async function forwardAlertModal(tid, customer, a) {
   const note = h('textarea', { rows: 3, placeholder: 'Optional: a note at the top of the email' });
   const send = action(async () => {
     const to = [...[...boxes.values()].filter((b) => b.checked).map((b) => b.value), ...other.value.split(/[,;\s]+/).filter(Boolean)];
-    const r = await api('POST', `/api/t/${tid}/alerts/${a.id}/forward`, { to, note: note.value });
+    const r = await api('POST', `/api/t/${tid}/alerts/${a.id}/forward`, { to, note: note.value, draft: true });
     closeModal();
+    if (r.draft) { // email isn't set up here: open their own email program, filled in
+      location.href = `mailto:${r.to.map(encodeURIComponent).join(',')}?subject=${encodeURIComponent(r.subject)}&body=${encodeURIComponent(r.text)}`;
+      return toast('Opening your email program with the alert filled in');
+    }
     toast(`Alert sent to ${r.sent.join(', ')}${r.failed.length ? ` · couldn't send to ${r.failed.join(', ')}` : ''}`);
   }, err);
   openModal('Forward alert',
@@ -3209,12 +3213,18 @@ async function patchDeviceModal(x) {
   };
   const reboot = h('select', { style: 'width:auto' }, Object.entries(REBOOT_LABEL).map(([k, l]) => h('option', { value: k, selected: k === 'if_needed' }, l)));
   const dev = d.device;
+  const rows = [...os, ...apps].map(row);
+  const boxes = () => rows.map((r) => r.querySelector('input'));
+  const all = h('input', { type: 'checkbox', title: 'Select all', onchange: () => { const on = all.checked; for (const b of boxes()) if (b.checked !== on) { b.checked = on; b.dispatchEvent(new Event('change')); } } });
+  const syncAll = () => { const n = boxes().filter((b) => b.checked).length; all.checked = n > 0 && n === rows.length; all.indeterminate = n > 0 && n < rows.length; };
+  for (const b of boxes()) b.addEventListener('change', syncAll);
+  syncAll();
   openModal(`${dev.name}: updates`, err,
     h('p', { class: 'muted small' }, [dev.os, dev.scannedAt ? `scanned ${ago(dev.scannedAt)}` : 'not scanned yet', dev.rebootPending && 'restart pending', dev.lastInstallAt && `last install ${fmtWhen(dev.lastInstallAt)}`].filter(Boolean).join(' · ')),
     dev.osError ? h('div', { class: 'err' }, dev.osError) : null,
     d.items.length ? h('div', { class: 'tablewrap', style: 'max-height:50vh;overflow:auto' }, h('table', {},
-      h('thead', {}, h('tr', {}, ['', 'Update', 'Kind', 'Severity'].map((y) => h('th', {}, y)))),
-      h('tbody', {}, [...os, ...apps].map(row)))) : h('div', { class: 'empty' }, dev.scannedAt ? 'Nothing missing. ✓' : 'Not scanned yet.'),
+      h('thead', {}, h('tr', {}, h('th', { class: 'bk-cb' }, all), ['Update', 'Kind', 'Severity'].map((y) => h('th', {}, y)))),
+      h('tbody', {}, rows))) : h('div', { class: 'empty' }, dev.scannedAt ? 'Nothing missing. ✓' : 'Not scanned yet.'),
     dev.appsError ? h('p', { class: 'sub' }, `Apps: ${dev.appsError}`) : null,
     h('div', { class: 'row', style: 'margin-top:14px;justify-content:space-between' },
       h('div', { class: 'row' }, h('button', { onclick: action(async () => { await api('POST', `/api/t/${x.tenantId}/patches/scan`, { nodeIds: [x.id] }); toast('Scan started'); closeModal(); render(); }) }, 'Scan now')),

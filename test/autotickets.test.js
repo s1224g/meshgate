@@ -119,3 +119,13 @@ test('customers never see automatic tickets, not even their administrators; they
   assert.equal((await boss.post(`/api/tickets/${auto[0].id}/comments`, { body: 'hi' })).status, 404);
   // A ticket a technician makes from an alert by hand is still a normal ticket.
 });
+
+test('forwarding an alert without email set up gives a filled-in draft for the email program', async () => {
+  alert('alr_fwd2', 'disk', 'disk:C:');
+  assert.equal((await owner.post(`/api/t/${acme}/alerts/alr_fwd2/forward`, { to: ['office@acme.com'] })).status, 400, 'no draft asked for: says email is not set up');
+  const r = (await owner.post(`/api/t/${acme}/alerts/alr_fwd2/forward`, { to: ['Office@acme.com', 'tech@partner.com'], note: 'Can you look?', draft: true })).data;
+  assert.equal(r.draft, true);
+  assert.deepEqual(r.to, ['office@acme.com', 'tech@partner.com']);
+  assert.match(r.subject, /^\[Critical\] FRONT-DESK: /);
+  assert.match(r.text, /forwarded this alert to you\.\n\nCan you look\?/);
+});
