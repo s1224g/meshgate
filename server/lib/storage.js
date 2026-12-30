@@ -63,7 +63,9 @@ function s3Storage(cfg) {
     if (ok.includes(res.statusCode)) return res;
     const body = await text(res);
     const code = /<Code>([^<]+)<\/Code>/.exec(body)?.[1];
-    throw new Error(`storage error ${res.statusCode}${code ? ` ${code}` : ''}`);
+    // The provider's own reason, e.g. Backblaze: "Cannot upload files, storage cap exceeded. See the Caps & Alerts page…"
+    const msg = /<Message>([^<]+)<\/Message>/.exec(body)?.[1]?.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim().slice(0, 240);
+    throw new Error(`storage error ${res.statusCode}${code ? ` ${code}` : ''}${msg && msg !== code ? `: ${msg}` : ''}`);
   }
   return {
     kind: 's3',
