@@ -6,7 +6,7 @@ const A = (id, title, who, keywords, body) => ({ id, title, who, keywords, body:
 
 const ARTICLES = [
   A('getting-started', 'Getting around SBS Beacon', 'all', 'menu navigation sidebar layout start overview new', `
-**The left menu** has the main areas: Dashboard, Tickets, Customers, Devices, Alerts, Patch Management, Reports, Help Desk, Knowledge Base, IT Documentation, Assets, Inventory and Password Vault. **Admin** at the bottom holds Automation (scripts and event log scans), Software, Team, Billing, SLAs & Contracts, Auth keys, Audit log, Settings and Import from Atera (some are for System Administrators only).
+**The left menu** has the main areas: Dashboard, Tickets, Customers, Devices, Alerts, Patch Management, Reports, Help Desk, Knowledge Base, Assets, Inventory and Password Vault. **Admin** at the bottom holds Automation (scripts and event log scans), Software, Team, Billing, SLAs & Contracts, Auth keys, Audit log, Settings and Import from Atera (some are for System Administrators only).
 
 **Tabs at the top** of a page show its parts, for example Automation has Scripts and Event log scans.
 
@@ -229,7 +229,7 @@ Admin → **Software** (global or per customer).
 - Each install shows its result per device.`),
 
   A('documentation', 'IT Documentation (templates)', 'staff', 'documentation docs it glue template templates network internet firewall wifi microsoft 365 servers active directory vendor expiration', `
-**IT Documentation** in the left menu (all customers) or a customer's **Documentation** tab.
+A customer's **Documentation** tab (open the customer). Search **IT Documentation** in the search box at the top for every customer's documents and the **Expirations** list.
 **Using a template for a customer**: open the customer → **Documentation** → click a template on the left (or **+ add** on the overview) → **+ New …** → fill in the form → Save.
 - **Secret** fields (Wi-Fi keys, admin passwords) are encrypted.
 - **Link** fields connect the document to devices, assets, passwords, contacts or other documents.

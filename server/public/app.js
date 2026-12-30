@@ -720,7 +720,6 @@ function staffNav(t, tid, page, framed) {
       item('reports', 'Reports', 'reports'),
       item('helpdesk', 'Help Desk', 'helpdesk'),
       item('kb', 'Knowledge Base', 'kb'),
-      item('docs', 'IT Documentation', 'doc'),
       item('assets', 'Assets', 'box'),
       item('inventory', 'Inventory', 'cart'),
       item('vault', 'Password Vault', 'lock'),
