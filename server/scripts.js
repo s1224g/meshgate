@@ -173,7 +173,7 @@ function install(deps) {
     return db.all(`SELECT n.id, n.name, n.os, n.agent_version, n.last_seen, n.disabled, n.created_at, n.tenant_id, t.name AS customer FROM nodes n JOIN tenants t ON t.id = n.tenant_id
       WHERE n.managed = 1 AND n.id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY t.name, n.name`).map((n) => ({
       id: n.id, name: n.name, os: n.os || '', tenantId: n.tenant_id, customer: n.customer, disabled: !!n.disabled, agentVersion: n.agent_version,
-      online: !!n.last_seen && now - n.last_seen < ONLINE_MS, windows: isWindows(n.os), capable: newer(n.agent_version, MIN_AGENT), createdAt: n.created_at,
+      online: !!n.last_seen && now - n.last_seen < ONLINE_MS, windows: isWindows(n.os), capable: newer(n.agent_version, MIN_AGENT), createdAt: n.created_at, type: typeOf(n.os),
     }));
   }
 
@@ -181,7 +181,7 @@ function install(deps) {
     requireAutomator(req);
     expire();
     return {
-      shells: SHELLS, minAgent: MIN_AGENT,
+      shells: SHELLS, minAgent: MIN_AGENT, alertRules: ALERT_RULES, types: TYPES,
       scripts: db.all(`${SCRIPT_SQL} ORDER BY s.name COLLATE NOCASE`).map(publicScript),
       policies: db.all('SELECT * FROM script_policies ORDER BY name COLLATE NOCASE').map(publicPolicy),
       tenants: db.all('SELECT id, name FROM tenants ORDER BY (id = ?) DESC, name COLLATE NOCASE', providerId() || '').map((t) => ({ id: t.id, name: t.name, provider: t.id === providerId() })),
@@ -250,16 +250,19 @@ function install(deps) {
   });
 
   // ---------- running ----------
-  // Targets → devices: { all: true } | { tenantIds: [...] } and/or { nodeIds: [...] }.
+  // Targets → devices: { all: true } | { tenantIds: [...] } and/or { nodeIds: [...] }, then only some device types
+  // (types: server, pc, mac, linux; devices chosen one by one always count) and never the excluded ones.
+  const TYPES = { server: 'Windows servers', pc: 'Windows workstations', mac: 'Macs', linux: 'Linux' };
+  const typeOf = (os) => { const o = String(os || ''); return /windows/i.test(o) ? (/server/i.test(o) ? 'server' : 'pc') : /mac|darwin|os x/i.test(o) ? 'mac' : /linux|ubuntu|debian|centos|fedora|red ?hat|rhel|suse|alpine|rocky|alma|arch/i.test(o) ? 'linux' : 'other'; };
   function resolve(targets) {
     const list = devices().filter((d) => !d.disabled);
-    if (targets.all) return list;
-    const ts = new Set(targets.tenantIds || []), ns = new Set(targets.nodeIds || []);
-    return list.filter((d) => ts.has(d.tenantId) || ns.has(d.id));
+    const ts = new Set(targets.tenantIds || []), ns = new Set(targets.nodeIds || []), ex = new Set(targets.exclude || []), types = targets.types || [];
+    return list.filter((d) => !ex.has(d.id) && (ns.has(d.id) || ((targets.all || ts.has(d.tenantId)) && (!types.length || types.includes(typeOf(d.os))))));
   }
   function readTargets(t) {
     if (!t || typeof t !== 'object') throw bad('choose where to run it');
-    const out = { all: !!t.all, tenantIds: [], nodeIds: [] };
+    const out = { all: !!t.all, tenantIds: [], nodeIds: [], types: [...new Set((Array.isArray(t.types) ? t.types : []).filter((x) => TYPES[x]))], exclude: [] };
+    for (const id of Array.isArray(t.exclude) ? t.exclude : []) if (db.get('SELECT 1 FROM nodes WHERE id = ?', String(id))) out.exclude.push(String(id));
     if (!out.all) {
       for (const id of Array.isArray(t.tenantIds) ? t.tenantIds : []) if (db.get('SELECT 1 FROM tenants WHERE id = ?', String(id))) out.tenantIds.push(String(id));
       for (const id of Array.isArray(t.nodeIds) ? t.nodeIds : []) if (db.get('SELECT 1 FROM nodes WHERE id = ? AND managed = 1', String(id))) out.nodeIds.push(String(id));
@@ -330,9 +333,18 @@ function install(deps) {
 
   // ---------- automations (schedules) ----------
   const DAYS = [0, 1, 2, 3, 4, 5, 6];
+  // Alerts that can start an automation (offline isn't one: the device can't run anything).
+  const ALERT_RULES = { disk: 'Disk filling up', service: 'A service stopped', cpu: 'High CPU', memory: 'High memory', temperature: 'High temperature', backup: 'A backup failed' };
   function readSchedule(s) {
     if (!s || typeof s !== 'object') throw bad('choose when it runs');
     if (s.type === 'new_device') return { type: 'new_device' };
+    if (s.type === 'alert') {
+      const rules = [...new Set((Array.isArray(s.rules) ? s.rules : []).filter((r) => ALERT_RULES[r]))];
+      if (!rules.length) throw bad('choose which alerts start it');
+      const cooldown = s.cooldown === undefined || s.cooldown === '' ? 60 : Math.round(+s.cooldown);
+      if (!(cooldown >= 0 && cooldown <= 10080)) throw bad('wait 0 to 10080 minutes between runs on the same device');
+      return { type: 'alert', rules, match: str(s.match, 120).trim(), critical: !!s.critical, resolve: !!s.resolve, cooldown };
+    }
     const at = String(s.at || '');
     const okAt = /^([01]\d|2[0-3]):[0-5]\d$/.test(at);
     if (s.type === 'hours') {
@@ -422,7 +434,7 @@ function install(deps) {
   function localKey(ms, tz) { const l = local(ms, tz); return `${l.y}-${String(l.m).padStart(2, '0')}-${String(l.d).padStart(2, '0')} ${l.hh}:${l.mm}`; }
   function due(p, ms) {
     const s = JSON.parse(p.schedule);
-    if (s.type === 'new_device') return false; // handled in tick: per device
+    if (s.type === 'new_device' || s.type === 'alert') return false; // handled in tick: per device
     if (s.type === 'hours') return !p.last_run_at ? ms - p.created_at >= s.every * 3600_000 : ms - p.last_run_at >= s.every * 3600_000 - 30_000;
     const l = local(ms, p.tz);
     if (`${l.hh}:${l.mm}` !== s.at) return false;
@@ -437,7 +449,7 @@ function install(deps) {
   function nextRun(p) {
     if (!p.enabled) return null;
     const s = JSON.parse(p.schedule);
-    if (s.type === 'new_device') return null;
+    if (s.type === 'new_device' || s.type === 'alert') return null;
     if (s.type === 'hours') return (p.last_run_at || p.created_at) + s.every * 3600_000;
     const start = Math.ceil(Date.now() / 60_000) * 60_000;
     for (let t = start; t < start + 32 * 86400_000; t += 60_000) {
@@ -455,7 +467,9 @@ function install(deps) {
     expire(ms);
     for (const p of db.all('SELECT * FROM script_policies WHERE enabled = 1')) {
       try {
-        if (JSON.parse(p.schedule).type === 'new_device') { onboard(p); continue; }
+        const type = JSON.parse(p.schedule).type;
+        if (type === 'new_device') { onboard(p); continue; }
+        if (type === 'alert') { onAlerts(p, ms); continue; }
         if (!due(p, ms)) continue;
         const s = db.get('SELECT * FROM scripts WHERE id = ?', p.script_id);
         db.run('UPDATE script_policies SET last_key = ?, last_run_at = ? WHERE id = ?', localKey(ms, p.tz), ms, p.id);
@@ -473,6 +487,38 @@ function install(deps) {
     if (!fresh.length) return;
     queue(s, { nodeIds: fresh.map((d) => d.id) }, `automation: ${p.name}`, p.id, policyArgs(p.id));
     db.run('UPDATE script_policies SET last_run_at = ? WHERE id = ?', U.now(), p.id);
+  }
+  // "When an alert opens": once per alert, on that alert's device (if the automation covers it), not again on the same
+  // device within the cooldown. The script gets the alert in its arguments: {service}, {disk}, {message}, {severity}.
+  // With resolve on, a run that succeeds resolves its alert (disk and service alerts also clear by themselves once fixed).
+  function onAlerts(p, ms = U.now()) {
+    const sc = JSON.parse(p.schedule);
+    const s = db.get('SELECT * FROM scripts WHERE id = ?', p.script_id);
+    if (!s) return;
+    const covered = new Map(resolve(JSON.parse(p.targets)).filter((d) => fits(s.shell, d.os)).map((d) => [d.id, d]));
+    const alerts = db.all(`SELECT * FROM mon_alerts WHERE resolved_at IS NULL AND opened_at >= ? AND rule IN (${sc.rules.map(() => '?').join(',')})
+      AND id NOT IN (SELECT alert_id FROM script_alert_runs WHERE policy_id = ?) ORDER BY opened_at`, p.created_at, ...sc.rules, p.id);
+    for (const a of alerts) {
+      if (!a.node_id || !covered.has(a.node_id)) continue;
+      if (sc.critical && a.severity !== 'critical') continue;
+      if (sc.match && !`${a.message} ${a.key}`.toLowerCase().includes(sc.match.toLowerCase())) continue;
+      if (sc.cooldown && db.get('SELECT 1 FROM script_alert_runs WHERE policy_id = ? AND node_id = ? AND created_at > ?', p.id, a.node_id, ms - sc.cooldown * 60_000)) {
+        db.run('INSERT OR IGNORE INTO script_alert_runs (policy_id, alert_id, run_id, node_id, created_at, done) VALUES (?,?,?,?,?,1)', p.id, a.id, null, a.node_id, ms);
+        continue; // ran here a moment ago: don't pile up runs
+      }
+      const fill = (txt) => String(txt).replace(/\{(service|disk|message|severity|device)\}/g, (_, k) => (k === 'service' ? (a.key.startsWith('service:') ? a.key.slice(8) : '')
+        : k === 'disk' ? (a.key.startsWith('disk:') ? a.key.slice(5) : '') : k === 'message' ? a.message : k === 'severity' ? a.severity : a.node_name).replace(/["\r\n]/g, ''));
+      const out = queue(s, { nodeIds: [a.node_id] }, `automation: ${p.name} (alert: ${a.message.slice(0, 80)})`, p.id, fill(policyArgs(p.id)));
+      const run = db.get('SELECT id FROM script_runs WHERE batch_id = ?', out.batchId);
+      db.run('INSERT OR IGNORE INTO script_alert_runs (policy_id, alert_id, run_id, node_id, created_at) VALUES (?,?,?,?,?)', p.id, a.id, run?.id || null, a.node_id, ms);
+      db.run('UPDATE script_policies SET last_run_at = ? WHERE id = ?', ms, p.id);
+    }
+    // Finished runs: resolve their alert if it worked and the automation says so.
+    for (const r of db.all(`SELECT x.alert_id, x.run_id, r.status FROM script_alert_runs x JOIN script_runs r ON r.id = x.run_id
+      WHERE x.policy_id = ? AND x.done = 0 AND r.status IN ('success','failed','timeout','missed','canceled')`, p.id)) {
+      if (r.status === 'success' && sc.resolve) db.run("UPDATE mon_alerts SET resolved_at = ?, resolved_by = ? WHERE id = ? AND resolved_at IS NULL", ms, `automation: ${p.name}`, r.alert_id);
+      db.run('UPDATE script_alert_runs SET done = 1 WHERE policy_id = ? AND alert_id = ?', p.id, r.alert_id);
+    }
   }
   // Runs that can no longer happen.
   function expire(ms = Date.now()) {

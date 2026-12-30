@@ -4284,9 +4284,11 @@ const SHELL_LABEL = { powershell: 'PowerShell', cmd: 'Batch', bash: 'Bash' };
 const RUN_STATUS = { queued: ['', 'Waiting'], sent: ['', 'Sent'], running: ['accent', 'Running…'], success: ['ok', 'Succeeded'], failed: ['bad', 'Failed'], timeout: ['bad', 'Time limit'], canceled: ['', 'Canceled'], missed: ['warn', 'Missed'] };
 const runStatusChip = (st) => h('span', { class: `chip ${RUN_STATUS[st]?.[0] || ''}` }, RUN_STATUS[st]?.[1] || st);
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const ALERT_RULE_LABEL = { disk: 'Disk filling up', service: 'A service stopped', cpu: 'High CPU', memory: 'High memory', temperature: 'High temperature', backup: 'A backup failed' };
 const fmtAt = (at) => { const [hh, mm] = at.split(':').map(Number); return new Date(2000, 0, 1, hh, mm).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); };
 const fmtAutoSchedule = (s, tz) => {
   if (s.type === 'new_device') return 'When a new device first checks in';
+  if (s.type === 'alert') return `When an alert opens: ${s.rules.map((r) => ALERT_RULE_LABEL[r] || r).join(', ')}${s.match ? ` with "${s.match}"` : ''}${s.resolve ? ' · then resolves it' : ''}`;
   if (s.type === 'hours') return `Every ${s.every} hour${s.every === 1 ? '' : 's'}`;
   const when = `${fmtAt(s.at)}${tz && tz !== Intl.DateTimeFormat().resolvedOptions().timeZone ? ` (${tz.replace(/_/g, ' ')})` : ''}`;
   if (s.type === 'daily') return `Daily at ${when}`;
@@ -4294,24 +4296,29 @@ const fmtAutoSchedule = (s, tz) => {
   return `Monthly on the ${s.day === 'last' ? 'last day' : `${s.day}${[, 'st', 'nd', 'rd'][s.day % 10 > 3 || Math.floor(s.day / 10) === 1 ? 0 : s.day % 10] || 'th'}`} at ${when}`;
 };
 function fmtTargets(tg, d) {
-  if (tg.all) return 'All customers';
+  const T = d.types || {};
+  const more = [tg.types?.length ? tg.types.map((x) => T[x] || x).join(', ') : '', tg.exclude?.length ? `except ${tg.exclude.length} device${tg.exclude.length === 1 ? '' : 's'}` : ''].filter(Boolean).map((x) => ` · ${x}`).join('');
+  if (tg.all) return `All customers${more}`;
   const parts = [];
   if (tg.tenantIds?.length) parts.push(tg.tenantIds.length === 1 ? (d.tenants.find((x) => x.id === tg.tenantIds[0])?.name || '1 customer') : `${tg.tenantIds.length} customers`);
   if (tg.nodeIds?.length) parts.push(tg.nodeIds.length === 1 ? (d.devices.find((x) => x.id === tg.nodeIds[0])?.name || '1 device') : `${tg.nodeIds.length} devices`);
-  return parts.join(' + ') || '—';
+  return parts.length ? parts.join(' + ') + more : '—';
 }
 
 // Choose where a script runs: all customers, some customers, or some devices.
 function targetPicker(d, cur = {}, shell = () => null) {
   let mode = cur.all ? 'all' : cur.nodeIds?.length && !cur.tenantIds?.length ? 'devices' : 'customers';
   const tset = new Set(cur.tenantIds || []), nset = new Set(cur.nodeIds || []);
+  const tyset = new Set(cur.types || []), exset = new Set(cur.exclude || []);
+  const TYPE_LABEL = d.types || { server: 'Windows servers', pc: 'Windows workstations', mac: 'Macs', linux: 'Linux' };
   let q = '';
   const box = h('div', { class: 'tp' });
   const summary = h('div', { class: 'sub', style: 'margin-top:6px' });
   const fits = (dev) => { const sh = shell(); return !sh || (sh === 'bash' ? !dev.windows : dev.windows); };
   const count = () => {
     const list = d.devices.filter((x) => !x.disabled && fits(x));
-    const n = mode === 'all' ? list.length : mode === 'customers' ? list.filter((x) => tset.has(x.tenantId)).length : list.filter((x) => nset.has(x.id)).length;
+    const inType = (x) => !tyset.size || tyset.has(x.type);
+    const n = mode === 'all' ? list.filter((x) => inType(x) && !exset.has(x.id)).length : mode === 'customers' ? list.filter((x) => tset.has(x.tenantId) && inType(x) && !exset.has(x.id)).length : list.filter((x) => nset.has(x.id)).length;
     summary.textContent = `Runs on ${n} device${n === 1 ? '' : 's'}${shell() ? ` (${shell() === 'bash' ? 'Linux and Mac' : 'Windows'} only)` : ''}. Customers you add later are included when you choose whole customers.`;
   };
   function draw() {
@@ -4337,11 +4344,25 @@ function targetPicker(d, cur = {}, shell = () => null) {
       fill();
       list = h('div', {}, search, rows);
     } else list = h('div', { class: 'sub', style: 'padding:8px 2px' }, 'Every device with the agent, at every customer, including ones added later.');
-    box.replaceChildren(modes, list, summary);
+    // For whole customers: only some device types, and never these devices.
+    let more = null;
+    if (mode !== 'devices') {
+      const types = h('div', { class: 'row', style: 'flex-wrap:wrap;gap:4px 14px;margin-top:8px' }, h('span', { class: 'sub' }, 'Only:'), Object.entries(TYPE_LABEL).map(([k, l]) =>
+        h('label', { class: 'check', style: 'margin:0' }, h('input', { type: 'checkbox', checked: tyset.has(k), onchange: (e) => { e.target.checked ? tyset.add(k) : tyset.delete(k); count(); } }), h('span', {}, l))),
+      h('span', { class: 'sub' }, '(none ticked: every type)'));
+      const exq = h('input', { type: 'search', placeholder: 'Except these devices: search…' });
+      const exList = h('div', { class: 'tp-list', style: 'max-height:120px' });
+      const fillEx = () => exList.replaceChildren(...d.devices.filter((x) => !x.disabled && (exset.has(x.id) || (exq.value && `${x.name} ${x.customer}`.toLowerCase().includes(exq.value.toLowerCase())))).slice(0, 50).map((x) =>
+        h('label', { class: 'tp-row' }, h('input', { type: 'checkbox', checked: exset.has(x.id), onchange: (e) => { e.target.checked ? exset.add(x.id) : exset.delete(x.id); count(); } }), h('span', { style: 'flex:1' }, x.name, h('span', { class: 'sub' }, ` · ${x.customer}`)))));
+      exq.addEventListener('input', fillEx); fillEx();
+      more = h('div', {}, types, h('div', { style: 'margin-top:8px' }, exq, exList));
+    }
+    box.replaceChildren(...[modes, list, more, summary].filter(Boolean));
     count();
   }
   draw();
-  return { el: box, redraw: draw, value: () => (mode === 'all' ? { all: true } : mode === 'customers' ? { tenantIds: [...tset] } : { nodeIds: [...nset] }) };
+  const extra = () => ({ types: [...tyset], exclude: [...exset] });
+  return { el: box, redraw: draw, value: () => (mode === 'all' ? { all: true, ...extra() } : mode === 'customers' ? { tenantIds: [...tset], ...extra() } : { nodeIds: [...nset] }) };
 }
 
 function scriptModal(d, s) {
@@ -4409,7 +4430,7 @@ function policyModal(d, p) {
   const sc = p?.schedule || { type: 'daily', at: '02:00' };
   const name = h('input', { type: 'text', value: p?.name || '', placeholder: 'Weekly cleanup' });
   const script = h('select', {}, d.scripts.map((x) => h('option', { value: x.id, selected: x.id === p?.scriptId }, `${x.name} (${SHELL_LABEL[x.shell]})`)));
-  const kind = h('select', { style: 'width:auto' }, [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['hours', 'Every few hours'], ['new_device', 'When a new device first checks in']].map(([k, l]) => h('option', { value: k, selected: sc.type === k }, l)));
+  const kind = h('select', { style: 'width:auto' }, [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['hours', 'Every few hours'], ['new_device', 'When a new device first checks in'], ['alert', 'When an alert opens']].map(([k, l]) => h('option', { value: k, selected: sc.type === k }, l)));
   const at = h('input', { type: 'time', value: sc.at || '02:00', style: 'width:auto' });
   const every = h('input', { type: 'number', min: 1, max: 168, value: sc.every || 6, style: 'width:90px' });
   const days = DOW.map((l, i) => h('label', { class: 'check dow' }, h('input', { type: 'checkbox', value: i, checked: (sc.days || [1]).includes(i) }), h('span', {}, l)));
@@ -4423,13 +4444,26 @@ function policyModal(d, p) {
   const wAt = h('span', { class: 'row', style: 'gap:6px' }, h('span', { class: 'sub' }, 'at'), at, tz);
   const wEvery = h('span', { class: 'row', style: 'gap:6px' }, h('span', { class: 'sub' }, 'every'), every, h('span', { class: 'sub' }, 'hours'));
   const wNew = h('div', { class: 'hint', style: 'margin-top:8px' }, 'Runs once on each device that joins after you save this (for example, after installing the agent at a new customer). Use Run now for devices that are already there.');
-  const sync = () => { const k = kind.value; wDays.style.display = k === 'weekly' ? '' : 'none'; wDay.style.display = k === 'monthly' ? '' : 'none'; wAt.style.display = ['hours', 'new_device'].includes(k) ? 'none' : ''; wEvery.style.display = k === 'hours' ? '' : 'none'; wNew.style.display = k === 'new_device' ? '' : 'none'; };
+  // When an alert opens
+  const aRules = Object.entries(d.alertRules || ALERT_RULE_LABEL).map(([k, l]) => [k, h('input', { type: 'checkbox', checked: (sc.rules || []).includes(k) }), l]);
+  const aMatch = h('input', { type: 'text', value: sc.match || '', placeholder: 'Optional: only alerts mentioning, e.g. Spooler or C:', style: 'max-width:340px' });
+  const aCrit = h('input', { type: 'checkbox', checked: !!sc.critical });
+  const aResolve = h('input', { type: 'checkbox', checked: !!sc.resolve });
+  const aCool = h('input', { type: 'number', min: 0, max: 10080, value: sc.cooldown ?? 60, style: 'width:90px' });
+  const wAlert = h('div', { style: 'margin-top:8px' },
+    h('div', { class: 'row', style: 'flex-wrap:wrap;gap:4px 14px' }, aRules.map(([, b, l]) => h('label', { class: 'check', style: 'margin:0' }, b, h('span', {}, l)))),
+    h('div', { class: 'row', style: 'gap:8px;margin-top:8px;flex-wrap:wrap' }, aMatch, h('label', { class: 'check', style: 'margin:0' }, aCrit, h('span', {}, 'Critical only'))),
+    h('label', { class: 'check', style: 'margin-top:6px' }, aResolve, h('span', {}, 'Resolve the alert when the script succeeds')),
+    h('div', { class: 'row', style: 'gap:6px;margin-top:6px' }, h('span', { class: 'sub' }, 'Not again on the same device for'), aCool, h('span', { class: 'sub' }, 'minutes')),
+    h('div', { class: 'hint' }, 'Runs on the device with the alert. In Arguments, {service} is the stopped service\'s name, {disk} the disk (C:), {message} the alert text. Disk and service alerts also clear by themselves once fixed.'));
+  const sync = () => { const k = kind.value; wDays.style.display = k === 'weekly' ? '' : 'none'; wDay.style.display = k === 'monthly' ? '' : 'none'; wAt.style.display = ['hours', 'new_device', 'alert'].includes(k) ? 'none' : ''; wEvery.style.display = k === 'hours' ? '' : 'none'; wNew.style.display = k === 'new_device' ? '' : 'none'; wAlert.style.display = k === 'alert' ? '' : 'none'; };
   kind.addEventListener('change', sync);
   const picker = targetPicker(d, p?.targets || {}, () => d.scripts.find((x) => x.id === script.value)?.shell);
   script.addEventListener('change', () => { picker.redraw(); args.value = d.scripts.find((x) => x.id === script.value)?.defaultArgs || ''; });
   const save = action(async () => {
     const k = kind.value;
-    const schedule = k === 'new_device' ? { type: 'new_device' } : k === 'hours' ? { type: 'hours', every: +every.value } : k === 'daily' ? { type: 'daily', at: at.value }
+    const schedule = k === 'alert' ? { type: 'alert', rules: aRules.filter(([, b]) => b.checked).map(([r]) => r), match: aMatch.value, critical: aCrit.checked, resolve: aResolve.checked, cooldown: aCool.value }
+      : k === 'new_device' ? { type: 'new_device' } : k === 'hours' ? { type: 'hours', every: +every.value } : k === 'daily' ? { type: 'daily', at: at.value }
       : k === 'weekly' ? { type: 'weekly', at: at.value, days: days.map((l) => l.querySelector('input')).filter((x) => x.checked).map((x) => +x.value) }
         : { type: 'monthly', at: at.value, day: mday.value === 'last' ? 'last' : +mday.value };
     const v = { name: name.value, scriptId: script.value, args: args.value, schedule, tz: tz.value, targets: picker.value(), enabled: enabled.checked };
@@ -4441,7 +4475,7 @@ function policyModal(d, p) {
     h('div', { class: 'field' }, h('label', {}, 'Name'), name),
     h('div', { class: 'field' }, h('label', {}, 'Script'), script),
     h('div', { class: 'field' }, h('label', {}, 'Arguments'), args),
-    h('div', { class: 'field' }, h('label', {}, 'When'), h('div', { class: 'row', style: 'gap:10px' }, kind, wAt, wEvery), wDays, wDay, wNew,
+    h('div', { class: 'field' }, h('label', {}, 'When'), h('div', { class: 'row', style: 'gap:10px' }, kind, wAt, wEvery), wDays, wDay, wNew, wAlert,
       h('div', { class: 'hint' }, 'Devices that are off then run it when they come back online (within a day).')),
     h('div', { class: 'field' }, h('label', {}, 'Where'), picker.el),
     h('label', { class: 'check' }, enabled, h('span', {}, 'Automation is on')),
