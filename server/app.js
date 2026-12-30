@@ -1441,7 +1441,7 @@ function createApp(opts = {}) {
   sweeper.unref();
   server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); support.shutdown(); security.shutdown(); backup.shutdown(); network.shutdown(); billing.shutdown(); });
 
-  return { server, db, cfg, sweep, monitor, backup, network, automation, support, eventscan, autoTickets };
+  return { server, db, cfg, sweep, monitor, backup, network, automation, support, eventscan, autoTickets, patches };
 }
 
 module.exports = { createApp };

@@ -27,7 +27,7 @@ function browser() {
     if (sc) cookie = sc.split(';')[0];
     return { status: res.status, data: await res.json().catch(() => ({})) };
   };
-  return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), put: (p, b) => call('PUT', p, b) };
+  return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), put: (p, b) => call('PUT', p, b), patch: (p, b) => call('PATCH', p, b) };
 }
 const waitFor = async (fn, ms = 15000) => {
   const t0 = Date.now();
@@ -101,23 +101,71 @@ test('scan now, and chosen items for a device', async () => {
   assert.equal(job.result.rebooting, true, 'if_needed + reboot required');
 });
 
-test('automatic schedule: policy reaches the agent, which installs in its own local time', async () => {
-  assert.equal((await admin.put(`/api/t/${acme}/patches/policy`, { enabled: true, days: [], at: '03:00' })).status, 400);
-  assert.equal((await admin.put(`/api/t/${acme}/patches/policy`, { enabled: true, at: '25:00' })).status, 400);
+test('patch profiles: the window opens, the server sends what passes the rules, the agent installs', async () => {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const now = new Date();
-  const at = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const t = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const win = { days: [now.getDay()], from: t(new Date(now - 60_000)), to: t(new Date(+now + 3600_000)), tz };
+  assert.equal((await admin.post('/api/patches/profiles', { name: 'x', targets: {}, window: win })).status, 400, 'needs who it covers');
+  assert.equal((await admin.post('/api/patches/profiles', { name: 'x', targets: { all: true }, window: { ...win, days: [] } })).status, 400);
+  assert.equal((await admin.post('/api/patches/profiles', { name: 'x', targets: { all: true }, window: { ...win, tz: 'Mars/Base' } })).status, 400);
   // Fresh state for the stand-in, so there is something to install.
   fs.writeFileSync(path.join(tmp, 'patch-state.json'), JSON.stringify({ installed: [] }));
-  const p = await admin.put(`/api/t/${acme}/patches/policy`, { enabled: true, days: [now.getDay()], at, categories: ['security'], apps: false, reboot: 'never' });
-  assert.equal(p.status, 200, JSON.stringify(p.data));
-  const job = await waitFor(async () => (await admin.get(`/api/t/${acme}/patches`)).data.jobs.find((j) => j.kind === 'auto' && j.finishedAt), 90_000);
-  assert.equal(job.requestedBy, 'schedule');
+  await admin.post(`/api/t/${acme}/patches/scan`, { nodeIds: [pc.id] });
+  await waitFor(async () => (await admin.get(`/api/t/${acme}/patches`)).data.jobs.find((j) => j.kind === 'scan' && j.finishedAt && j.createdAt >= +now), 30_000);
+  // A profile that blocks one update by name; workstations only, so it covers this PC.
+  const servers = (await admin.post('/api/patches/profiles', { name: 'Servers', priority: 10, targets: { all: true, types: ['server'] }, window: win, install: { categories: ['security'], apps: false } })).data;
+  const pcs = (await admin.post('/api/patches/profiles', { name: 'Workstations', priority: 20, targets: { customers: [acme], types: ['pc'] }, window: win,
+    install: { categories: ['security', 'definitions'], apps: false }, approval: { deferDays: 0, block: '2267602' }, reboot: 'never' })).data;
+  assert.equal(pcs.approval.block[0], '2267602');
+  const list = (await admin.get('/api/patches/profiles')).data;
+  assert.deepEqual(list.profiles.map((x) => [x.name, x.devices]), [['Servers', 0], ['Workstations', 1]]);
+  assert.equal((await dev()).profile.name, 'Workstations');
+  const pv = (await admin.get(`/api/patches/profiles/${pcs.id}/preview`)).data;
+  assert.equal(pv.devices[0].install.length, 1);
+  assert.equal(pv.devices[0].held[0].why, 'blocked');
+  app.patches.profileTick();
+  app.patches.profileTick(); // once per window
+  const job = await waitFor(async () => (await admin.get(`/api/t/${acme}/patches`)).data.jobs.find((j) => j.kind === 'auto' && j.finishedAt), 30_000);
+  assert.equal(job.requestedBy, 'profile: Workstations');
   assert.deepEqual(job.request.os, ['upd-sec-1']);
   assert.equal(job.status, 'success');
+  assert.equal((await admin.get(`/api/t/${acme}/patches`)).data.jobs.filter((j) => j.kind === 'auto').length, 1);
+  // Waiting 60 days after release holds back everything released lately.
+  fs.writeFileSync(path.join(tmp, 'patch-state.json'), JSON.stringify({ installed: [] }));
+  const t1 = Date.now();
+  await admin.post(`/api/t/${acme}/patches/scan`, { nodeIds: [pc.id] });
+  await waitFor(async () => (await admin.get(`/api/t/${acme}/patches`)).data.jobs.find((j) => j.kind === 'scan' && j.finishedAt && j.createdAt >= t1), 30_000);
+  await admin.patch(`/api/patches/profiles/${pcs.id}`, { approval: { deferDays: 60, block: [] } });
+  const held = (await admin.get(`/api/patches/profiles/${pcs.id}/preview`)).data.devices[0];
+  assert.deepEqual(held.install, []);
+  assert.ok(held.held.every((x) => x.why === 'waiting 60 days after release'));
+  // Excluding the PC hands it to nobody.
+  await admin.patch(`/api/patches/profiles/${pcs.id}`, { targets: { customers: [acme], types: ['pc'], exclude: [pc.id] } });
+  assert.equal((await dev()).profile, null);
   const all = (await admin.get('/api/provider/patches'));
   assert.equal(all.status, 200);
   const row = (await admin.get('/api/provider/devices')).data.devices.find((d) => d.name === 'front-desk');
   assert.equal(typeof row.patches.os, 'number', 'Devices page shows patch counts');
   assert.ok(row.patches.scannedAt);
   assert.equal(typeof row.rebootPending, 'boolean');
+  void servers;
 });
+
+test('patch profiles: windows past midnight; an offline computer\'s install is dropped when the window closes', async () => {
+  const W = { days: [1], from: '22:00', to: '04:00', tz: 'America/New_York' };
+  const at = (s) => Date.parse(s); // times in UTC; New York is UTC-5 in winter
+  assert.equal(app.patches.openWindow(W, at('2026-12-28T22:30:00-05:00')), '2026-12-28', 'Monday night');
+  assert.equal(app.patches.openWindow(W, at('2026-12-29T03:59:00-05:00')), '2026-12-28', 'still Monday\'s window early Tuesday');
+  assert.equal(app.patches.openWindow(W, at('2026-12-29T04:00:00-05:00')), null);
+  assert.equal(app.patches.openWindow(W, at('2026-12-29T23:00:00-05:00')), null, 'not Tuesday');
+  // A queued automatic job from a window that has closed becomes "missed".
+  const prof = app.db.get("SELECT id FROM patch_profiles WHERE name = 'Workstations'").id;
+  app.db.run("INSERT INTO patch_profile_runs (profile_id, win_key, started_at) VALUES (?, '2000-01-01', 0)", prof);
+  app.db.run(`INSERT INTO patch_jobs (id, tenant_id, node_id, node_name, kind, status, request, requested_by, created_at) VALUES ('pjb_old', ?, NULL, 'gone', 'auto', 'queued', ?, 'profile: Workstations', 0)`,
+    acme, JSON.stringify({ profileId: prof, window: '2000-01-01', os: ['x'] }));
+  app.patches.profileTick();
+  assert.equal(app.db.get("SELECT status FROM patch_jobs WHERE id = 'pjb_old'").status, 'missed');
+  assert.equal(app.db.get("SELECT ended FROM patch_profile_runs WHERE profile_id = ? AND win_key = '2000-01-01'", prof).ended, 1);
+});
+

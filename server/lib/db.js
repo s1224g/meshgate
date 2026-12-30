@@ -1091,6 +1091,32 @@ CREATE TABLE IF NOT EXISTS script_meta (script_id TEXT PRIMARY KEY, category TEX
 CREATE TABLE IF NOT EXISTS script_policy_args (policy_id TEXT PRIMARY KEY, args TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS script_run_args (run_id TEXT PRIMARY KEY, args TEXT NOT NULL DEFAULT '');
 
+-- Patch profiles (server/patches.js): who they cover, a maintenance window, what to install, approval rules.
+-- A device follows the first matching profile that is on (lowest priority number first).
+CREATE TABLE IF NOT EXISTS patch_profiles (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  priority INTEGER NOT NULL DEFAULT 100,
+  targets TEXT NOT NULL,                     -- { all, customers: [], types: ['server','pc'], include: [node], exclude: [node] }
+  win TEXT NOT NULL,                         -- { days: [0..6], from: '01:00', to: '05:00', tz }
+  install TEXT NOT NULL,                     -- { categories: [], apps: bool }
+  approval TEXT NOT NULL DEFAULT '{}',       -- { deferDays, block: ['KB5034441', 'Feature update', 'Google.Chrome'] }
+  reboot TEXT NOT NULL DEFAULT 'if_needed',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+-- Each maintenance window a profile has started (so it starts once), and whether its leftovers were dropped.
+CREATE TABLE IF NOT EXISTS patch_profile_runs (
+  profile_id TEXT NOT NULL,
+  win_key TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  queued INTEGER NOT NULL DEFAULT 0,
+  ended INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (profile_id, win_key)
+);
+
 CREATE TABLE IF NOT EXISTS patch_jobs (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
