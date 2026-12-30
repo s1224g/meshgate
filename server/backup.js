@@ -612,16 +612,19 @@ function install(deps) {
       const c = storageConfig();
       if (!c && !localDir) return null;
       const t0 = Date.now(), key = `_meshgate-health/${crypto.randomBytes(6).toString('hex')}`;
-      let error = '';
+      let error = '', step = 'connecting';
       try {
         const st = storage();
         const payload = Buffer.from(`meshgate storage check ${t0}`);
+        step = 'writing a test file';
         await st.put(key, require('node:stream').Readable.from([payload]), payload.length);
+        step = 'reading it back';
         const got = await st.get(key);
         const chunks = []; for await (const ch of got.stream) chunks.push(ch);
         if (!Buffer.concat(chunks).equals(payload)) throw new Error('read back different data');
+        step = 'deleting it';
         await st.del(key);
-      } catch (e) { error = String(e.message || e).slice(0, 300); }
+      } catch (e) { error = `${String(e.message || e).slice(0, 300)} (while ${step})`; }
       const h = { ok: !error, at: U.now(), ms: Date.now() - t0, error, kind: c ? 's3' : 'disk', target: c ? `${c.endpoint}/${c.bucket}` : 'server disk' };
       if (h.ok) h.lastOkAt = h.at; else h.lastOkAt = health()?.lastOkAt || null;
       putSetting('backup_storage_health', JSON.stringify(h));
