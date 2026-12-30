@@ -216,6 +216,14 @@ Admin → **Automation** → Scripts.
   - **Where**: customers (or all), then **only** some device types (Windows servers, workstations, Macs, Linux) and **except** chosen devices; or devices one by one.
 From a device: device page → **Scripts**, or **Actions ▾ → Run a script…**.`),
 
+  A('device-commands', 'Device commands (Actions ▾)', 'staff', 'device commands actions task manager processes end task service manager command prompt powershell file transfer event viewer registry webroot restart shutdown software inventory install', `
+**Actions ▾** on any device, in the **Devices** list, a customer's Devices tab or the device page, has every command for it:
+- **Software**: software inventory, install software (from the repository), run a script, **Install Webroot**.
+- **Tools**: service manager, **task manager** (running programs with CPU, memory and user; **End task**), Command Prompt, PowerShell (Terminal on Linux and Mac).
+- **Files and logs**: file transfer, event viewer, registry editor.
+- **Power**: restart, shut down, Safe Mode with Networking, cancel a pending restart.
+**Install Webroot** (Windows): enter the customer's Webroot site keycode once (from the Webroot console); it's saved for that customer, so their other computers use it too. It downloads Webroot SecureAnywhere from Webroot and installs it silently; if it's already there, nothing changes. The result shows in the device's Scripts.`),
+
   A('patches', 'Patch management', 'staff', 'patch patches windows update updates winget apps install scan reboot policy schedule security critical profile profiles maintenance window approval block defer rules', `
 **Patch Management** in the left menu (all customers) or a customer's **Patches** tab.
 - **Overview**: the share of Windows devices fully patched, a donut per device type, tiles (devices missing critical patches, missing OS patches, pending reboot, missing software updates, failed and available OS patches; click one to see those devices), the top vulnerable devices and the top missing OS patches (click a patch to install it on every device missing it). The filter chips (customers, device types, online/offline, classifications) apply to the Overview and Devices tabs.

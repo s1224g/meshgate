@@ -13,7 +13,7 @@ const isWindows = (os) => /windows/i.test(os || '');
 const psq = (s) => `'${String(s).replace(/'/g, "''")}'`;
 const shq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
-const NAMES = { software: 'Software inventory', services: 'Services list' };
+const NAMES = { software: 'Software inventory', services: 'Services list', processes: 'Task Manager' };
 const CONSOLE = { powershell: 'PowerShell console', cmd: 'CMD console', bash: 'Bash console' };
 
 const WIN_SOFTWARE = `$ErrorActionPreference = 'SilentlyContinue'
@@ -35,6 +35,46 @@ const NIX_SERVICES = `echo '${MARK}units'
 systemctl list-units --type=service --all --no-legend --plain --no-pager 2>/dev/null
 echo '${MARK}files'
 systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null`;
+
+// Task Manager: running programs with CPU (sampled over a second), memory and user.
+const WIN_PROCESSES = `$ErrorActionPreference = 'SilentlyContinue'
+$cores = [Environment]::ProcessorCount
+$t0 = @{}; foreach ($x in Get-Process) { $t0[$x.Id] = $x.TotalProcessorTime.TotalSeconds }
+Start-Sleep -Milliseconds 1000
+$list = @(Get-Process -IncludeUserName | ForEach-Object {
+  $cpu = if ($t0.ContainsKey($_.Id) -and $_.TotalProcessorTime) { [math]::Round((($_.TotalProcessorTime.TotalSeconds - $t0[$_.Id]) / $cores) * 100, 1) } else { 0 }
+  [pscustomobject]@{ i = $_.Id; n = [string]$_.ProcessName; d = [string]$_.Description; c = $cpu; m = [int64]$_.WorkingSet64; u = [string]$_.UserName; s = [int]$_.SessionId } })
+$os = Get-CimInstance Win32_OperatingSystem
+'${MARK}' + (ConvertTo-Json -InputObject @{ p = $list; total = [int64]$os.TotalVisibleMemorySize * 1024; free = [int64]$os.FreePhysicalMemory * 1024 } -Compress -Depth 3)`;
+const NIX_PROCESSES = `echo '${MARK}'
+ps -eo pid=,pcpu=,rss=,user=,comm= 2>/dev/null`;
+function killScript(win, pid, name) {
+  if (win) return { shell: 'powershell', body: `$ErrorActionPreference = 'Stop'
+$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue
+if (-not $p) { Write-Output 'It had already ended.'; exit 0 }
+if ($p.ProcessName -ne ${psq(name)}) { Write-Output "Process ${pid} is now $($p.ProcessName), not ${name.replace(/["`$]/g, '')}: left alone."; exit 1 }
+Stop-Process -Id ${pid} -Force
+Write-Output 'Ended ${name.replace(/'/g, '')} (${pid}).'` };
+  return { shell: 'bash', body: `if ! kill -0 ${pid} 2>/dev/null; then echo 'It had already ended.'; exit 0; fi
+if [ "$(ps -o comm= -p ${pid})" != ${shq(name)} ]; then echo 'That process ID now belongs to another program: left alone.'; exit 1; fi
+kill -9 ${pid} && echo 'Ended ${name.replace(/'/g, '')} (${pid}).'` };
+}
+// Webroot SecureAnywhere: Webroot's installer, run silently with the customer's keycode.
+const WEBROOT_KEY = /^[A-Z0-9]{4}(-[A-Z0-9]{4}){4}$/;
+function webrootScript(keycode) {
+  return `$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+if (Get-Service -Name WRSVC -ErrorAction SilentlyContinue) { Write-Output 'Webroot is already installed here.'; exit 0 }
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$f = Join-Path $env:TEMP 'wsasme.exe'
+Invoke-WebRequest -Uri 'https://anywhere.webrootcloudav.com/zerol/wsasme.exe' -OutFile $f -UseBasicParsing
+$p = Start-Process -FilePath $f -ArgumentList '/key=${keycode}', '/silent' -Wait -PassThru
+foreach ($i in 1..12) { if (Get-Service -Name WRSVC -ErrorAction SilentlyContinue) { break }; Start-Sleep -Seconds 5 }
+Remove-Item $f -Force -ErrorAction SilentlyContinue
+if (Get-Service -Name WRSVC -ErrorAction SilentlyContinue) { Write-Output 'Webroot SecureAnywhere is installed and running.'; exit 0 }
+Write-Output "The Webroot installer finished (exit code $($p.ExitCode)) but its service isn't running yet."
+exit 1`;
+}
 
 // Kinds of service changes, per system.
 const WIN_SVC = { start: (n) => `Start-Service -Name ${psq(n)}`, stop: (n) => `Stop-Service -Name ${psq(n)} -Force`, restart: (n) => `Restart-Service -Name ${psq(n)} -Force`,
@@ -100,6 +140,17 @@ function parse(kind, win, output) {
     }
     for (const [name, st] of enabled) if (!rows.has(name) && !name.includes('@')) rows.set(name, { name, display: name, state: 'stopped', startup: st === 'enabled' ? 'automatic' : st === 'disabled' || st === 'masked' ? 'disabled' : st, account: '' });
     return [...rows.values()];
+  }
+  if (kind === 'processes') {
+    if (win) {
+      const j = json(rest);
+      const list = Array.isArray(j.p) ? j.p : j.p ? [j.p] : [];
+      const rows = list.filter(Boolean).map((x) => ({ pid: x.i, name: x.n, description: x.d || '', cpu: +x.c || 0, memory: +x.m || 0, user: (x.u || '').replace(/^NT AUTHORITY\\/, ''), session: x.s }));
+      rows.meta = { memoryTotal: j.total || null, memoryFree: j.free || null };
+      return rows;
+    }
+    return rest.split('\n').map((l) => l.trim().split(/\s+/)).filter((x) => /^\d+$/.test(x[0] || '')).map(([pid, cpu, rss, user, ...cmd]) =>
+      ({ pid: +pid, name: cmd.join(' '), description: cmd.join(' '), cpu: +cpu || 0, memory: (+rss || 0) * 1024, user: user || '', session: null }));
   }
   return null;
 }
@@ -376,14 +427,54 @@ function install(deps) {
     const pending = db.get("SELECT id FROM script_runs WHERE node_id = ? AND script_name = ? AND status IN ('queued','sent','running') ORDER BY created_at DESC LIMIT 1", d.id, NAMES[p.kind]);
     let rows = null;
     try { rows = last ? parse(p.kind, d.windows, last.output) : null; } catch { rows = null; }
-    return { rows, at: last?.finished_at || null, pendingRunId: pending?.id || null, windows: d.windows, online: d.online };
+    return { rows, meta: rows?.meta || null, at: last?.finished_at || null, pendingRunId: pending?.id || null, windows: d.windows, online: d.online };
   });
   route('POST', '/api/devices/:nid/live/:kind', ({ req, p }) => {
     const u = tech(req);
     if (!NAMES[p.kind]) throw new HttpError(404, 'unknown');
     const d = device(p.nid);
-    const body = p.kind === 'software' ? (d.windows ? WIN_SOFTWARE : NIX_SOFTWARE) : (d.windows ? WIN_SERVICES : NIX_SERVICES);
+    const body = { software: [WIN_SOFTWARE, NIX_SOFTWARE], services: [WIN_SERVICES, NIX_SERVICES], processes: [WIN_PROCESSES, NIX_PROCESSES] }[p.kind][d.windows ? 0 : 1];
     return start(d, u, NAMES[p.kind], d.windows ? 'powershell' : 'bash', body, 3);
+  });
+
+  // Task Manager: end a program (only if that process ID still belongs to it).
+  route('POST', '/api/devices/:nid/process', ({ req, p, body }) => {
+    const u = tech(req);
+    const d = device(p.nid);
+    const pid = Number(body.pid), name = String(body.name || '');
+    if (!Number.isInteger(pid) || pid < 1 || pid > 4294967295) throw bad('that is not a process ID');
+    if (!/^[\w .()+@,:/[\]-]{1,200}$/.test(name)) throw bad('that is not a program name');
+    if (pid <= 4 && d.windows) throw bad('Windows itself can\'t be ended');
+    const s = killScript(d.windows, pid, name);
+    audit(d.tenantId, u.email, 'device.process', `${d.name}: end ${name} (${pid})`);
+    return start(d, u, `Task Manager: end ${name}`, s.shell, s.body, 2);
+  });
+
+  // Webroot: each customer's keycode, and installing it on a Windows computer.
+  const webrootKey = (tid) => db.get('SELECT keycode FROM webroot_keys WHERE tenant_id = ?', tid)?.keycode || '';
+  const mask = (k) => (k ? `${k.slice(0, 4)}-••••-••••-••••-${k.slice(-4)}` : '');
+  route('GET', '/api/devices/:nid/webroot', ({ req, p }) => {
+    tech(req);
+    const d = device(p.nid);
+    const k = webrootKey(d.tenantId);
+    return { windows: d.windows, hasKey: !!k, keycode: mask(k), customer: d.customer };
+  });
+  route('POST', '/api/devices/:nid/webroot', ({ req, p, body }) => {
+    const u = tech(req);
+    const d = device(p.nid);
+    if (!d.windows) throw bad('Install Webroot is for Windows computers (on a Mac, Webroot needs someone at the computer)');
+    let k = webrootKey(d.tenantId);
+    if (body.keycode) {
+      const v = String(body.keycode).trim().toUpperCase();
+      if (!WEBROOT_KEY.test(v)) throw bad('a Webroot keycode looks like SA69-AAAA-A783-DE78-XXXX');
+      db.run(`INSERT INTO webroot_keys (tenant_id, keycode, updated_by, updated_at) VALUES (?,?,?,?)
+        ON CONFLICT (tenant_id) DO UPDATE SET keycode = excluded.keycode, updated_by = excluded.updated_by, updated_at = excluded.updated_at`, d.tenantId, v, u.email, U.now());
+      audit(d.tenantId, u.email, 'webroot.keycode', d.customer, `saved ${mask(v)}`);
+      k = v;
+    }
+    if (!k) throw bad(`enter ${d.customer}'s Webroot keycode first`);
+    audit(d.tenantId, u.email, 'device.webroot', `${d.name}: install Webroot`);
+    return start(d, u, 'Install Webroot', 'powershell', webrootScript(k), 15);
   });
 
   // Start, stop, restart a service or change how it starts.
