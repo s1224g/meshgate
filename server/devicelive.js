@@ -13,7 +13,7 @@ const isWindows = (os) => /windows/i.test(os || '');
 const psq = (s) => `'${String(s).replace(/'/g, "''")}'`;
 const shq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
-const NAMES = { software: 'Software inventory', services: 'Services list', processes: 'Task Manager' };
+const NAMES = { software: 'Software inventory', services: 'Services list', processes: 'Task Manager', system: 'System details' };
 const CONSOLE = { powershell: 'PowerShell console', cmd: 'CMD console', bash: 'Bash console' };
 
 const WIN_SOFTWARE = `$ErrorActionPreference = 'SilentlyContinue'
@@ -75,6 +75,98 @@ if (Get-Service -Name WRSVC -ErrorAction SilentlyContinue) { Write-Output 'Webro
 Write-Output "The Webroot installer finished (exit code $($p.ExitCode)) but its service isn't running yet."
 exit 1`;
 }
+
+// System details: hardware, disks, OS & security (the Hardware, Disks and OS & Security tabs). One script, read by Windows itself.
+const WIN_SYSTEM = `$ErrorActionPreference = 'SilentlyContinue'
+$cs = Get-CimInstance Win32_ComputerSystem; $bios = Get-CimInstance Win32_BIOS; $os = Get-CimInstance Win32_OperatingSystem
+$cpu = @(Get-CimInstance Win32_Processor)
+$hw = [ordered]@{
+  vendor = [string]$cs.Manufacturer; model = [string]$cs.Model; serial = [string]$bios.SerialNumber
+  bios = [string]$bios.SMBIOSBIOSVersion; biosMaker = [string]$bios.Manufacturer; biosDate = $(if ($bios.ReleaseDate) { $bios.ReleaseDate.ToString('yyyy-MM-dd') } else { '' })
+  cpu = [string]($cpu | Select-Object -First 1).Name; sockets = $cpu.Count
+  cores = [int](($cpu | Measure-Object -Property NumberOfCores -Sum).Sum); threads = [int](($cpu | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum)
+  memory = [int64]$cs.TotalPhysicalMemory
+  dimms = @(Get-CimInstance Win32_PhysicalMemory | ForEach-Object { [ordered]@{ slot = [string]$_.DeviceLocator; size = [int64]$_.Capacity; speed = [int]$_.Speed; maker = ([string]$_.Manufacturer).Trim(); part = ([string]$_.PartNumber).Trim() } })
+  nics = @(Get-CimInstance Win32_NetworkAdapter -Filter 'PhysicalAdapter=True' | Where-Object { $_.MACAddress } | ForEach-Object { [ordered]@{ name = [string]$_.NetConnectionID; adapter = [string]$_.Name; mac = [string]$_.MACAddress; up = ($_.NetConnectionStatus -eq 2); speed = [int64]$_.Speed } })
+}
+# Disks: each physical disk, its type, its drives (with BitLocker) and space.
+$phys = @{}; foreach ($p in @(Get-PhysicalDisk)) { $phys[[string]$p.DeviceId] = $p }
+$bl = @{}; foreach ($b in @(Get-BitLockerVolume)) { $bl[[string]$b.MountPoint] = $b }
+$disks = @(Get-Disk | Sort-Object Number | ForEach-Object {
+  $d = $_; $p = $phys[[string]$d.Number]
+  $type = $(if ($p) { [string]$p.MediaType } else { '' })
+  if ($type -eq 'Unspecified' -or -not $type) { $type = $(if ($p -and [string]$p.BusType -eq 'NVMe') { 'SSD' } else { '' }) }
+  $drives = @(Get-Partition -DiskNumber $d.Number | Where-Object { $_.DriveLetter } | ForEach-Object {
+    $v = Get-Volume -DriveLetter $_.DriveLetter; $m = "$($_.DriveLetter):"; $b = $bl[$m]
+    $blo = $null
+    if ($b) { $blo = [ordered]@{ on = ([string]$b.ProtectionStatus -eq 'On'); status = [string]$b.VolumeStatus; percent = [int]$b.EncryptionPercentage; method = [string]$b.EncryptionMethod } }
+    [ordered]@{ letter = $m; label = [string]$v.FileSystemLabel; fs = [string]$v.FileSystem; size = [int64]$v.Size; free = [int64]$v.SizeRemaining; bitlocker = $blo } })
+  [ordered]@{ number = [int]$d.Number; name = [string]$d.FriendlyName; type = $type; bus = $(if ($p) { [string]$p.BusType } else { [string]$d.BusType }); size = [int64]$d.Size
+    health = [string]$d.HealthStatus; style = [string]$d.PartitionStyle; drives = $drives } })
+# The product key Windows was installed with, decoded from the registry.
+function KeyFrom($id) {
+  if (-not $id -or $id.Length -lt 67) { return '' }
+  $k = $id[52..66]; $win8 = [int]([math]::Floor($k[14] / 6)) -band 1; $k[14] = ($k[14] -band 0xF7) -bor (($win8 -band 2) * 4)
+  $chars = 'BCDFGHJKMPQRTVWXY2346789'; $out = ''; $last = 0
+  for ($i = 24; $i -ge 0; $i--) {
+    $cur = 0
+    for ($j = 14; $j -ge 0; $j--) { $cur = $cur * 256 + $k[$j]; $k[$j] = [byte][math]::Floor($cur / 24); $cur = $cur % 24 }
+    $out = $chars[$cur] + $out; $last = $cur
+  }
+  if ($win8 -eq 1) { $rest = $out.Substring(1); if ($last -eq 0) { $out = 'N' + $rest } else { $out = $rest.Insert($last, 'N') } }
+  ($out.Substring(0,5), $out.Substring(5,5), $out.Substring(10,5), $out.Substring(15,5), $out.Substring(20,5)) -join '-'
+}
+$nt = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'
+$lic = @(Get-CimInstance SoftwareLicensingProduct -Filter 'PartialProductKey IS NOT NULL')
+$winLic = $lic | Where-Object { $_.ApplicationID -eq '55c92734-d682-4d71-983e-d6ec3f16059f' } | Select-Object -First 1
+$officeKeys = @($lic | Where-Object { $_.Name -match 'Office' } | ForEach-Object { [ordered]@{ name = [string]$_.Name; partial = [string]$_.PartialProductKey; status = [int]$_.LicenseStatus } })
+$office = @(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' |
+  Where-Object { $_.DisplayName -match '^Microsoft (365|Office)' -and $_.DisplayName -notmatch 'Language|Proofing|MUI|Shared|Tools|Visio|Project|Click-to-Run' } |
+  ForEach-Object { [ordered]@{ name = [string]$_.DisplayName; version = [string]$_.DisplayVersion } } | Sort-Object -Property name -Unique)
+$c2r = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Office\\ClickToRun\\Configuration'
+# Security Center (workstations): on/off and up to date from productState.
+function SecState($s) { $h = '{0:x6}' -f [int]$s; [ordered]@{ on = @('10','11') -contains $h.Substring(2,2); current = ($h.Substring(4,2) -eq '00') } }
+$sc = @{}
+foreach ($cls in 'AntiVirusProduct', 'AntiSpywareProduct', 'FirewallProduct') {
+  $sc[$cls] = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName $cls | ForEach-Object { $st = SecState $_.productState; [ordered]@{ name = [string]$_.displayName; on = $st.on; current = $st.current } })
+}
+$mp = Get-MpComputerStatus
+$def = $null
+if ($mp) { $def = [ordered]@{ av = [bool]$mp.AntivirusEnabled; spyware = [bool]$mp.AntispywareEnabled; realtime = [bool]$mp.RealTimeProtectionEnabled; sigAge = [int]$mp.AntivirusSignatureAge } }
+$osInfo = [ordered]@{
+  caption = [string]$os.Caption; version = [string]$os.Version; build = [string]$os.BuildNumber; ubr = [int]$nt.UBR
+  release = [string]$(if ($nt.DisplayVersion) { $nt.DisplayVersion } else { $nt.ReleaseId })
+  arch = [string]$os.OSArchitecture; edition = [string]$nt.EditionID
+  installed = $(if ($os.InstallDate) { $os.InstallDate.ToString('yyyy-MM-dd') } else { '' })
+  oemKey = [string](Get-CimInstance SoftwareLicensingService).OA3xOriginalProductKey; installedKey = (KeyFrom $nt.DigitalProductId)
+  partialKey = [string]$winLic.PartialProductKey; activated = ($winLic.LicenseStatus -eq 1); licenseDesc = [string]$winLic.Description
+  office = $office; officeC2R = [ordered]@{ version = [string]$c2r.VersionToReport; products = [string]$c2r.ProductReleaseIds; channel = [string]$c2r.UpdateChannel }; officeKeys = $officeKeys
+  antivirus = $sc['AntiVirusProduct']; antispyware = $sc['AntiSpywareProduct']; firewallProducts = $sc['FirewallProduct']
+  firewall = @(Get-NetFirewallProfile | ForEach-Object { [ordered]@{ name = [string]$_.Name; on = [bool]$_.Enabled } })
+  defender = $def
+}
+'${MARK}' + (ConvertTo-Json -InputObject ([ordered]@{ hardware = $hw; disks = $disks; os = $osInfo }) -Compress -Depth 6)
+`;
+const NIX_SYSTEM = `r() { cat "/sys/class/dmi/id/$1" 2>/dev/null | head -1; }
+echo '${MARK}'
+echo "vendor=$(r sys_vendor)"; echo "model=$(r product_name)"; echo "serial=$(r product_serial)"; echo "bios=$(r bios_version)"; echo "biosMaker=$(r bios_vendor)"; echo "biosDate=$(r bios_date)"
+echo "cpu=$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed 's/^ //')"; echo "threads=$(nproc 2>/dev/null)"
+echo "memory=$(awk '/MemTotal/ {print $2*1024}' /proc/meminfo 2>/dev/null)"
+for n in /sys/class/net/*; do b=$(basename "$n"); [ "$b" = lo ] && continue; [ -e "$n/device" ] || continue; echo "nic=$b|$(cat "$n/address")|$(cat "$n/operstate")"; done
+. /etc/os-release 2>/dev/null; echo "os=$PRETTY_NAME"; echo "kernel=$(uname -r)"; echo "arch=$(uname -m)"
+echo '${MARK}disks'
+lsblk -b -P -o NAME,TYPE,SIZE,ROTA,MOUNTPOINT,FSTYPE,MODEL,PKNAME 2>/dev/null
+echo '${MARK}df'
+df -B1 -P 2>/dev/null | tail -n +2
+echo '${MARK}fw'
+(command -v ufw >/dev/null && ufw status 2>/dev/null | head -1) || (command -v firewall-cmd >/dev/null && firewall-cmd --state 2>/dev/null) || true
+`;
+// MDM → Decrypt: turn BitLocker off on every encrypted drive (Windows decrypts in the background; it can take hours).
+const BITLOCKER_OFF = `$ErrorActionPreference = 'Stop'
+$v = @(Get-BitLockerVolume | Where-Object { $_.VolumeStatus -ne 'FullyDecrypted' })
+if (-not $v.Count) { Write-Output 'Nothing to decrypt: no drive is encrypted with BitLocker.'; exit 0 }
+foreach ($x in $v) { Disable-BitLocker -MountPoint $x.MountPoint | Out-Null; Write-Output "$($x.MountPoint) decrypting (was $($x.VolumeStatus), $($x.EncryptionPercentage)% encrypted)" }
+Write-Output 'Windows decrypts in the background; the computer can be used meanwhile.'`;
 
 // Kinds of service changes, per system.
 const WIN_SVC = { start: (n) => `Start-Service -Name ${psq(n)}`, stop: (n) => `Stop-Service -Name ${psq(n)} -Force`, restart: (n) => `Restart-Service -Name ${psq(n)} -Force`,
@@ -141,6 +233,7 @@ function parse(kind, win, output) {
     for (const [name, st] of enabled) if (!rows.has(name) && !name.includes('@')) rows.set(name, { name, display: name, state: 'stopped', startup: st === 'enabled' ? 'automatic' : st === 'disabled' || st === 'masked' ? 'disabled' : st, account: '' });
     return [...rows.values()];
   }
+  if (kind === 'system') return parseSystem(win, rest);
   if (kind === 'processes') {
     if (win) {
       const j = json(rest);
@@ -153,6 +246,42 @@ function parse(kind, win, output) {
       ({ pid: +pid, name: cmd.join(' '), description: cmd.join(' '), cpu: +cpu || 0, memory: (+rss || 0) * 1024, user: user || '', session: null }));
   }
   return null;
+}
+
+// System details → { hardware, disks, os } in one shape for Windows and Linux.
+function parseSystem(win, rest) {
+  const arr = (x) => (Array.isArray(x) ? x : x ? [x] : []);
+  if (win) {
+    const j = json(rest);
+    const hw = j.hardware || {}, o = j.os || {};
+    return {
+      hardware: { ...hw, dimms: arr(hw.dimms), nics: arr(hw.nics) },
+      disks: arr(j.disks).map((d) => ({ ...d, drives: arr(d.drives) })),
+      os: { ...o, office: arr(o.office), officeKeys: arr(o.officeKeys), antivirus: arr(o.antivirus), antispyware: arr(o.antispyware), firewallProducts: arr(o.firewallProducts), firewall: arr(o.firewall) },
+    };
+  }
+  const [head = '', disksTxt = '', dfTxt = '', fwTxt = ''] = rest.split(new RegExp(`${MARK}(?:disks|df|fw)`));
+  const kv = {}, nics = [];
+  for (const l of head.split('\n')) {
+    const i = l.indexOf('=');
+    if (i < 1) continue;
+    const k = l.slice(0, i), v = l.slice(i + 1).trim();
+    if (k === 'nic') { const [name, mac, st] = v.split('|'); nics.push({ name, adapter: name, mac: (mac || '').toUpperCase(), up: st === 'up' }); } else kv[k] = v;
+  }
+  const df = new Map(dfTxt.trim().split('\n').map((l) => l.trim().split(/\s+/)).filter((p) => p.length >= 6).map((p) => [p[5], { size: +p[1], free: +p[3] }]));
+  const rows = disksTxt.trim().split('\n').map((l) => Object.fromEntries([...l.matchAll(/(\w+)="([^"]*)"/g)].map((m) => [m[1], m[2]]))).filter((x) => x.NAME);
+  const kids = (name) => rows.filter((p) => p.PKNAME === name).flatMap((p) => [p, ...kids(p.NAME)]);
+  const disks = rows.filter((x) => x.TYPE === 'disk' && +x.SIZE > 0).map((d, i) => ({
+    number: i, name: d.MODEL || d.NAME, type: d.ROTA === '0' ? 'SSD' : 'HDD', bus: '', size: +d.SIZE || 0, health: '', style: '',
+    drives: [d, ...kids(d.NAME)].filter((p) => p.MOUNTPOINT && p.MOUNTPOINT !== '[SWAP]').map((p) => ({ letter: p.MOUNTPOINT, label: p.NAME, fs: p.FSTYPE, size: df.get(p.MOUNTPOINT)?.size || +p.SIZE || 0, free: df.get(p.MOUNTPOINT)?.free ?? null, bitlocker: null })),
+  }));
+  const fw = fwTxt.trim();
+  return {
+    hardware: { vendor: kv.vendor || '', model: kv.model || '', serial: kv.serial || '', bios: kv.bios || '', biosMaker: kv.biosMaker || '', biosDate: kv.biosDate || '', cpu: kv.cpu || '', threads: +kv.threads || null, cores: null, sockets: null, memory: +kv.memory || null, dimms: [], nics },
+    disks,
+    os: { caption: kv.os || '', version: kv.kernel || '', build: '', release: '', arch: kv.arch || '', edition: '', office: [], officeKeys: [], antivirus: [], antispyware: [], firewallProducts: [],
+      firewall: fw ? [{ name: 'Firewall', on: /active|running/i.test(fw) && !/inactive|not running/i.test(fw) }] : [] },
+  };
 }
 
 // ---------- files, event viewer, registry ----------
@@ -433,7 +562,7 @@ function install(deps) {
     const u = tech(req);
     if (!NAMES[p.kind]) throw new HttpError(404, 'unknown');
     const d = device(p.nid);
-    const body = { software: [WIN_SOFTWARE, NIX_SOFTWARE], services: [WIN_SERVICES, NIX_SERVICES], processes: [WIN_PROCESSES, NIX_PROCESSES] }[p.kind][d.windows ? 0 : 1];
+    const body = { software: [WIN_SOFTWARE, NIX_SOFTWARE], services: [WIN_SERVICES, NIX_SERVICES], processes: [WIN_PROCESSES, NIX_PROCESSES], system: [WIN_SYSTEM, NIX_SYSTEM] }[p.kind][d.windows ? 0 : 1];
     return start(d, u, NAMES[p.kind], d.windows ? 'powershell' : 'bash', body, 3);
   });
 
@@ -448,6 +577,15 @@ function install(deps) {
     const s = killScript(d.windows, pid, name);
     audit(d.tenantId, u.email, 'device.process', `${d.name}: end ${name} (${pid})`);
     return start(d, u, `Task Manager: end ${name}`, s.shell, s.body, 2);
+  });
+
+  // MDM: decrypt (turn BitLocker off).
+  route('POST', '/api/devices/:nid/decrypt', ({ req, p }) => {
+    const u = tech(req);
+    const d = device(p.nid);
+    if (!d.windows) throw bad('Decrypt turns BitLocker off: it is for Windows computers');
+    audit(d.tenantId, u.email, 'device.decrypt', `${d.name}: turn BitLocker off`);
+    return start(d, u, 'Decrypt (turn BitLocker off)', 'powershell', BITLOCKER_OFF, 5);
   });
 
   // Webroot: each customer's keycode, and installing it on a Windows computer.
@@ -648,4 +786,4 @@ function install(deps) {
   });
 }
 
-module.exports = { install, parse, consoleScript, serviceScript, opScript, parseOp, transferScript, regLiteral, MARK, MARKJ };
+module.exports = { install, parse, parseSystem, consoleScript, serviceScript, opScript, parseOp, transferScript, regLiteral, MARK, MARKJ };

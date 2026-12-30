@@ -1383,3 +1383,17 @@ th.sortable.on .sort-arrow { opacity: 1; }
 .bdl-order { display: flex; flex-direction: column; gap: 4px; }
 .bdl-row { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
 .bdl-n { width: 22px; height: 22px; border-radius: 11px; background: var(--soft, #eef1f5); display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; }
+/* Disks tab */
+.dk-bar { height: 8px; border-radius: 4px; background: var(--soft, #eef1f5); overflow: hidden; }
+.dk-bar > div { height: 100%; background: #2f7bd8; }
+.dk-bar > div.warn { background: #e0a100; }
+.dk-bar > div.bad { background: #d64545; }
+/* Attachments: folders */
+.fl-crumbs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: 0 0 12px; font-size: 15px; }
+.fl-folder-acts { margin-left: auto; display: flex; gap: 6px; }
+.fl-folders { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.fl-folder { display: flex; align-items: center; gap: 10px; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; cursor: pointer; font: inherit; color: var(--ink); }
+.fl-folder:hover { background: var(--soft); }
+.fl-folder-ico { font-size: 26px; }
+.mdm-acts { white-space: nowrap; text-align: right; }
+.mdm-acts .sm { margin-left: 4px; }

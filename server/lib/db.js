@@ -856,6 +856,20 @@ CREATE TABLE IF NOT EXISTS customer_files (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS customer_files_tenant ON customer_files(tenant_id, created_at);
+-- Folders for a customer's attachments (folders can hold folders), and which folder each file is in (none = the top).
+CREATE TABLE IF NOT EXISTS customer_file_folders (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  parent_id TEXT,
+  name TEXT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS customer_file_folders_tenant ON customer_file_folders(tenant_id, parent_id);
+CREATE TABLE IF NOT EXISTS customer_file_in (
+  file_id TEXT PRIMARY KEY REFERENCES customer_files(id) ON DELETE CASCADE,
+  folder_id TEXT NOT NULL REFERENCES customer_file_folders(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS ticket_files (
   id TEXT PRIMARY KEY,
   ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,

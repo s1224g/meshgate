@@ -1,6 +1,6 @@
 'use strict';
 process.removeAllListeners('warning');
-// A customer's Attachments tab: their own files, plus files attached elsewhere for them.
+// A customer's Attachments tab: their own files, in folders.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createApp } = require('../server/app');
@@ -64,20 +64,26 @@ test('upload, list, download, rename, delete; technicians only', async () => {
   assert.equal((await owner.get(`/api/t/${acme}/files`)).data.files.length, 2);
 });
 
-test('attached elsewhere: ticket, documentation and knowledge base files for that customer', async () => {
-  const k = (await owner.post(`/api/t/${acme}/tickets`, { subject: 'Printer jam', body: 'see photo', requesterEmail: 'office@acme.com' })).data;
-  const tf = await owner.post(`/api/tickets/${k.id}/files`, { name: 'jam.png', type: 'image/png', data: PNG.toString('base64') });
-  assert.equal(tf.status, 200, JSON.stringify(tf.data));
-  const art = (await owner.post('/api/kb', { title: 'Acme Wi-Fi', tenantId: acme, body: 'x' })).data;
-  await owner.post(`/api/kb/${art.id}/files`, { name: 'wifi.pdf', data: Buffer.from('%PDF-1.4').toString('base64') });
-  const gart = (await owner.post('/api/kb', { title: 'Global how-to', body: 'x' })).data;
-  await owner.post(`/api/kb/${gart.id}/files`, { name: 'global.pdf', data: Buffer.from('%PDF-1.4').toString('base64') });
-  const el = (await owner.get(`/api/t/${acme}/files`)).data.elsewhere;
-  const by = Object.fromEntries(el.map((f) => [f.name, f]));
-  assert.equal(by['jam.png'].from, 'ticket');
-  assert.match(by['jam.png'].where, /#\d+ Printer jam/);
-  assert.equal(by['jam.png'].link.url, `/api/tickets/${k.id}/files/${by['jam.png'].id}`);
-  assert.equal(by['wifi.pdf'].from, 'knowledge base');
-  assert.ok(!by['global.pdf'], 'global articles are not one customer\'s');
-  assert.equal((await owner.get(`/api/t/${globex}/files`)).data.elsewhere.length, 0);
+test('folders: make, nest, upload into, move files, rename, delete only when empty; no "attached elsewhere"', async () => {
+  const top = (await owner.get(`/api/t/${acme}/files`)).data;
+  assert.equal(top.elsewhere, undefined);
+  assert.equal((await owner.post(`/api/t/${acme}/files/folders`, { name: '  ' })).status, 400);
+  const room = (await owner.post(`/api/t/${acme}/files/folders`, { name: 'Server Room Photos' })).data;
+  assert.equal((await owner.post(`/api/t/${acme}/files/folders`, { name: 'server room photos' })).status, 400, 'no two folders with the same name in one place');
+  const rack = (await owner.post(`/api/t/${acme}/files/folders`, { name: 'Rack', parentId: room.id })).data;
+  assert.equal(rack.parentId, room.id);
+  assert.equal((await owner.post(`/api/t/${globex}/files/folders`, { name: 'x', parentId: room.id })).status, 400, 'another customer\'s folder');
+  const pic = (await owner.post(`/api/t/${acme}/files`, { name: 'rack.png', type: 'image/png', data: PNG.toString('base64'), folderId: rack.id })).data;
+  assert.equal(pic.folderId, rack.id);
+  assert.equal((await owner.del(`/api/t/${acme}/files/folders/${room.id}`)).status, 400, 'not empty');
+  assert.equal((await owner.patch(`/api/t/${acme}/files/folders/${room.id}`, { parentId: rack.id })).status, 400, 'not inside itself');
+  const moved = (await owner.patch(`/api/t/${acme}/files/${pic.id}`, { folderId: room.id })).data;
+  assert.equal(moved.folderId, room.id);
+  assert.equal((await owner.del(`/api/t/${acme}/files/folders/${rack.id}`)).status, 200, 'empty now');
+  assert.equal((await owner.patch(`/api/t/${acme}/files/folders/${room.id}`, { name: 'Server room' })).data.name, 'Server room');
+  const back = (await owner.patch(`/api/t/${acme}/files/${pic.id}`, { folderId: null })).data;
+  assert.equal(back.folderId, null);
+  const all = (await owner.get(`/api/t/${acme}/files`)).data;
+  assert.deepEqual(all.folders.map((f) => f.name), ['Server room']);
+  assert.equal((await acmeAdmin.post(`/api/t/${acme}/files/folders`, { name: 'x' })).status, 403, 'technicians only');
 });

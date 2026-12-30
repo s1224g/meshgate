@@ -216,6 +216,12 @@ Admin → **Automation** → Scripts.
   - **Where**: customers (or all), then **only** some device types (Windows servers, workstations, Macs, Linux) and **except** chosen devices; or devices one by one.
 From a device: device page → **Scripts**, or **Actions ▾ → Run a script…**.`),
 
+  A('device-system', 'Hardware, Disks, OS & Security tabs', 'staff', 'hardware disks bitlocker os security serial model bios processor memory mac address windows key product key office key antivirus firewall ssd', `
+On a device page (technicians), read from the computer itself (press **Refresh**; it reads again by itself when over an hour old):
+- **Hardware**: vendor, model #, serial #, BIOS version and date, processor (cores and threads), memory (and each memory stick), network adapters with MAC addresses.
+- **Disks**: each disk with its number, type (SSD or HDD) and connection (NVMe, SATA, USB), and each drive on it: BitLocker on or off, total, used and free space.
+- **OS & Security**: OS edition and version, the Windows key (the one in the BIOS from the maker, and the installed one), activation, Office version and the last 5 characters of its key (all Windows keeps), antivirus and anti-spyware (name, on or off, up to date), and the Windows Firewall per profile.`),
+
   A('device-commands', 'Device commands (Actions ▾)', 'staff', 'device commands actions task manager processes end task service manager command prompt powershell file transfer event viewer registry webroot restart shutdown software inventory install', `
 **Actions ▾** on any device, in the **Devices** list, a customer's Devices tab or the device page, has every command for it:
 - **Software**: software inventory, install software (from the repository), run a script, **Install Webroot**.
