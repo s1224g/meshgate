@@ -76,6 +76,13 @@ Write-Output "The Webroot installer finished (exit code $($p.ExitCode)) but its 
 exit 1`;
 }
 
+// MDM → Decrypt: turn BitLocker off on every encrypted drive (Windows decrypts in the background; it can take hours).
+const BITLOCKER_OFF = `$ErrorActionPreference = 'Stop'
+$v = @(Get-BitLockerVolume | Where-Object { $_.VolumeStatus -ne 'FullyDecrypted' })
+if (-not $v.Count) { Write-Output 'Nothing to decrypt: no drive is encrypted with BitLocker.'; exit 0 }
+foreach ($x in $v) { Disable-BitLocker -MountPoint $x.MountPoint | Out-Null; Write-Output "$($x.MountPoint) decrypting (was $($x.VolumeStatus), $($x.EncryptionPercentage)% encrypted)" }
+Write-Output 'Windows decrypts in the background; the computer can be used meanwhile.'`;
+
 // Kinds of service changes, per system.
 const WIN_SVC = { start: (n) => `Start-Service -Name ${psq(n)}`, stop: (n) => `Stop-Service -Name ${psq(n)} -Force`, restart: (n) => `Restart-Service -Name ${psq(n)} -Force`,
   auto: (n) => `Set-Service -Name ${psq(n)} -StartupType Automatic`, manual: (n) => `Set-Service -Name ${psq(n)} -StartupType Manual`, disabled: (n) => `Set-Service -Name ${psq(n)} -StartupType Disabled` };
@@ -448,6 +455,15 @@ function install(deps) {
     const s = killScript(d.windows, pid, name);
     audit(d.tenantId, u.email, 'device.process', `${d.name}: end ${name} (${pid})`);
     return start(d, u, `Task Manager: end ${name}`, s.shell, s.body, 2);
+  });
+
+  // MDM: decrypt (turn BitLocker off).
+  route('POST', '/api/devices/:nid/decrypt', ({ req, p }) => {
+    const u = tech(req);
+    const d = device(p.nid);
+    if (!d.windows) throw bad('Decrypt turns BitLocker off: it is for Windows computers');
+    audit(d.tenantId, u.email, 'device.decrypt', `${d.name}: turn BitLocker off`);
+    return start(d, u, 'Decrypt (turn BitLocker off)', 'powershell', BITLOCKER_OFF, 5);
   });
 
   // Webroot: each customer's keycode, and installing it on a Windows computer.

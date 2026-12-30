@@ -1,8 +1,7 @@
 'use strict';
 /*
  * A customer's Attachments: files uploaded for the customer (pictures, PDFs, Word, Excel, anything up to
- * 25 MB), plus a read-only list of the files already attached elsewhere for them (tickets, IT
- * documentation, the customer's knowledge base). Technicians only.
+ * 25 MB), in folders if you like ("Server Room Photos"; folders can hold folders). Technicians only.
  */
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 1000;
@@ -32,23 +31,55 @@ function install(deps) {
     if (!t) throw new HttpError(404, 'customer not found');
     return t;
   };
-  const pub = (f) => ({ id: f.id, name: f.name, type: f.type, size: f.size, image: IMAGE.test(f.type), note: f.note, by: f.uploaded_by, at: f.created_at });
+  const pub = (f) => ({ id: f.id, name: f.name, type: f.type, size: f.size, image: IMAGE.test(f.type), note: f.note, by: f.uploaded_by, at: f.created_at, folderId: f.folder_id || null });
+  const FILE_SQL = 'SELECT f.id, f.name, f.type, f.size, f.note, f.uploaded_by, f.created_at, i.folder_id FROM customer_files f LEFT JOIN customer_file_in i ON i.file_id = f.id';
+  const folderName = (v) => String(v || '').slice(0, 100).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim();
+  const folder = (tid, id) => { const f = id ? db.get('SELECT * FROM customer_file_folders WHERE id = ? AND tenant_id = ?', String(id), tid) : null; if (id && !f) throw bad('that folder is gone'); return f; };
+  const putIn = (fileId, folderId) => { db.run('DELETE FROM customer_file_in WHERE file_id = ?', fileId); if (folderId) db.run('INSERT INTO customer_file_in (file_id, folder_id) VALUES (?,?)', fileId, folderId); };
 
   route('GET', '/api/t/:tid/files', ({ req, p }) => {
     tech(req);
     const t = tenant(p.tid);
-    const files = db.all('SELECT id, name, type, size, note, uploaded_by, created_at FROM customer_files WHERE tenant_id = ? ORDER BY created_at DESC', t.id).map(pub);
-    // Already attached elsewhere for this customer.
-    const other = (rows, from, link) => rows.map((r) => ({ id: r.id, name: r.name, type: r.type, size: r.size, image: IMAGE.test(r.type), by: r.uploaded_by, at: r.created_at, from, where: r.where_, link: link(r) }));
-    const elsewhere = [
-      ...other(db.all(`SELECT f.id, f.name, f.type, f.size, f.uploaded_by, f.created_at, f.internal, t.id AS parent, '#' || t.number || ' ' || t.subject AS where_
-        FROM ticket_files f JOIN tickets t ON t.id = f.ticket_id WHERE t.tenant_id = ?`, t.id), 'ticket', (r) => ({ ticket: r.parent, url: `/api/tickets/${r.parent}/files/${r.id}` })),
-      ...other(db.all(`SELECT f.id, f.name, f.type, f.size, f.uploaded_by, f.created_at, d.id AS parent, d.name AS where_
-        FROM doc_files f JOIN doc_items d ON d.id = f.item_id WHERE d.tenant_id = ?`, t.id), 'documentation', (r) => ({ href: `#/t/${t.id}/docs/${r.parent}`, url: `/api/docs/files/${r.id}` })),
-      ...other(db.all(`SELECT f.id, f.name, f.type, f.size, f.uploaded_by, f.created_at, a.id AS parent, a.title AS where_
-        FROM kb_files f JOIN kb_articles a ON a.id = f.article_id WHERE a.tenant_id = ?`, t.id), 'knowledge base', (r) => ({ kb: r.parent, url: `/api/kb/files/${r.id}` })),
-    ].sort((a, b) => b.at - a.at);
-    return { files, elsewhere };
+    const files = db.all(`${FILE_SQL} WHERE f.tenant_id = ? ORDER BY f.created_at DESC`, t.id).map(pub);
+    const folders = db.all('SELECT id, parent_id, name, created_by, created_at FROM customer_file_folders WHERE tenant_id = ? ORDER BY name COLLATE NOCASE', t.id)
+      .map((f) => ({ id: f.id, parentId: f.parent_id || null, name: f.name, by: f.created_by, at: f.created_at }));
+    return { files, folders };
+  });
+
+  // Folders
+  route('POST', '/api/t/:tid/files/folders', ({ req, p, body }) => {
+    const u = tech(req);
+    const t = tenant(p.tid);
+    const name = folderName(body.name);
+    if (!name) throw bad('give the folder a name, e.g. Server Room Photos');
+    const parent = folder(t.id, body.parentId);
+    if (db.get('SELECT 1 FROM customer_file_folders WHERE tenant_id = ? AND parent_id IS ? AND name = ? COLLATE NOCASE', t.id, parent?.id || null, name)) throw bad(`there is already a folder named ${name} here`);
+    const id = U.id('cff');
+    db.run('INSERT INTO customer_file_folders (id, tenant_id, parent_id, name, created_by, created_at) VALUES (?,?,?,?,?,?)', id, t.id, parent?.id || null, name, u.name || u.email, U.now());
+    audit(t.id, u.email, 'files.folder', name, 'created');
+    return { id, parentId: parent?.id || null, name };
+  });
+  route('PATCH', '/api/t/:tid/files/folders/:id', ({ req, p, body }) => {
+    const u = tech(req);
+    const f = folder(p.tid, p.id);
+    const name = body.name !== undefined ? folderName(body.name) : f.name;
+    if (!name) throw bad('give the folder a name');
+    let parent = f.parent_id;
+    if (body.parentId !== undefined) {
+      parent = body.parentId ? folder(p.tid, body.parentId).id : null;
+      for (let x = parent; x; x = db.get('SELECT parent_id FROM customer_file_folders WHERE id = ?', x)?.parent_id) if (x === f.id) throw bad('a folder can\'t go inside itself');
+    }
+    db.run('UPDATE customer_file_folders SET name = ?, parent_id = ? WHERE id = ?', name, parent, f.id);
+    audit(p.tid, u.email, 'files.folder', f.name, name !== f.name ? `renamed to ${name}` : 'moved');
+    return { id: f.id, parentId: parent, name };
+  });
+  route('DELETE', '/api/t/:tid/files/folders/:id', ({ req, p }) => {
+    const u = tech(req);
+    const f = folder(p.tid, p.id);
+    if (db.get('SELECT 1 FROM customer_file_in WHERE folder_id = ?', f.id) || db.get('SELECT 1 FROM customer_file_folders WHERE parent_id = ?', f.id)) throw bad(`${f.name} isn't empty: move or delete what's in it first`);
+    db.run('DELETE FROM customer_file_folders WHERE id = ?', f.id);
+    audit(p.tid, u.email, 'files.folder', f.name, 'deleted');
+    return { ok: true };
   });
 
   route('POST', '/api/t/:tid/files', ({ req, p, body }) => {
@@ -61,11 +92,13 @@ function install(deps) {
     if (db.get('SELECT COUNT(*) AS c FROM customer_files WHERE tenant_id = ?', t.id).c >= MAX_FILES) throw bad(`a customer holds up to ${MAX_FILES} attachments`);
     const s = sniff(data);
     const type = s || (IMAGE.test(String(body.type)) ? 'application/octet-stream' : String(body.type || '').slice(0, 100));
+    const into = folder(t.id, body.folderId);
     const id = U.id('cfl');
     db.run('INSERT INTO customer_files (id, tenant_id, name, type, size, data, note, uploaded_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
       id, t.id, name, type, data.length, data, String(body.note || '').slice(0, 300), u.name || u.email, U.now());
-    audit(t.id, u.email, 'files.upload', name, `${Math.round(data.length / 1024)} KB`);
-    return pub(db.get('SELECT id, name, type, size, note, uploaded_by, created_at FROM customer_files WHERE id = ?', id));
+    if (into) putIn(id, into.id);
+    audit(t.id, u.email, 'files.upload', into ? `${into.name}/${name}` : name, `${Math.round(data.length / 1024)} KB`);
+    return pub(db.get(`${FILE_SQL} WHERE f.id = ?`, id));
   }, { maxBody: 36 * 1024 * 1024 });
 
   route('GET', '/api/t/:tid/files/:fid', ({ req, res, p, url }) => {
@@ -90,8 +123,9 @@ function install(deps) {
     const name = body.name !== undefined ? String(body.name).slice(0, 200).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim() : f.name;
     if (!name) throw bad('give the file a name');
     db.run('UPDATE customer_files SET name = ?, note = COALESCE(?, note) WHERE id = ?', name, body.note !== undefined ? String(body.note).slice(0, 300) : null, f.id);
+    if (body.folderId !== undefined) putIn(f.id, folder(p.tid, body.folderId)?.id || null);
     audit(p.tid, u.email, 'files.rename', f.name, name);
-    return pub(db.get('SELECT id, name, type, size, note, uploaded_by, created_at FROM customer_files WHERE id = ?', f.id));
+    return pub(db.get(`${FILE_SQL} WHERE f.id = ?`, f.id));
   });
 
   route('DELETE', '/api/t/:tid/files/:fid', ({ req, p }) => {
