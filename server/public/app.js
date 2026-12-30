@@ -3078,9 +3078,10 @@ async function patchesPage(main, t, admin) {
   if (!all && !isStaff()) main.append(header('Patches', `Windows and app updates on ${t.name}'s computers.`));
   if (all) main.append(header('Patch Management', 'Windows updates and third-party apps (winget) on every customer\'s Windows computers.'));
   const body = h('div');
-  const tabs = h('div', { class: 'bk-tabs', style: 'margin-bottom:14px' }, [['overview', 'Overview'], ['devices', 'Devices'], ['policies', 'Automatic patching'], ['history', 'History']].map(([k, l]) =>
+  if (ptUI.tab === 'policies' && !isStaff()) ptUI.tab = 'overview';
+  const tabs = h('div', { class: 'bk-tabs', style: 'margin-bottom:14px' }, [['overview', 'Overview'], ['devices', 'Devices'], ...(isStaff() ? [['policies', 'Profiles']] : []), ['history', 'History']].map(([k, l]) =>
     h('button', { class: `bk-tab ${ptUI.tab === k ? 'on' : ''}`, onclick: () => { ptUI.tab = k; if (k !== 'devices') ptUI.preset = ''; render(); } }, l)));
-  main.append(['overview', 'devices'].includes(ptUI.tab) ? ptFilterBar(d, all, () => render()) : null, tabs, body);
+  main.append(...[['overview', 'devices'].includes(ptUI.tab) ? ptFilterBar(d, all, () => render()) : null, tabs, body].filter(Boolean));
   if (ptUI.tab === 'overview') ptOverview(body, d, all, () => render());
   const groupByTenant = (list) => list.reduce((m, x) => { (m[x.tenantId] ||= []).push(x); return m; }, {});
   async function forSelected(list, fn) {
@@ -3140,18 +3141,7 @@ async function patchesPage(main, t, admin) {
     draw();
   }
 
-  if (ptUI.tab === 'policies') {
-    body.append(h('p', { class: 'muted small' }, 'Automatic patching runs on each computer at the chosen time in that computer\'s own time zone, on the chosen days. It scans first, then installs what you picked, then restarts as you chose (with a 5-minute warning on screen).'),
-      h('div', { class: 'tablewrap' }, h('table', {},
-        h('thead', {}, h('tr', {}, ['Organization', 'Automatic', 'When', 'Installs', 'Restart', ''].map((x) => h('th', {}, x)))),
-        h('tbody', {}, policies.map((pol) => h('tr', {},
-          h('td', {}, h('div', { class: 'name' }, pol.customer), pol.provider ? h('div', { class: 'sub' }, 'your organization') : null),
-          h('td', {}, pol.enabled ? h('span', { class: 'chip ok' }, 'On') : h('span', { class: 'chip' }, 'Off')),
-          h('td', {}, pol.enabled ? `${pol.days.map((x) => DAY[x]).join(', ')} at ${pol.at}` : h('span', { class: 'sub' }, '—')),
-          h('td', {}, pol.enabled ? [...pol.categories.map((c) => d.categories[c]), pol.apps && 'Apps (winget)'].filter(Boolean).join(', ') : h('span', { class: 'sub' }, '—')),
-          h('td', {}, pol.enabled ? REBOOT_LABEL[pol.reboot] : h('span', { class: 'sub' }, '—')),
-          h('td', { style: 'text-align:right' }, h('button', { class: 'sm', onclick: () => policyModal(pol, d.categories) }, 'Edit'))))))));
-  }
+  if (ptUI.tab === 'policies') await patchProfilesTab(body, d, all ? null : t);
 
   if (ptUI.tab === 'history') {
     body.append(h('div', { class: 'tablewrap' }, d.jobs.length ? h('table', {},
@@ -3219,7 +3209,8 @@ async function patchDeviceModal(x) {
   for (const b of boxes()) b.addEventListener('change', syncAll);
   syncAll();
   openModal(`${dev.name}: updates`, err,
-    h('p', { class: 'muted small' }, [dev.os, dev.scannedAt ? `scanned ${ago(dev.scannedAt)}` : 'not scanned yet', dev.rebootPending && 'restart pending', dev.lastInstallAt && `last install ${fmtWhen(dev.lastInstallAt)}`].filter(Boolean).join(' · ')),
+    h('p', { class: 'muted small' }, [dev.os, dev.scannedAt ? `scanned ${ago(dev.scannedAt)}` : 'not scanned yet', dev.rebootPending && 'restart pending', dev.lastInstallAt && `last install ${fmtWhen(dev.lastInstallAt)}`,
+      dev.status !== 'unsupported' && (dev.profile ? `patch profile: ${dev.profile.name}` : 'no patch profile')].filter(Boolean).join(' · ')),
     dev.osError ? h('div', { class: 'err' }, dev.osError) : null,
     d.items.length ? h('div', { class: 'tablewrap', style: 'max-height:50vh;overflow:auto' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', { class: 'bk-cb' }, all), ['Update', 'Kind', 'Severity'].map((y) => h('th', {}, y)))),
@@ -3236,29 +3227,8 @@ async function patchDeviceModal(x) {
         closeModal(); render();
       }, err) }, 'Install selected')) : null),
     d.jobs.length ? h('div', { style: 'margin-top:14px' }, h('h3', {}, 'History'), h('div', { class: 'dlist' }, d.jobs.slice(0, 8).map((j) => h('div', { class: 'drow' },
-      h('span', { class: `bk-state ${j.status === 'success' ? 'ok' : j.status === 'failed' ? 'bad' : j.status === 'partial' ? 'warn' : 'run'}` }, j.kind === 'scan' ? 'Scan' : j.kind === 'auto' ? 'Automatic' : 'Install'),
+      h('span', { class: `bk-state ${j.status === 'success' ? 'ok' : j.status === 'failed' ? 'bad' : ['partial', 'missed'].includes(j.status) ? 'warn' : 'run'}` }, j.kind === 'scan' ? 'Scan' : j.kind === 'auto' ? 'Automatic' : 'Install'),
       h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, j.message || j.status), h('div', { class: 'sub' }, `${j.requestedBy} · ${fmtWhen(j.createdAt)}`)))))) : null);
-}
-
-function policyModal(pol, catLabels) {
-  const err = h('div');
-  const on = h('input', { type: 'checkbox', checked: pol.enabled });
-  const days = DAY.map((l, i) => h('input', { type: 'checkbox', checked: pol.days.includes(i) }));
-  const at = h('input', { type: 'time', value: pol.at, style: 'width:auto' });
-  const cats = Object.entries(catLabels).filter(([k]) => k !== 'other').map(([k, l]) => [k, l, h('input', { type: 'checkbox', checked: pol.categories.includes(k) })]);
-  const apps = h('input', { type: 'checkbox', checked: pol.apps });
-  const reboot = h('select', {}, Object.entries(REBOOT_LABEL).map(([k, l]) => h('option', { value: k, selected: k === pol.reboot }, l)));
-  openModal(`Automatic patching: ${pol.customer}`, err,
-    h('label', { class: 'check' }, on, h('span', {}, h('b', {}, 'Install updates automatically'))),
-    h('div', { class: 'field' }, h('label', {}, 'Days'), h('div', { class: 'row' }, days.map((b, i) => h('label', { class: 'check', style: 'margin:0' }, b, h('span', {}, DAY[i]))))),
-    h('div', { class: 'field' }, h('label', {}, 'Time (each computer\'s local time)'), at),
-    h('div', { class: 'field' }, h('label', {}, 'Install'), ...cats.map(([, l, b]) => h('label', { class: 'check' }, b, h('span', {}, l))), h('label', { class: 'check' }, apps, h('span', {}, 'Third-party apps (winget)'))),
-    h('div', { class: 'field' }, h('label', {}, 'Restart'), reboot, h('div', { class: 'hint' }, 'A restart shows a 5-minute warning on screen first.')),
-    h('button', { class: 'primary', onclick: action(async () => {
-      await api('PUT', `/api/t/${pol.tenantId}/patches/policy`, { enabled: on.checked, days: days.map((b, i) => (b.checked ? i : -1)).filter((i) => i >= 0), at: at.value,
-        categories: cats.filter(([, , b]) => b.checked).map(([k]) => k), apps: apps.checked, reboot: reboot.value });
-      toast('Saved: each computer picks it up within a minute'); closeModal(); render();
-    }, err) }, 'Save'));
 }
 
 // ---------- Reports ----------
@@ -8681,4 +8651,121 @@ async function autoTicketsCard(main) {
     box('offline', 'A device stops checking in', 'When its offline alert opens. Which devices and after how many minutes is set per customer: Alerts tab → Alert rules. Solved by itself when it checks in again.'),
     h('p', { class: 'small', style: 'margin:12px 0 0' }, 'They are assigned to ', h('b', {}, 'Beacon'), ', the automatic technician (it can\'t sign in), and ',
       h('b', {}, 'only SBS sees them'), ': customers never see automatic tickets in their portal. A backup or offline ticket solves itself only while it is still assigned to Beacon and still Open; reassign it or reply to take it over.')));
+}
+
+// ---------- Patch profiles: who, when (a maintenance window), what, and approval rules ----------
+const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const winText = (w) => `${w.days.length === 7 ? 'Every day' : w.days.map((x) => DAY_SHORT[x]).join(', ')} ${w.from} to ${w.to}${hmMin(w.to) <= hmMin(w.from) ? ' (next morning)' : ''} · ${w.tz.replace('America/', '').replace('_', ' ')}`;
+const hmMin = (v) => { const [a, b] = v.split(':').map(Number); return a * 60 + b; };
+async function patchProfilesTab(body, d, onlyTenant) {
+  const r = await api('GET', '/api/patches/profiles');
+  const names = Object.fromEntries((await api('GET', '/api/provider/customers').catch(() => ({ customers: [] }))).customers.map((c) => [c.id, c.name]));
+  const covers = (pf) => [pf.targets.all ? 'All customers' : pf.targets.customers.map((id) => names[id] || 'a customer').join(', '),
+    pf.targets.types.length ? pf.targets.types.map((x) => r.types[x]).join(' and ') : '', pf.targets.include.length ? `+ ${pf.targets.include.length} device${pf.targets.include.length === 1 ? '' : 's'}` : '',
+    pf.targets.exclude.length ? `except ${pf.targets.exclude.length}` : ''].filter(Boolean).join(' · ');
+  let list = r.profiles;
+  if (onlyTenant) list = list.filter((pf) => pf.targets.all || pf.targets.customers.includes(onlyTenant.id) || d.devices.some((x) => pf.targets.include.includes(x.id)));
+  body.append(...[h('div', { class: 'row', style: 'justify-content:space-between;align-items:flex-start;margin-bottom:10px' },
+    h('p', { class: 'muted small', style: 'margin:0;max-width:820px' }, 'A profile covers customers, device types or chosen devices. When its maintenance window opens, each computer it covers gets the missing updates that pass its rules; anything a computer hasn\'t picked up by the end of the window waits for the next one, so nothing installs or restarts outside it. A computer follows the first profile in this list that covers it.'),
+    h('button', { class: 'primary', onclick: () => patchProfileModal(null, r, d, names) }, '+ New profile')),
+  r.uncovered && !onlyTenant ? h('div', { class: 'card', style: 'padding:10px 14px;margin-bottom:10px' }, `${r.uncovered} Windows computer${r.uncovered === 1 ? ' is' : 's are'} not covered by any profile: they're only patched when you install by hand.`) : null,
+  list.length ? h('div', { class: 'tablewrap' }, h('table', {},
+    h('thead', {}, h('tr', {}, ['#', 'Profile', 'Covers', 'Maintenance window', 'Installs', 'Rules', 'Computers', 'On', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, list.map((pf) => h('tr', {},
+      h('td', { class: 'sub' }, String(pf.priority)),
+      h('td', {}, h('button', { class: 'bk-namelink', onclick: () => patchProfileModal(pf, r, d, names) }, pf.name)),
+      h('td', { class: 'sub', style: 'max-width:260px' }, covers(pf)),
+      h('td', {}, winText(pf.window)),
+      h('td', { class: 'sub' }, [...pf.install.categories.map((c) => r.categories[c]), pf.install.apps && 'Apps'].filter(Boolean).join(', '), h('div', {}, REBOOT_LABEL[pf.reboot])),
+      h('td', { class: 'sub' }, [pf.approval.deferDays ? `wait ${pf.approval.deferDays} days` : '', pf.approval.block.length ? `${pf.approval.block.length} blocked` : ''].filter(Boolean).join(' · ') || '—'),
+      h('td', {}, String(pf.devices)),
+      h('td', {}, h('input', { type: 'checkbox', checked: pf.enabled, onchange: action(async (e) => { await api('PATCH', `/api/patches/profiles/${pf.id}`, { enabled: e.target.checked }); toast(e.target.checked ? 'Profile on' : 'Profile off'); render(); }) })),
+      h('td', { style: 'text-align:right;white-space:nowrap' }, h('button', { class: 'sm', onclick: action(async () => patchPreviewModal(pf)) }, 'Preview'), ' ', h('button', { class: 'sm', onclick: () => patchProfileModal(pf, r, d, names) }, 'Edit'))))))) : h('div', { class: 'card empty' }, 'No patch profiles yet. Start with one for workstations and one for servers.')].filter(Boolean));
+}
+
+function devicePicker(devices, chosen, label) {
+  const set = new Set(chosen);
+  const q = h('input', { type: 'search', placeholder: `Search ${devices.length} devices` });
+  const box = h('div', { class: 'inv-pick', style: 'max-height:150px' });
+  const fill = () => box.replaceChildren(...devices.filter((x) => !q.value || `${x.name} ${x.customer || ''}`.toLowerCase().includes(q.value.toLowerCase())).slice(0, 200).map((x) =>
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: set.has(x.id), onchange: (e) => { e.target.checked ? set.add(x.id) : set.delete(x.id); count.textContent = `${set.size} chosen`; } }),
+      h('span', {}, x.name), h('span', { class: 'sub' }, ` · ${x.customer || ''}${x.type === 'server' ? ' · server' : ''}`))));
+  const count = h('span', { class: 'sub' }, `${set.size} chosen`);
+  q.addEventListener('input', fill); fill();
+  const el = h('div', { class: 'field' }, h('label', {}, label, ' ', count), devices.length > 8 ? q : null, box);
+  el.value = () => [...set];
+  return el;
+}
+
+function patchProfileModal(pf, r, d, names) {
+  const err = h('div');
+  const v = pf || { name: '', enabled: true, priority: (Math.max(0, ...r.profiles.map((x) => x.priority)) || 0) + 10, targets: { all: false, customers: [], types: [], include: [], exclude: [] },
+    window: { days: [6], from: '01:00', to: '05:00', tz: 'America/New_York' }, install: { categories: ['security', 'critical', 'definitions'], apps: false }, approval: { deferDays: 0, block: [] }, reboot: 'if_needed' };
+  const f = (l, el, hint) => h('div', { class: 'field' }, h('label', {}, l), el, hint ? h('div', { class: 'hint' }, hint) : null);
+  const name = h('input', { type: 'text', value: v.name, placeholder: 'e.g. Servers: Sunday night', maxlength: 120 });
+  const prio = h('input', { type: 'number', min: 1, max: 9999, value: v.priority, style: 'width:100px' });
+  const on = h('input', { type: 'checkbox', checked: v.enabled });
+  // Who
+  const devs = d.devices.filter((x) => x.status !== 'unsupported').map((x) => ({ id: x.id, name: x.name, customer: x.customer, type: x.type }));
+  const allBox = h('input', { type: 'radio', name: 'ppall', checked: v.targets.all });
+  const someBox = h('input', { type: 'radio', name: 'ppall', checked: !v.targets.all });
+  const custs = Object.entries(names).sort((a, b) => a[1].localeCompare(b[1])).map(([id, n]) => [id, h('input', { type: 'checkbox', checked: v.targets.customers.includes(id) }), n]);
+  const custBox = h('div', { class: 'inv-pick', style: 'max-height:140px' }, custs.map(([, b, n]) => h('label', { class: 'check' }, b, h('span', {}, n))));
+  const syncWho = () => { custBox.style.display = allBox.checked ? 'none' : ''; };
+  allBox.addEventListener('change', syncWho); someBox.addEventListener('change', syncWho); syncWho();
+  const types = Object.entries(r.types).map(([k, l]) => [k, h('input', { type: 'checkbox', checked: v.targets.types.includes(k) }), l]);
+  const inc = devicePicker(devs, v.targets.include, 'Also these devices');
+  const exc = devicePicker(devs, v.targets.exclude, 'Except these devices');
+  // When
+  const days = DAY_SHORT.map((l, i) => [i, h('input', { type: 'checkbox', checked: v.window.days.includes(i) }), l]);
+  const from = h('input', { type: 'time', value: v.window.from, style: 'width:auto' }), to = h('input', { type: 'time', value: v.window.to, style: 'width:auto' });
+  const tz = h('select', { style: 'width:auto' }, [...new Set([v.window.tz, ...TZS])].map((z) => h('option', { value: z, selected: z === v.window.tz }, z.replace('_', ' '))));
+  // What and rules
+  const cats = Object.entries(r.categories).filter(([k]) => k !== 'other').map(([k, l]) => [k, h('input', { type: 'checkbox', checked: v.install.categories.includes(k) }), l]);
+  const apps = h('input', { type: 'checkbox', checked: v.install.apps });
+  const defer = h('input', { type: 'number', min: 0, max: 90, value: v.approval.deferDays || 0, style: 'width:90px' });
+  const block = h('textarea', { rows: 3, placeholder: 'One per line: a KB number (KB5034441), an app ID (Google.Chrome) or words in the title (Feature update)' }, v.approval.block.join('\n'));
+  const reboot = h('select', { style: 'width:auto' }, Object.entries(REBOOT_LABEL).map(([k, l]) => h('option', { value: k, selected: k === v.reboot }, l)));
+  const checks = (list) => h('div', { class: 'row', style: 'flex-wrap:wrap;gap:4px 14px' }, list.map(([, b, l]) => h('label', { class: 'check', style: 'margin:0' }, b, h('span', {}, l))));
+  const sec = (t) => h('h3', { style: 'margin:18px 0 6px' }, t);
+  openModal(pf ? `Patch profile: ${pf.name}` : 'New patch profile', err,
+    h('div', { class: 'grid2' }, f('Name', name), f('Order', prio, 'A computer follows the first profile (lowest number) that covers it')),
+    h('label', { class: 'check' }, on, h('span', {}, h('b', {}, 'On'))),
+    sec('Covers'),
+    h('label', { class: 'check' }, allBox, h('span', {}, 'All customers')), h('label', { class: 'check' }, someBox, h('span', {}, 'These customers')), custBox,
+    f('Device types', checks(types), 'None ticked: both'),
+    h('div', { class: 'grid2' }, inc, exc),
+    sec('Maintenance window'),
+    f('Days', checks(days)), h('div', { class: 'row', style: 'gap:8px;align-items:center' }, h('span', {}, 'From'), from, h('span', {}, 'to'), to, tz),
+    h('div', { class: 'hint' }, 'Installs start when the window opens. A computer that is offline until the window closes waits for the next window. A window can run past midnight (22:00 to 04:00).'),
+    sec('Install'),
+    checks(cats), h('label', { class: 'check' }, apps, h('span', {}, 'Third-party apps (winget)')),
+    f('Restart', reboot, 'Right after installing, with a 5-minute warning on screen.'),
+    sec('Approval rules'),
+    f('Wait after release (days)', defer, '0 installs as soon as an update is out. 7 gives Microsoft a week to pull bad updates.'),
+    f('Never install', block),
+    h('div', { class: 'row', style: 'margin-top:14px' },
+      h('button', { class: 'primary', onclick: action(async () => {
+        const body = { name: name.value, priority: Number(prio.value), enabled: on.checked,
+          targets: { all: allBox.checked, customers: custs.filter(([, b]) => b.checked).map(([id]) => id), types: types.filter(([, b]) => b.checked).map(([k]) => k), include: inc.value(), exclude: exc.value() },
+          window: { days: days.filter(([, b]) => b.checked).map(([i]) => i), from: from.value, to: to.value, tz: tz.value },
+          install: { categories: cats.filter(([, b]) => b.checked).map(([k]) => k), apps: apps.checked },
+          approval: { deferDays: defer.value, block: block.value }, reboot: reboot.value };
+        if (pf) await api('PATCH', `/api/patches/profiles/${pf.id}`, body); else await api('POST', '/api/patches/profiles', body);
+        closeModal(); toast('Profile saved'); render();
+      }, err) }, 'Save'), h('button', { onclick: closeModal }, 'Cancel'),
+      pf ? h('button', { class: 'danger', style: 'margin-left:auto', onclick: action(async () => { if (!confirm(`Delete the patch profile "${pf.name}"? Its computers move to the next profile that covers them.`)) return; await api('DELETE', `/api/patches/profiles/${pf.id}`); closeModal(); toast('Deleted'); render(); }, err) }, 'Delete') : null));
+}
+
+async function patchPreviewModal(pf) {
+  const r = await api('GET', `/api/patches/profiles/${pf.id}/preview`);
+  openModal(`Preview: ${pf.name}`,
+    h('p', { class: 'muted small' }, `${winText(pf.window)}. ${r.next ? `Next window opens ${fmtWhen(r.next)}.` : pf.enabled ? '' : 'The profile is off.'} If the window opened now:`),
+    r.devices.length ? h('div', { class: 'tablewrap', style: 'max-height:60vh;overflow:auto' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Device', 'Would install', 'Held back'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, r.devices.map((x) => h('tr', {},
+        h('td', {}, h('div', { class: 'name' }, x.name), h('div', { class: 'sub' }, x.customer),
+          x.follows?.id !== pf.id ? h('div', { class: 'sub' }, x.follows ? `follows "${x.follows.name}" (earlier in the list)` : '') : null, x.skip ? h('div', { class: 'sub' }, x.skip) : null),
+        h('td', {}, x.follows?.id !== pf.id ? h('span', { class: 'sub' }, '—') : x.install.length ? h('ul', { style: 'margin:0;padding-left:18px' }, x.install.map((t) => h('li', {}, t))) : h('span', { class: 'sub' }, x.held.length ? 'Nothing yet (see held back)' : 'Nothing missing')),
+        h('td', { class: 'sub' }, x.held.map((y) => h('div', {}, `${y.title}: ${y.why}`)))))))) : h('div', { class: 'empty' }, 'It covers no Windows computers yet.'));
 }

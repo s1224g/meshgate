@@ -214,12 +214,18 @@ Admin → **Automation** → Scripts.
 - **Automations**: run a script on a schedule (daily, weekly, monthly, in each customer's time zone), or once on every **new device** when it first checks in.
 From a device: device page → **Scripts**, or **Actions ▾ → Run a script…**.`),
 
-  A('patches', 'Patch management', 'staff', 'patch patches windows update updates winget apps install scan reboot policy schedule security critical', `
+  A('patches', 'Patch management', 'staff', 'patch patches windows update updates winget apps install scan reboot policy schedule security critical profile profiles maintenance window approval block defer rules', `
 **Patch Management** in the left menu (all customers) or a customer's **Patches** tab.
 - **Overview**: the share of Windows devices fully patched, a donut per device type, tiles (devices missing critical patches, missing OS patches, pending reboot, missing software updates, failed and available OS patches; click one to see those devices), the top vulnerable devices and the top missing OS patches (click a patch to install it on every device missing it). The filter chips (customers, device types, online/offline, classifications) apply to the Overview and Devices tabs.
 - **Devices**: each Windows device's missing security, critical and other updates, apps with updates (winget), restart pending, last scan and install.
 - Tick devices → **Scan now** or **Install updates…** (choose categories, apps, and reboot: never, if needed, always).
-- **Automatic patching**: per customer, choose days and time, categories, apps, and reboot behavior.
+- Click a device for its updates: **select all** (or tick some), choose the restart, **Install selected**.
+- **Profiles** (automatic patching): each profile has
+  - **Covers**: all customers or chosen ones, Windows servers and/or workstations, plus chosen devices, except chosen devices. A computer follows the **first** profile in the list (lowest order number) that covers it.
+  - **Maintenance window**: days, from and to (it can run past midnight), and the time zone. Installs start when it opens; a computer offline for the whole window waits for the next one, so nothing installs or restarts outside it.
+  - **Install**: update categories, apps (winget), and the restart (never, if needed, always; with a 5-minute warning).
+  - **Approval rules**: wait a number of days after an update's release, and **never install** chosen KB numbers, app IDs or titles containing some words.
+  - **Preview** shows which computers it covers and what it would install on each, and what its rules hold back.
 - **History** of installs.`),
 
   A('software', 'Software repository', 'staff', 'software repository install deploy package msi exe winget uninstall', `
