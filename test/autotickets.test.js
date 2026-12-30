@@ -29,7 +29,9 @@ let owner, acme, db, node;
 const now = () => Date.now();
 test('setup', async () => {
   owner = browser();
-  await owner.post('/api/auth/signup', { email: 'scott@sbsva.com', password: 'password-123', orgName: 'SBS' });
+  const sbs = (await owner.post('/api/auth/signup', { email: 'scott@sbsva.com', password: 'password-123', orgName: 'SBS' })).data.tenantId;
+  owner.put = (p, b) => fetch(base + p, { method: 'PUT', headers: { 'content-type': 'application/json', 'x-meshgate': '1', cookie: owner.cookie() }, body: JSON.stringify(b) });
+  assert.equal((await owner.put('/api/platform/provider', { tenantId: sbs })).status, 200);
   acme = (await owner.post('/api/tenants', { name: 'Acme' })).data.id;
   db = app.db;
   node = 'node_auto1';
@@ -44,8 +46,8 @@ test('settings: all on by default, System Administrators only, the automatic tec
   const s = (await owner.get('/api/settings/auto-tickets')).data;
   assert.equal(s.automation && s.backup && s.offline, true);
   assert.equal(s.assignee, 'usr_automation');
-  assert.equal(s.technicians[0].name, 'SBS Automation');
-  assert.equal((await browser().post('/api/auth/login', { email: 'automation@sbs-beacon.invalid', password: '' })).status, 401, 'nobody signs in as it');
+  assert.equal(s.assigneeName, 'Beacon');
+  assert.equal((await browser().post('/api/auth/login', { email: 'beacon@sbs-beacon.invalid', password: '' })).status, 401, 'nobody signs in as it');
   assert.ok((await owner.get('/api/tickets/options')).data.technicians.some((t) => t.id === 'usr_automation'), 'it can be assigned');
   assert.equal((await owner.get('/api/setup/status').catch(() => ({})))?.data?.needsSetup ?? false, false);
 });
@@ -60,7 +62,7 @@ test('offline and backup alerts make tickets once, and solve them when the alert
   const off = list.find((t) => t.subject === 'Not checking in: FRONT-DESK');
   const bk = list.find((t) => t.subject === 'Backup problem: FRONT-DESK');
   assert.ok(off && bk);
-  assert.equal(off.assignee, 'SBS Automation');
+  assert.equal(off.assignee, 'Beacon');
   assert.equal(off.priority, 'high');
   // Someone takes the backup one over; then both alerts clear.
   const me = (await owner.get('/api/tickets/options')).data.me;
@@ -102,4 +104,18 @@ test('a scheduled automation: one ticket per customer per run', async () => {
   const body = (await owner.get(`/api/tickets/${bad.id}`)).data.comments[0].body;
   assert.match(body, /RECEPTION: failed \(exit code 1\)\nAccess denied/);
   assert.match(body, /FRONT-DESK: done\nFreed 2.1 GB/);
+});
+
+test('customers never see automatic tickets, not even their administrators; they still see their own', async () => {
+  const boss = await login('boss@acme.com', (await owner.post(`/api/t/${acme}/members`, { email: 'boss@acme.com', role: 'admin', sendEmail: false })).data.tempPassword);
+  const mine = (await boss.post(`/api/t/${acme}/tickets`, { subject: 'New hire laptop', body: 'Monday' })).data;
+  const staffList = await ticketsOf();
+  const auto = staffList.filter((t) => /^(Not checking in|Backup problem|Automation):/.test(t.subject));
+  assert.ok(auto.length >= 3, 'SBS sees them');
+  const theirs = (await boss.get(`/api/t/${acme}/tickets?status=all`)).data.tickets;
+  assert.deepEqual(theirs.map((t) => t.id), [mine.id]);
+  for (const t of auto) assert.equal((await boss.get(`/api/tickets/${t.id}`)).status, 404);
+  assert.equal((await boss.patch(`/api/tickets/${auto[0].id}`, { status: 'closed' })).status, 404);
+  assert.equal((await boss.post(`/api/tickets/${auto[0].id}/comments`, { body: 'hi' })).status, 404);
+  // A ticket a technician makes from an alert by hand is still a normal ticket.
 });
