@@ -5317,12 +5317,19 @@ async function customersPage(main, t) {
     h('a', { class: 'btn', href: `#/t/${t.id}/overview` }, `${t.name} (your organization)`),
     h('button', { class: 'primary', onclick: () => go('#/new-org') }, '+ New customer')));
   // Totals across all customers.
+  // Totals across all customers: customers, managed devices, then each service (devices and customers using it).
   const cs = d.customers, sum = (k) => cs.reduce((n, c) => n + (c[k] || 0), 0);
-  const stat = (n, l, cls) => h('div', { class: `stat ${cls || ''}` }, h('div', { class: 'n' }, String(n)), h('div', { class: 'l' }, l));
-  main.append(h('div', { class: 'stats cx-stats' },
-    stat(cs.length, cs.length === 1 ? 'Customer' : 'Customers'),
-    stat(`${sum('online')} / ${sum('machines')}`, 'Devices online'),
-    stat(cs.filter((c) => c.critical || c.warning).length, 'Customers with alerts', cs.some((c) => c.critical) ? 'bad' : cs.some((c) => c.warning) ? 'warn' : '')));
+  const tile = (n, label, ico, sub, title, cls = '') => h('div', { class: `stat dev-stat ${cls}`, title: title || '' }, h('div', { class: 'dev-stat-top' }, ico ? h('span', { class: 'svci on dev-stat-ico' }, ico) : null, h('div', { class: 'n' }, String(n))), h('div', { class: 'l' }, label), sub ? h('div', { class: 'sub' }, sub) : null);
+  const withAlerts = cs.filter((c) => c.critical || c.warning).length;
+  main.append(h('div', { class: 'stats dev-stats' },
+    tile(cs.length, cs.length === 1 ? 'Customer' : 'Customers', null, withAlerts ? `${withAlerts} with alerts` : 'no alerts', '', cs.some((c) => c.critical) ? 'bad' : cs.some((c) => c.warning) ? 'warn' : ''),
+    tile(sum('machines'), 'Managed devices', null, `${sum('online')} online`),
+    ...(d.services || []).map((sv) => {
+      const on = cs.reduce((n, c) => n + (c.services?.[sv.key]?.on || 0), 0);
+      const total = cs.reduce((n, c) => n + (c.services?.[sv.key]?.total || 0), 0);
+      const users = cs.filter((c) => c.services?.[sv.key]?.on).length;
+      return tile(on, sv.label, serviceIcon(sv), `${users} customer${users === 1 ? '' : 's'}${total ? ` · ${Math.round((100 * on) / total)}% of devices` : ''}`, `${on} of ${total} devices at ${users} customer${users === 1 ? '' : 's'} have ${sv.label}`);
+    })));
   main.append(h('div', { class: 'tablewrap', style: 'margin-bottom:22px' }, d.customers.length ? h('table', {},
     h('thead', {}, h('tr', {}, ['', 'Customer', 'Services', 'Machines', 'Alerts', 'Tickets', 'Added', ''].map((x) => h('th', {}, x)))),
     h('tbody', {}, d.customers.flatMap((c) => {
