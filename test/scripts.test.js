@@ -136,6 +136,47 @@ test('device page: console keeps the folder; software and services lists; techni
   assert.ok(app.db.all("SELECT target FROM audit WHERE tenant_id = ? AND action = 'device.console'", acme).some((e) => /cd \/tmp/.test(e.target)), 'console commands are audited');
 });
 
+test('device page: Task Manager lists programs and ends one; Install Webroot needs a keycode and Windows', async () => {
+  const wait = (id) => waitFor(async () => { const r = (await owner.get(`/api/devices/${pc.id}/runs/${id}`)).data; return r.finishedAt && r; });
+  const victim = spawn('sleep', ['300'], { stdio: 'ignore' });
+  try {
+    assert.equal((await acmeAdmin.post(`/api/devices/${pc.id}/live/processes`)).status, 403);
+    const run = await wait((await owner.post(`/api/devices/${pc.id}/live/processes`)).data.runId);
+    assert.equal(run.status, 'success', run.output);
+    const rows = (await owner.get(`/api/devices/${pc.id}/live/processes`)).data.rows;
+    const me = rows.find((x) => x.pid === victim.pid);
+    assert.ok(me, 'the sleep process is listed');
+    assert.equal(me.name, 'sleep');
+    assert.ok(rows.every((x) => typeof x.cpu === 'number' && typeof x.memory === 'number'));
+    assert.equal((await owner.post(`/api/devices/${pc.id}/process`, { pid: victim.pid, name: 'sleep; reboot' })).status, 400, 'names are checked');
+    const wrong = await wait((await owner.post(`/api/devices/${pc.id}/process`, { pid: victim.pid, name: 'notsleep' })).data.runId);
+    assert.match(wrong.output, /left alone/, 'a process ID that now belongs to another program is left alone');
+    const end = await wait((await owner.post(`/api/devices/${pc.id}/process`, { pid: victim.pid, name: 'sleep' })).data.runId);
+    assert.equal(end.status, 'success', end.output);
+    await waitFor(() => victim.exitCode !== null || victim.signalCode !== null);
+    assert.equal(victim.signalCode, 'SIGKILL');
+  } finally { victim.kill(); }
+  // Webroot
+  const w = (await owner.get(`/api/devices/${pc.id}/webroot`)).data;
+  assert.deepEqual([w.windows, w.hasKey], [false, false]);
+  assert.equal((await owner.post(`/api/devices/${pc.id}/webroot`, { keycode: 'SA69-AAAA-A783-DE78-1234' })).status, 400, 'Windows only');
+  // A Windows computer (stand-in): the keycode is asked for once, checked, kept per customer, and shown masked.
+  app.db.run(`INSERT INTO nodes (id, tenant_id, name, os, public_key, ip, managed, agent_version, last_seen, created_at) VALUES ('node_wr', ?, 'front-pc', 'Windows 11 Pro', ?, '100.64.7.7', 1, '1.3.5', ?, ?)`,
+    acme, require('node:crypto').randomBytes(32).toString('base64'), Date.now(), Date.now());
+  assert.equal((await owner.post('/api/devices/node_wr/webroot', {})).status, 400, 'asks for the keycode first');
+  assert.equal((await owner.post('/api/devices/node_wr/webroot', { keycode: 'not-a-key' })).status, 400);
+  const go = await owner.post('/api/devices/node_wr/webroot', { keycode: 'sa69-aaaa-a783-de78-1234' });
+  assert.equal(go.status, 200, JSON.stringify(go.data));
+  const body = app.db.get('SELECT body, script_name FROM script_runs WHERE id = ?', go.data.runId);
+  assert.equal(body.script_name, 'Install Webroot');
+  assert.match(body.body, /'\/key=SA69-AAAA-A783-DE78-1234', '\/silent'/);
+  assert.match(body.body, /anywhere\.webrootcloudav\.com\/zerol\/wsasme\.exe/);
+  assert.deepEqual((await owner.get('/api/devices/node_wr/webroot')).data, { windows: true, hasKey: true, keycode: 'SA69-••••-••••-••••-1234', customer: 'Acme' });
+  assert.equal((await owner.post('/api/devices/node_wr/webroot', {})).status, 200, 'the next computer uses the saved keycode');
+  app.db.run("DELETE FROM script_runs WHERE node_id = 'node_wr'");
+  app.db.run("DELETE FROM nodes WHERE id = 'node_wr'");
+});
+
 test('device page: files (list, new folder, rename, upload, download, delete); registry and event scripts', async () => {
   const { opScript, regLiteral, parseOp, MARKJ } = require('../server/devicelive');
   const op = async (o, args) => {

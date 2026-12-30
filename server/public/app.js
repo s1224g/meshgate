@@ -941,7 +941,7 @@ async function machinesPage(main, t, admin) {
         h('td', {}, featurePills(t, n, admin, () => refresh())),
         h('td', {}, n.tags.length ? n.tags.map((x) => h('span', { class: 'chip tag' }, x)) : h('span', { class: 'sub' }, n.owner || '—')),
         h('td', { class: 'sub' }, n.managed ? (n.online ? 'Connected' : ago(n.lastSeen)) : 'n/a'),
-        h('td', { style: 'text-align:right' }, isStaff() && n.managed && !n.disabled ? h('button', { class: 'sm', title: 'Run a script, restart, shut down or Safe Mode', onclick: (e) => { e.stopPropagation(); deviceActions(n); } }, 'Actions ▾') : null))))));
+        h('td', { style: 'text-align:right' }, isStaff() && n.managed && !n.disabled ? h('button', { class: 'sm', title: 'Software, scripts, services, task manager, command prompt, PowerShell, files, event viewer, registry, Webroot, restart and shut down', onclick: (e) => { e.stopPropagation(); deviceActions(n); } }, 'Actions ▾') : null))))));
   };
   const refresh = async () => { nodes = await api('GET', `/api/t/${t.id}/nodes`); draw(); };
   filter.addEventListener('input', draw);
@@ -2848,7 +2848,7 @@ async function allDevicesPage(main, t) {
         h('td', {}, devPatchCell(x)),
         h('td', {}, x.rebootPending ? h('span', { class: 'chip warn', title: 'Windows is waiting for a restart to finish installing updates' }, 'Pending') : h('span', { class: 'sub' }, '—')),
         h('td', { class: 'sub' }, x.online ? 'Online' : x.lastSeen ? ago(x.lastSeen) : 'never'),
-        h('td', { style: 'text-align:right' }, x.managed && !x.disabled ? h('button', { class: 'sm', title: 'Run a script, restart, shut down or Safe Mode', onclick: (e) => { e.stopPropagation(); deviceActions(x); } }, 'Actions ▾') : null)))))
+        h('td', { style: 'text-align:right' }, x.managed && !x.disabled ? h('button', { class: 'sm', title: 'Software, scripts, services, task manager, command prompt, PowerShell, files, event viewer, registry, Webroot, restart and shut down', onclick: (e) => { e.stopPropagation(); deviceActions(x); } }, 'Actions ▾') : null)))))
       : h('div', { class: 'empty' }, d.devices.length ? 'No devices match.' : 'No devices yet. Download a customer\'s installer from Customers.'));
   };
   for (const el of [q, cust, st]) el.addEventListener(el === q ? 'input' : 'change', draw);
@@ -4465,15 +4465,49 @@ function policyModal(d, p) {
 
 // "Run script" on one or more devices: pick a script from the library (only ones that fit the device), or type a one-off.
 // Devices → Actions: scripts and power.
+// Every command for a device, from any list of devices (and the device page): pages open on the right tab.
 function deviceActions(x) {
   const win = /windows/i.test(x.os || '');
+  const tid = x.tenantId || x.tenant_id || state.tenant?.id;
+  const open = (tab) => () => go(`#/t/${tid}/device/${x.id}/${tab}`);
   const btn = (label, sub, fn, cls = '') => h('button', { class: `sw-menu-btn ${cls}`, onclick: () => { closeModal(); fn(); } }, h('div', {}, label), sub ? h('div', { class: 'sub' }, sub) : null);
-  openModal(x.name, h('div', { class: 'sw-menu' },
-    btn('Run a script…', 'From the script library, or a one-off', () => runScriptOn([x.id], x.name)()),
-    btn('Restart…', null, () => powerModal(x, 'restart')),
-    btn('Shut down…', 'It stays off until someone turns it on', () => powerModal(x, 'shutdown'), 'danger'),
-    win ? btn('Restart in Safe Mode with Networking…', 'For the next start only', () => powerModal(x, 'safemode')) : null,
-    btn('Cancel pending restart or shutdown', null, () => powerModal(x, 'cancel'))));
+  const head = (t) => h('div', { class: 'sw-menu-head' }, t);
+  openModal(x.name, h('div', { class: 'sw-menu sw-menu-2' },
+    h('div', {}, head('Software'),
+      btn('Software inventory', 'What is installed', open('software')),
+      win ? btn('Install software…', 'From the software repository', () => installOnDevice(x)) : null,
+      btn('Run a script…', 'From the script library, or a one-off', () => runScriptOn([x.id], x.name)()),
+      win ? btn('Install Webroot…', 'Webroot SecureAnywhere with the customer\'s keycode', () => webrootModal(x)) : null,
+      head('Tools'),
+      btn('Service manager', 'Start, stop, restart services', open('services')),
+      btn('Task manager', 'Running programs; end one', open('processes')),
+      win ? btn('Command Prompt', null, open('cmd')) : null,
+      btn(win ? 'PowerShell' : 'Terminal', null, open(win ? 'powershell' : 'bash'))),
+    h('div', {}, head('Files and logs'),
+      btn('File transfer', 'Browse, upload, download', open('files')),
+      btn(win ? 'Event viewer' : 'Logs', null, open('events')),
+      win ? btn('Registry editor', null, open('registry')) : null,
+      head('Power'),
+      btn('Restart…', null, () => powerModal(x, 'restart')),
+      btn('Shut down…', 'It stays off until someone turns it on', () => powerModal(x, 'shutdown'), 'danger'),
+      win ? btn('Restart in Safe Mode with Networking…', 'For the next start only', () => powerModal(x, 'safemode')) : null,
+      btn('Cancel pending restart or shutdown', null, () => powerModal(x, 'cancel')))));
+}
+async function webrootModal(x) {
+  const w = await api('GET', `/api/devices/${x.id}/webroot`);
+  const err = h('div');
+  const key = h('input', { type: 'text', class: 'mono', placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX', maxlength: 24, style: 'text-transform:uppercase' });
+  openModal(`Install Webroot · ${x.name}`, err,
+    h('p', { class: 'sub' }, 'Downloads Webroot SecureAnywhere from Webroot and installs it silently with the customer\'s keycode. If it is already installed, nothing changes. The result shows in the device\'s Scripts.'),
+    w.hasKey ? h('p', {}, `${w.customer}'s keycode: `, h('b', { class: 'mono' }, w.keycode), h('span', { class: 'sub' }, ' (enter a new one below to change it)')) : null,
+    h('div', { class: 'field' }, h('label', {}, w.hasKey ? 'New keycode (optional)' : `${w.customer}'s Webroot keycode`), key, h('div', { class: 'hint' }, 'From the Webroot console (site keycode). Saved for this customer, so their other computers use it too.')),
+    !x.online ? h('div', { class: 'secret' }, `${x.name} is offline: it installs when the computer comes back online (within a day).`) : null,
+    h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:12px' }, h('button', { onclick: closeModal }, 'Cancel'),
+      h('button', { class: 'primary', onclick: action(async () => {
+        await api('POST', `/api/devices/${x.id}/webroot`, key.value.trim() ? { keycode: key.value.trim() } : {});
+        closeModal(); toast(`Installing Webroot on ${x.name}: the result shows in its Scripts`);
+      }, err) }, 'Install Webroot')));
+  key.focus();
 }
 function powerModal(x, act) {
   const win = /windows/i.test(x.os || '');
@@ -7297,7 +7331,7 @@ render();
 
 // ---------- the device page ----------
 // #/t/<tid>/device/<nodeId>/<tab>. Overview for everyone who can see the device; the rest for the provider's technicians.
-const DEV_TABS = [['overview', 'Overview'], ['software', 'Software'], ['scripts', 'Scripts'], ['console', 'Console'], ['services', 'Services'],
+const DEV_TABS = [['overview', 'Overview'], ['software', 'Software'], ['scripts', 'Scripts'], ['console', 'Console'], ['services', 'Services'], ['processes', 'Task Manager'],
   ['files', 'Files'], ['events', 'Event viewer'], ['registry', 'Registry'], ['cleanup', 'Clean up']];
 const DEV_MORE = ['files', 'events', 'registry', 'cleanup']; // under More ▾
 // Older links: Install software, CMD, PowerShell, Terminal.
@@ -7321,7 +7355,7 @@ async function devicePage(main, t, admin) {
     devTabBar(t, n, tabs, cur));
   const body = h('div', { class: 'dev-body' });
   main.append(body);
-  const fn = { overview: devOverview, software: devSoftwareTab, scripts: devScripts, services: devServices, files: devFiles, events: devEvents, registry: devRegistry, console: devConsoleTab, cleanup: devCleanup }[cur];
+  const fn = { overview: devOverview, software: devSoftwareTab, scripts: devScripts, services: devServices, processes: devProcesses, files: devFiles, events: devEvents, registry: devRegistry, console: devConsoleTab, cleanup: devCleanup }[cur];
   await fn(body, t, n, admin, state.routeArg2 === 'install' ? 'install' : cur);
 }
 // The device tabs: the everyday ones in a row, the rest under More ▾ (the one you are on stays visible).
@@ -8802,4 +8836,66 @@ async function patchPreviewModal(pf) {
           x.follows?.id !== pf.id ? h('div', { class: 'sub' }, x.follows ? `follows "${x.follows.name}" (earlier in the list)` : '') : null, x.skip ? h('div', { class: 'sub' }, x.skip) : null),
         h('td', {}, x.follows?.id !== pf.id ? h('span', { class: 'sub' }, '—') : x.install.length ? h('ul', { style: 'margin:0;padding-left:18px' }, x.install.map((t) => h('li', {}, t))) : h('span', { class: 'sub' }, x.held.length ? 'Nothing yet (see held back)' : 'Nothing missing')),
         h('td', { class: 'sub' }, x.held.map((y) => h('div', {}, `${y.title}: ${y.why}`)))))))) : h('div', { class: 'empty' }, 'It covers no Windows computers yet.'));
+}
+
+// ---------- Task Manager: running programs (CPU over a second, memory, user); end one ----------
+const devProcUI = { q: '', sort: 'cpu' };
+async function devProcesses(body, t, n) {
+  const alive = () => body.isConnected;
+  const win = /windows/i.test(n.os || '');
+  const q = h('input', { type: 'search', placeholder: 'Search programs or users', value: devProcUI.q, style: 'max-width:260px' });
+  const sort = h('select', { style: 'width:auto' }, [['cpu', 'Most CPU first'], ['memory', 'Most memory first'], ['name', 'By name']].map(([v, l]) => h('option', { value: v, selected: v === devProcUI.sort }, l)));
+  const info = h('span', { class: 'sub' });
+  const refreshBtn = h('button', {}, 'Refresh');
+  const wrap = h('div', { class: 'tablewrap' }, h('div', { class: 'empty' }, 'Loading…'));
+  body.append(h('div', { class: 'row', style: 'margin-bottom:12px' }, q, sort, info, h('span', { style: 'flex:1' }), refreshBtn), wrap);
+  let rows = [], meta = null;
+  const busy = new Set();
+  const end = (r) => action(async () => {
+    if (!confirm(`End ${r.name} (process ${r.pid}) on ${n.name}? Unsaved work in it is lost.`)) return;
+    busy.add(r.pid); draw();
+    try {
+      const { runId } = await api('POST', `/api/devices/${n.id}/process`, { pid: r.pid, name: r.name });
+      const x = await devWait(n, runId, alive, (y) => { info.textContent = devWaitText(n, y); });
+      if (x) toast((x.output || x.message || x.status).trim().split('\n').pop());
+    } finally { busy.delete(r.pid); }
+    await refresh();
+  });
+  const draw = () => {
+    devProcUI.q = q.value; devProcUI.sort = sort.value;
+    const s = q.value.trim().toLowerCase();
+    const list = rows.filter((r) => !s || `${r.name} ${r.description} ${r.user} ${r.pid}`.toLowerCase().includes(s))
+      .sort((a, b) => (sort.value === 'name' ? a.name.localeCompare(b.name) : (b[sort.value] - a[sort.value]) || a.name.localeCompare(b.name)));
+    wrap.replaceChildren(list.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Program', 'PID', 'CPU', 'Memory', 'User', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, list.slice(0, 400).map((r) => h('tr', {},
+        h('td', {}, h('b', {}, r.name), r.description && r.description !== r.name ? h('div', { class: 'sub', style: 'max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, r.description) : null),
+        h('td', { class: 'sub mono' }, String(r.pid)),
+        h('td', {}, r.cpu >= 1 ? h('span', { class: r.cpu >= 50 ? 'chip bad' : r.cpu >= 15 ? 'chip warn' : '' }, `${r.cpu.toFixed(r.cpu < 10 ? 1 : 0)}%`) : h('span', { class: 'sub' }, `${r.cpu.toFixed(1)}%`)),
+        h('td', {}, fmtBytes(r.memory)),
+        h('td', { class: 'sub' }, r.user || ''),
+        h('td', { style: 'text-align:right' }, h('button', { class: 'sm', disabled: busy.has(r.pid) || (win && r.pid <= 4), onclick: end(r) }, busy.has(r.pid) ? 'Ending…' : 'End task'))))))
+      : h('div', { class: 'empty' }, rows.length ? 'Nothing matches.' : 'No programs reported.'));
+  };
+  q.addEventListener('input', draw); sort.addEventListener('change', draw);
+  const show = (d) => {
+    rows = d.rows || []; meta = d.meta;
+    const cpu = rows.reduce((a, r) => a + r.cpu, 0);
+    info.textContent = d.at ? `${rows.length} programs · CPU ${Math.min(100, Math.round(cpu))}%${meta?.memoryTotal ? ` · memory ${Math.round((1 - meta.memoryFree / meta.memoryTotal) * 100)}% used of ${fmtBytes(meta.memoryTotal)}` : ''} · updated ${ago(d.at)}` : '';
+    draw();
+  };
+  async function refresh(runId) {
+    refreshBtn.disabled = true;
+    try {
+      const id = typeof runId === 'string' ? runId : (await api('POST', `/api/devices/${n.id}/live/processes`)).runId;
+      const r = await devWait(n, id, alive, (x) => { info.textContent = devWaitText(n, x); if (!rows.length) wrap.replaceChildren(h('div', { class: 'empty' }, 'Reading the running programs…')); });
+      if (!r) return;
+      if (r.status !== 'success') toast(`Couldn't read the programs: ${r.message || r.output.slice(-200) || r.status}`);
+      show(await api('GET', `/api/devices/${n.id}/live/processes`));
+    } finally { refreshBtn.disabled = false; }
+  }
+  refreshBtn.onclick = action(() => refresh());
+  const d = await api('GET', `/api/devices/${n.id}/live/processes`);
+  show(d);
+  if (d.pendingRunId) refresh(d.pendingRunId).catch((e) => toast(e.message));
+  else refresh().catch((e) => toast(e.message)); // programs change all the time: always fetch a fresh list
 }

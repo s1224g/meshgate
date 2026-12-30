@@ -769,6 +769,14 @@ CREATE TABLE IF NOT EXISTS auto_tickets (
 );
 CREATE INDEX IF NOT EXISTS auto_tickets_ticket ON auto_tickets(ticket_id);
 
+-- Each customer's Webroot SecureAnywhere keycode, for "Install Webroot" on its computers (devicelive.js).
+CREATE TABLE IF NOT EXISTS webroot_keys (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  keycode TEXT NOT NULL,
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL
+);
+
 -- Inventory: what SBS sells. Each item (a model) is counted by serial number (one row per unit) or by quantity.
 CREATE TABLE IF NOT EXISTS inv_items (
   id TEXT PRIMARY KEY,

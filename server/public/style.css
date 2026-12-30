@@ -1368,3 +1368,12 @@ th.sortable.on .sort-arrow { opacity: 1; }
   .rp-wide tr { break-inside: avoid; }
   .tablewrap { overflow: visible !important; }
 }
+
+/* Device commands: two columns of commands */
+.sw-menu.sw-menu-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; min-width: 0; width: min(600px, 82vw); }
+.sw-menu-2 .sw-menu-btn { display: block; padding: 8px 12px; }
+.sw-menu-2 .sw-menu-btn .sub { margin-top: 1px; }
+.sw-menu-2 > div { display: flex; flex-direction: column; gap: 6px; }
+.sw-menu-head { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted, #6b7685); margin: 6px 0 0; }
+.sw-menu-head:first-child { margin-top: 0; }
+@media (max-width: 640px) { .sw-menu.sw-menu-2 { grid-template-columns: 1fr; } }
