@@ -173,6 +173,12 @@ test('device page: Task Manager lists programs and ends one; Install Webroot nee
   assert.match(body.body, /anywhere\.webrootcloudav\.com\/zerol\/wsasme\.exe/);
   assert.deepEqual((await owner.get('/api/devices/node_wr/webroot')).data, { windows: true, hasKey: true, keycode: 'SA69-••••-••••-••••-1234', customer: 'Acme' });
   assert.equal((await owner.post('/api/devices/node_wr/webroot', {})).status, 200, 'the next computer uses the saved keycode');
+  // MDM → Decrypt turns BitLocker off (Windows only).
+  assert.equal((await owner.post(`/api/devices/${pc.id}/decrypt`)).status, 400, 'Windows only');
+  assert.equal((await acmeAdmin.post('/api/devices/node_wr/decrypt')).status, 403);
+  const dec = await owner.post('/api/devices/node_wr/decrypt');
+  assert.equal(dec.status, 200);
+  assert.match(app.db.get('SELECT body FROM script_runs WHERE id = ?', dec.data.runId).body, /Disable-BitLocker -MountPoint/);
   app.db.run("DELETE FROM script_runs WHERE node_id = 'node_wr'");
   app.db.run("DELETE FROM nodes WHERE id = 'node_wr'");
 });
