@@ -99,12 +99,12 @@ If the device is offline, the action waits until it comes back (up to a day).`),
 Customers can open tickets in the portal, by email (if set up) and from "Request support" on the tray icon.`),
 
   A('auto-tickets', 'Automatic tickets', 'sysadmin', 'automatic tickets automation technician backup fails offline not checking in device assign', `
-Admin → **Settings** → **Automatic tickets** (System Administrators). The system opens a ticket, for that customer, when:
+Admin → **Settings** → **Automatic tickets** (System Administrators). The system opens a ticket, filed under that customer, when:
 - **An automation task runs**: scheduled automations. One ticket per customer per run, listing each device and its result. Solved right away when every device succeeded; left open when any failed.
 - **A backup fails**: a failed backup, no successful backup for too long, or a failed backup check. Solved by itself when the backup works again.
 - **A device stops checking in**: when its offline alert opens. Which devices and after how many minutes is set per customer under its Alerts tab → **Alert rules**. Solved by itself when it checks in again.
 
-They are assigned to **SBS Automation**, a technician that can't sign in (or to a technician you choose). A backup or offline ticket solves itself only while it's still assigned there and still Open: reassign it or change its status to take it over. Only things that happen after a switch is turned on make tickets.`),
+They are always assigned to **Beacon**, the automatic technician (it can't sign in), and **only SBS sees them**: customers never see automatic tickets, not even their administrators. A backup or offline ticket solves itself only while it's still assigned to Beacon and still Open: reassign it, reply or change its status to take it over. Only things that happen after a switch is turned on make tickets.`),
 
   A('report-pdf', 'Reports as PDF', 'staff', 'pdf export report print save', `
 Every report in **Reports** has a **⬇ PDF** button (next to Export CSV). It opens the print dialog: choose **Save as PDF** as the printer. The PDF has the report's name, the customer and the dates on top; wide reports print sideways. Custom reports have the same button.`),

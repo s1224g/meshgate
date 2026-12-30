@@ -8665,13 +8665,11 @@ async function autoTicketsCard(main) {
     const c = h('input', { type: 'checkbox', checked: !!r[key], onchange: action(async () => save({ [key]: c.checked })) });
     return h('label', { class: 'check' }, c, h('span', {}, h('b', {}, label), h('div', { class: 'sub' }, hint)));
   };
-  const who = h('select', { style: 'width:auto', onchange: action(async (e) => save({ assignee: e.target.value })) },
-    r.technicians.map((x) => h('option', { value: x.id, selected: x.id === r.assignee }, x.id === 'usr_automation' ? 'SBS Automation (automatic technician)' : x.name)));
   main.append(h('div', { class: 'card', style: 'margin-top:22px' }, h('h2', {}, 'Automatic tickets'),
-    h('p', { class: 'muted small' }, 'The system opens a ticket for each of these, for that customer. Only things that happen after a switch is turned on make tickets.'),
+    h('p', { class: 'muted small' }, 'The system opens a ticket for each of these, filed under that customer. Only things that happen after a switch is turned on make tickets.'),
     box('automation', 'An automation task runs', 'Scheduled automations: one ticket per customer per run, listing each device. Solved right away when every device succeeded; left open when any failed.'),
     box('backup', 'A backup fails', 'A failed backup, no successful backup for too long, or a failed backup check. Solved by itself when the backup works again.'),
     box('offline', 'A device stops checking in', 'When its offline alert opens. Which devices and after how many minutes is set per customer: Alerts tab → Alert rules. Solved by itself when it checks in again.'),
-    h('div', { class: 'field', style: 'margin-top:10px' }, h('label', {}, 'Assign them to'), who,
-      h('div', { class: 'sub' }, 'SBS Automation is a technician that can\'t sign in. A ticket solves itself only while it is still assigned here and still Open; reassign it or reply to take it over.'))));
+    h('p', { class: 'small', style: 'margin:12px 0 0' }, 'They are assigned to ', h('b', {}, 'Beacon'), ', the automatic technician (it can\'t sign in), and ',
+      h('b', {}, 'only SBS sees them'), ': customers never see automatic tickets in their portal. A backup or offline ticket solves itself only while it is still assigned to Beacon and still Open; reassign it or reply to take it over.')));
 }

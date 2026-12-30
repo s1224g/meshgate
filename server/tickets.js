@@ -54,8 +54,11 @@ function install(deps) {
     const all = db.all('SELECT id, name FROM tenants ORDER BY name');
     return all.filter((t) => isTech(user, t.id));
   }
+  // Tickets the system made by itself (autotickets.js) are for SBS only; customers never see them.
+  const staffOnly = (t) => !!db.get('SELECT 1 FROM auto_tickets WHERE ticket_id = ?', t.id);
   function canSee(user, t) {
     if (isTech(user, t.tenant_id)) return true;
+    if (staffOnly(t)) return false;
     const role = roleIn(user, t.tenant_id);
     if (!role) return false;
     return ROLE_RANK[role] >= ROLE_RANK.admin || t.requester_user_id === user.id || t.requester_email.toLowerCase() === user.email.toLowerCase();
@@ -696,7 +699,8 @@ function install(deps) {
 
   // For the side menu: active tickets assigned to me, or unassigned, that I work on.
   function badge(user, tid) {
-    if (!isTech(user, tid)) return db.get(`SELECT COUNT(*) AS c FROM tickets WHERE tenant_id = ? AND status = 'waiting' AND (requester_user_id = ? OR requester_email = ? COLLATE NOCASE)`, tid, user.id, user.email).c;
+    if (!isTech(user, tid)) return db.get(`SELECT COUNT(*) AS c FROM tickets WHERE tenant_id = ? AND status = 'waiting' AND (requester_user_id = ? OR requester_email = ? COLLATE NOCASE)
+      AND id NOT IN (SELECT ticket_id FROM auto_tickets WHERE ticket_id IS NOT NULL)`, tid, user.id, user.email).c;
     const scope = tid === providerId() ? techTenants(user).map((t) => t.id) : [tid];
     return db.get(`SELECT COUNT(*) AS c FROM tickets WHERE status IN ${ACTIVE} AND (assignee_id = ? OR assignee_id IS NULL) AND tenant_id IN (${scope.map(() => '?').join(',')})`, user.id, ...scope).c;
   }
