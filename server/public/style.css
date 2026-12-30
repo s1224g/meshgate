@@ -1354,3 +1354,17 @@ th.sortable.on .sort-arrow { opacity: 1; }
 .inv-pick .check { margin: 0; }
 .inv-sum { display: flex; gap: 18px; flex-wrap: wrap; align-items: baseline; padding: 10px 12px; margin: 4px 0 12px; background: var(--soft, #f5f7fa); border-radius: 8px; }
 .inv-sum .neg { color: #c0392b; }
+
+/* Reports as PDF */
+.rp-print-head { margin-bottom: 16px; }
+.rp-print-head h1 { margin: 2px 0; font-size: 20px; }
+.rp-print-brand { font-size: 12px; font-weight: 600; color: #1d6fb8; letter-spacing: .02em; }
+@page wide { size: landscape; margin: 10mm; }
+@media print {
+  .topbar, .side, .no-print, .toast { display: none !important; }
+  .rp-wide { page: wide; }
+  .rp-wide button, .rp-wide .btn { display: none !important; }
+  .rp-wide table { font-size: 11px; }
+  .rp-wide tr { break-inside: avoid; }
+  .tablewrap { overflow: visible !important; }
+}

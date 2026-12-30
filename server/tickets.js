@@ -106,7 +106,9 @@ function install(deps) {
     const rows = prov
       ? db.all("SELECT u.id, u.name, u.email FROM users u JOIN memberships m ON m.user_id = u.id AND m.tenant_id = ? AND m.role IN ('owner','admin') UNION SELECT id, name, email FROM users WHERE is_superadmin = 1", prov)
       : db.all("SELECT DISTINCT u.id, u.name, u.email FROM users u JOIN memberships m ON m.user_id = u.id AND m.role IN ('owner','admin') UNION SELECT id, name, email FROM users WHERE is_superadmin = 1");
-    return rows.sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email));
+    // The automatic technician (see autotickets.js) can be assigned tickets too; it can't sign in.
+    const auto = db.get("SELECT id, name, email FROM users WHERE id = 'usr_automation'");
+    return [...rows.filter((r) => r.id !== 'usr_automation').sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email)), ...(auto ? [auto] : [])];
   }
   const userName = (id) => { const u = id && db.get('SELECT name, email FROM users WHERE id = ?', id); return u ? (u.name || u.email) : null; };
 
