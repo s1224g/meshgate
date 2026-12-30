@@ -279,6 +279,45 @@ test('automation "when a new device first checks in": runs once on each new devi
   await owner.del(`/api/automation/policies/${pol.id}`);
 });
 
+test('automation "when an alert opens": runs on that device with the alert in its arguments, once, then resolves it', async () => {
+  const s = (await owner.post('/api/automation/scripts', { name: 'Restart service', shell: 'bash', body: 'echo restarting "$1"', defaultArgs: '{service}' })).data;
+  assert.equal((await owner.post('/api/automation/policies', { name: 'x', scriptId: s.id, targets: { tenantIds: [acme] }, schedule: { type: 'alert', rules: [] }, tz: 'UTC' })).status, 400);
+  const pol = (await owner.post('/api/automation/policies', { name: 'Restart stopped services', scriptId: s.id, targets: { tenantIds: [acme], types: ['linux'] },
+    schedule: { type: 'alert', rules: ['service'], match: 'cups', resolve: true, cooldown: 60 }, tz: 'UTC' })).data;
+  assert.deepEqual(pol.schedule, { type: 'alert', rules: ['service'], match: 'cups', critical: false, resolve: true, cooldown: 60 });
+  const alert = (id, key, msg, at = Date.now() + 1000) => app.db.run(`INSERT INTO mon_alerts (id, tenant_id, node_id, node_name, rule, key, severity, message, opened_at, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?)`, id, acme, pc.id, 'acme-linux', 'service', key, 'critical', msg, at, at);
+  alert('alr_s1', 'service:cups', 'Service cups has failed');
+  alert('alr_s2', 'service:sshd', 'Service sshd has failed'); // doesn't match "cups"
+  app.automation.tick();
+  app.automation.tick();
+  let runs = (await owner.get(`/api/automation/runs?policyId=${pol.id}`)).data;
+  assert.equal(runs.length, 1, 'once, and only for the matching alert');
+  assert.equal(runs[0].nodeId, pc.id);
+  const done = await waitFor(async () => (await owner.get(`/api/automation/runs?policyId=${pol.id}`)).data.find((x) => x.finishedAt));
+  assert.equal(done.status, 'success');
+  assert.match((await owner.get(`/api/automation/runs/${done.id}`)).data.output, /restarting cups/);
+  app.automation.tick();
+  const a = app.db.get("SELECT resolved_at, resolved_by FROM mon_alerts WHERE id = 'alr_s1'");
+  assert.ok(a.resolved_at, 'resolved after the script worked');
+  assert.equal(a.resolved_by, 'automation: Restart stopped services');
+  // The same service fails again a moment later: not again within the cooldown.
+  alert('alr_s3', 'service:cups', 'Service cups has failed');
+  app.automation.tick();
+  runs = (await owner.get(`/api/automation/runs?policyId=${pol.id}`)).data;
+  assert.equal(runs.length, 1, 'cooldown');
+  // Device types: an automation for Windows workstations doesn't cover this Linux computer.
+  const winOnly = (await owner.post('/api/automation/policies', { name: 'Win', scriptId: s.id, targets: { all: true, types: ['pc'] }, schedule: { type: 'alert', rules: ['service'] }, tz: 'UTC' })).data;
+  alert('alr_s4', 'service:cron', 'Service cron has failed');
+  app.automation.tick();
+  assert.equal((await owner.get(`/api/automation/runs?policyId=${winOnly.id}`)).data.length, 0);
+  // Except: an excluded device is left out even when its customer is chosen.
+  const ex = (await owner.patch(`/api/automation/policies/${pol.id}`, { targets: { tenantIds: [acme], exclude: [pc.id] } })).data;
+  assert.deepEqual(ex.targets.exclude, [pc.id]);
+  await owner.del(`/api/automation/policies/${pol.id}`);
+  await owner.del(`/api/automation/policies/${winOnly.id}`);
+});
+
 test('a queued run can be canceled; the agent then skips it', async () => {
   agentProc.kill();
   await new Promise((r) => setTimeout(r, 300));

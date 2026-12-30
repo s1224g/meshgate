@@ -1088,6 +1088,11 @@ CREATE INDEX IF NOT EXISTS script_runs_node ON script_runs(node_id, status);
 CREATE INDEX IF NOT EXISTS script_runs_time ON script_runs(created_at);
 -- Category and default arguments of a script; arguments of an automation and of each run.
 CREATE TABLE IF NOT EXISTS script_meta (script_id TEXT PRIMARY KEY, category TEXT NOT NULL DEFAULT '', default_args TEXT NOT NULL DEFAULT '');
+-- "When an alert opens, run a script": which alert each run answered (so it runs once per alert), and whether it was resolved.
+CREATE TABLE IF NOT EXISTS script_alert_runs (
+  policy_id TEXT NOT NULL, alert_id TEXT NOT NULL, run_id TEXT, node_id TEXT, created_at INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (policy_id, alert_id)
+);
 CREATE TABLE IF NOT EXISTS script_policy_args (policy_id TEXT PRIMARY KEY, args TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS script_run_args (run_id TEXT PRIMARY KEY, args TEXT NOT NULL DEFAULT '');
 

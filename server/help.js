@@ -211,7 +211,9 @@ A device's alerts also show on its **Overview**.`),
 Admin → **Automation** → Scripts.
 - **The library**: PowerShell, Batch and Bash scripts (built-in SBS ones and your own). Add or edit scripts with a name, category, description, default arguments and time limit.
 - **Run**: pick a script → choose customers or devices → Run. Or **Type a one-off script**. Results (output and exit code) appear under Runs.
-- **Automations**: run a script on a schedule (daily, weekly, monthly, in each customer's time zone), or once on every **new device** when it first checks in.
+- **Automations**: run a script on a schedule (daily, weekly, monthly, in each customer's time zone), once on every **new device** when it first checks in, or **when an alert opens**.
+  - **When an alert opens** (disk filling up, a service stopped, high CPU, memory or temperature, a failed backup): it runs on the device with the alert, once per alert. Optional: only alerts mentioning some words, critical only, resolve the alert when the script succeeds, and how long to wait before running again on the same device. In **Arguments**, **{service}** is the stopped service's name, **{disk}** the disk, **{message}** the alert text (example: a restart-service script with the argument **{service}**).
+  - **Where**: customers (or all), then **only** some device types (Windows servers, workstations, Macs, Linux) and **except** chosen devices; or devices one by one.
 From a device: device page → **Scripts**, or **Actions ▾ → Run a script…**.`),
 
   A('patches', 'Patch management', 'staff', 'patch patches windows update updates winget apps install scan reboot policy schedule security critical profile profiles maintenance window approval block defer rules', `
