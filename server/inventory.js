@@ -341,7 +341,7 @@ function install(deps) {
   // For Billing: this month's sales on a customer's bill.
   function billingLines(tid, month) {
     return db.all('SELECT * FROM inv_sales WHERE tenant_id = ? AND billed = 1 AND sold_on LIKE ? ORDER BY sold_on, number, serial', tid, `${month}-%`).map((s) => ({
-      item: `sale:${s.id}`, label: `Sold: ${s.item_name}${s.serial ? ` (SN ${s.serial})` : ''}`, unit: 'each', quantity: s.quantity, price: s.price, special: false, amount: r2(s.price * s.quantity),
+      item: `sale:${s.id}`, label: `Sold: ${s.item_name}${s.serial ? ` (SN ${s.serial})` : ''}`, unit: 'each', quantity: s.quantity, price: s.price, special: false, amount: r2(s.price * s.quantity), taxable: true,
     }));
   }
 

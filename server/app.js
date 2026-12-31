@@ -1351,7 +1351,8 @@ function createApp(opts = {}) {
       if (!r) throw new HttpError(404, 'no such endpoint');
       const m = r.re.exec(url.pathname);
       const p = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
-      const isAgent = url.pathname.startsWith('/api/agent/') || url.pathname.startsWith('/api/relay/') || url.pathname.startsWith('/api/email/inbound/'); // webhooks: authenticated by a secret in the URL, not cookies
+      const isAgent = url.pathname.startsWith('/api/agent/') || url.pathname.startsWith('/api/relay/') || url.pathname.startsWith('/api/email/inbound/') // webhooks: authenticated by a secret in the URL, not cookies
+        || url.pathname.startsWith('/api/v1/') || url.pathname.startsWith('/api/calendar/'); // the API (a key in the Authorization header) and calendar feeds (a secret in the URL)
       // CSRF: browser mutations must carry a custom header (impossible cross-site without CORS).
       if (!isAgent && req.method !== 'GET' && req.headers['x-meshgate'] !== '1') throw new HttpError(403, 'missing x-meshgate header');
       req.user = isAgent ? null : sessionUser(req);
@@ -1452,7 +1453,10 @@ function createApp(opts = {}) {
   // ---- add-on pricing and the monthly billing report
   const patches = require('./patches').install({ route, db, requireRole, requireUser, providerId, providerRole, HttpError, bad, audit, nodeAuth, bus, U, ONLINE_MS, POLL_WAIT_MS });
   const automation = require('./scripts').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, nodeAuth, bus, U, ONLINE_MS, POLL_WAIT_MS });
-  const billing = require('./billing').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, features, backup, sla, inventory });
+  require('./apikeys').install({ route, db, cfg, requireUser, providerRole, isSysAdmin, HttpError, bad, audit, U, providerId, tickets, ONLINE_MS });
+  require('./customfields').install({ route, db, requireUser, requireRole, providerRole, isSysAdmin, HttpError, bad, audit, U, providerId, tickets });
+  const products = require('./products').install({ route, db, requireUser, providerRole, isSysAdmin, HttpError, bad, audit, U, providerId });
+  const billing = require('./billing').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, features, backup, sla, inventory, products });
   require('./software').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation });
   require('./cleanup').install({ route, db, cfg, U, requireUser, providerRole, HttpError, bad, audit, automation });
   require('./devicelive').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation });

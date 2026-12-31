@@ -1384,6 +1384,96 @@ CREATE TABLE IF NOT EXISTS screen_node_mode (
   node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
   mode TEXT NOT NULL
 );
+-- Products and expenses: a catalog, and items added to tickets (billed with the month they were added).
+CREATE TABLE IF NOT EXISTS products (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'product',
+  sku TEXT NOT NULL DEFAULT '',
+  price REAL NOT NULL DEFAULT 0,
+  cost REAL,
+  taxable INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ticket_items (
+  id TEXT PRIMARY KEY,
+  ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  tenant_id TEXT NOT NULL,
+  product_id TEXT,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'product',
+  quantity REAL NOT NULL DEFAULT 1,
+  price REAL NOT NULL DEFAULT 0,
+  cost REAL,
+  taxable INTEGER NOT NULL DEFAULT 1,
+  billable INTEGER NOT NULL DEFAULT 1,
+  note TEXT NOT NULL DEFAULT '',
+  added_by TEXT NOT NULL DEFAULT '',
+  added_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ticket_items_bill ON ticket_items(tenant_id, added_at);
+-- Sales tax: a customer that's exempt, or has its own rate.
+CREATE TABLE IF NOT EXISTS customer_tax (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  exempt INTEGER NOT NULL DEFAULT 0,
+  rate REAL
+);
+-- Custom fields on customers, devices, contacts and tickets, and their values.
+CREATE TABLE IF NOT EXISTS custom_fields (
+  id TEXT PRIMARY KEY,
+  entity TEXT NOT NULL,
+  label TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT 'text',
+  options TEXT NOT NULL DEFAULT '[]',
+  required INTEGER NOT NULL DEFAULT 0,
+  staff_only INTEGER NOT NULL DEFAULT 1,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS custom_values (
+  field_id TEXT NOT NULL REFERENCES custom_fields(id) ON DELETE CASCADE,
+  record_id TEXT NOT NULL,
+  entity TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY (field_id, record_id)
+);
+-- Ticket forms ("New employee setup"): questions whose answers become the ticket's description.
+CREATE TABLE IF NOT EXISTS ticket_forms (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  fields TEXT NOT NULL DEFAULT '[]',
+  subject TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL DEFAULT '',
+  grp TEXT NOT NULL DEFAULT '',
+  for_customers INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+-- API keys for the /api/v1/ API (stored hashed), and each technician's private calendar feed address.
+CREATE TABLE IF NOT EXISTS api_keys (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  key_hash TEXT NOT NULL UNIQUE,
+  prefix TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'read',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER,
+  revoked_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS calendar_feeds (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  scope TEXT NOT NULL DEFAULT 'mine',
+  created_at INTEGER NOT NULL
+);
 `;
 
 function open(file) {

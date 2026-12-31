@@ -17,7 +17,7 @@ const BUILTIN = {
   storage: { label: 'Backup storage', unit: 'GB' },
   network: { label: 'Network Discovery', unit: 'device' },
 };
-const DEFAULTS = { currency: 'USD', prices: { vpn: 0, remote: 0, backup: 0, storage: 0, network: 0 }, addons: [], rates: [{ id: 'rt_hourly', name: 'Hourly Rate', price: 100 }] };
+const DEFAULTS = { currency: 'USD', prices: { vpn: 0, remote: 0, backup: 0, storage: 0, network: 0 }, addons: [], rates: [{ id: 'rt_hourly', name: 'Hourly Rate', price: 100 }], tax: { rate: 0, name: 'Sales tax', services: false } };
 const round2 = (n) => Math.round(n * 100) / 100;
 
 function install(deps) {
@@ -93,7 +93,15 @@ function install(deps) {
       if (deps.sla) lines.push(...deps.sla.billingLines(c.id, month, lines.filter((l) => l.item.startsWith('labor:'))));
       // Computers and parts sold from inventory this month (one-time charges).
       if (deps.inventory) lines.push(...deps.inventory.billingLines(c.id, month));
-      return { id: c.id, name: c.name, days, lines, total: round2(lines.reduce((t, l) => t + l.amount, 0)) };
+      // Products and expenses added to tickets this month.
+      if (deps.products) lines.push(...deps.products.billingLines(c.id, month));
+      // Sales tax: on goods (and on services and labor too, if set), at the customer's rate unless it's exempt.
+      const tax = { ...DEFAULTS.tax, ...(s.tax || {}) };
+      const ct = db.get('SELECT * FROM customer_tax WHERE tenant_id = ?', c.id);
+      const rate = ct?.exempt ? 0 : (ct?.rate ?? tax.rate);
+      const base = round2(lines.filter((l) => l.taxable || (tax.services && !l.item.startsWith('sale:') && !l.item.startsWith('ticketitem:'))).reduce((t, l) => t + l.amount, 0));
+      if (rate > 0 && base > 0) lines.push({ item: 'tax', label: `${tax.name} ${rate}% on ${base.toFixed(2)}`, unit: '', quantity: 1, price: round2(base * rate / 100), special: ct?.rate != null, amount: round2(base * rate / 100) });
+      return { id: c.id, name: c.name, days, lines, taxExempt: !!ct?.exempt, total: round2(lines.reduce((t, l) => t + l.amount, 0)) };
     });
     return { month, currency: s.currency, customers: out, total: round2(out.reduce((t, c) => t + c.total, 0)) };
   }
@@ -104,7 +112,7 @@ function install(deps) {
     const month = monthOf(url.searchParams.get('month'));
     if (month === day().slice(0, 7)) await snapshot(); // this month: include right now
     const s = settings();
-    return { ...report(month), current: month === day().slice(0, 7), builtin: BUILTIN, prices: s.prices, addons: s.addons, rates: s.rates };
+    return { ...report(month), current: month === day().slice(0, 7), builtin: BUILTIN, prices: s.prices, addons: s.addons, rates: s.rates, tax: { ...DEFAULTS.tax, ...(s.tax || {}) } };
   });
 
   route('GET', '/api/billing/export.csv', async ({ req, res, url }) => {
@@ -159,11 +167,38 @@ function install(deps) {
     return { prices: s.prices, addons: s.addons, rates: s.rates, currency: s.currency };
   });
 
+  // Sales tax: the rate, its name on the bill, and whether services and labor are taxed too.
+  route('PUT', '/api/billing/tax', ({ req, body }) => {
+    const u = requireBilling(req);
+    const s = settings();
+    const cur = { ...DEFAULTS.tax, ...(s.tax || {}) };
+    const rate = body.rate === undefined ? cur.rate : Number(body.rate);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 30) throw bad('the tax rate must be 0 to 30%');
+    s.tax = { rate: Math.round(rate * 1000) / 1000, name: body.name === undefined ? cur.name : (String(body.name).trim().slice(0, 40) || 'Sales tax'), services: body.services === undefined ? cur.services : !!body.services };
+    save(s);
+    audit(providerId(), u.email, 'billing.tax', 'sales tax', s.tax);
+    return { tax: s.tax };
+  });
+  route('PUT', '/api/billing/customers/:tid/tax', ({ req, p, body }) => {
+    const u = requireBilling(req);
+    const c = customers().find((x) => x.id === p.tid);
+    if (!c) throw new HttpError(404, 'customer not found');
+    const exempt = !!body.exempt;
+    const rate = body.rate === '' || body.rate === null || body.rate === undefined ? null : Number(body.rate);
+    if (rate !== null && (!Number.isFinite(rate) || rate < 0 || rate > 30)) throw bad('the tax rate must be 0 to 30%');
+    if (!exempt && rate === null) db.run('DELETE FROM customer_tax WHERE tenant_id = ?', c.id);
+    else db.run('INSERT INTO customer_tax (tenant_id, exempt, rate) VALUES (?,?,?) ON CONFLICT(tenant_id) DO UPDATE SET exempt = excluded.exempt, rate = excluded.rate', c.id, exempt ? 1 : 0, rate);
+    audit(c.id, u.email, 'billing.customer_tax', c.name, { exempt, rate });
+    return { exempt, rate };
+  });
+
   // One customer's special prices.
   route('GET', '/api/billing/customers/:tid', ({ req, p }) => {
     requireBilling(req);
     if (!customers().some((c) => c.id === p.tid)) throw new HttpError(404, 'customer not found');
-    return { overrides: Object.fromEntries(db.all('SELECT item, price, quantity FROM billing_overrides WHERE tenant_id = ?', p.tid).map((o) => [o.item, { price: o.price, quantity: o.quantity }])) };
+    const ct = db.get('SELECT exempt, rate FROM customer_tax WHERE tenant_id = ?', p.tid);
+    return { overrides: Object.fromEntries(db.all('SELECT item, price, quantity FROM billing_overrides WHERE tenant_id = ?', p.tid).map((o) => [o.item, { price: o.price, quantity: o.quantity }])),
+      tax: { exempt: !!ct?.exempt, rate: ct?.rate ?? null } };
   });
   route('PUT', '/api/billing/customers/:tid', ({ req, p, body }) => {
     const u = requireBilling(req);

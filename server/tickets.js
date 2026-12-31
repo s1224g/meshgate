@@ -223,6 +223,7 @@ function install(deps) {
   const event = (e) => setImmediate(() => bus.emit('ticket:event', e));
   // Ticket automation rules (ticketrules.js) hook in here; they run inside the same transaction.
   let rulesHook = null;
+  let formHook = null;
 
   // A reply on a ticket (web, email, tray). Customer replies reopen tickets waiting on them.
   function addComment(t, { authorId = null, name, email, body, internal = false, via = 'web', byTech }) {
@@ -311,6 +312,9 @@ function install(deps) {
     const tid = body.tenantId && body.tenantId !== p.tid ? body.tenantId : p.tid;
     if (tid !== p.tid && !(isTech(req.user, tid) && p.tid === providerId())) throw new HttpError(404, 'organization not found');
     const tech = isTech(req.user, tid);
+    // A ticket form (customfields.js): its answers become the description; it can set title, priority, type and group.
+    let fromForm = null;
+    if (body.formId && formHook) { fromForm = formHook(body, tech); body = { ...body, subject: fromForm.subject, body: fromForm.body, priority: fromForm.priority ?? body.priority }; }
     const { subject, text, priority } = readNew(body);
     let assigneeId = null;
     if (tech && body.assigneeId) {
@@ -322,6 +326,7 @@ function install(deps) {
         : { name: req.user.name, email: req.user.email, userId: req.user.id };
     // Type, impact, group, schedule and work time are for technicians.
     const extra = tech ? readProps(body) : {};
+    if (fromForm) { const fp = readProps({ type: fromForm.type, group: fromForm.group }); if (fp.type && !extra.type) extra.type = fp.type; if (fp.grp && !extra.grp) extra.grp = fp.grp; }
     const work = tech && body.workSeconds ? Math.min(Math.max(Math.round(+body.workSeconds) || 0, 0), 24 * 3600) : 0;
     const t = create({ tid, subject, body: text, priority, nodeId: body.nodeId || null, requester, assigneeId, source: tech ? 'web' : 'portal', author: req.user, extra, work });
     audit(tid, req.user.email, 'ticket.create', `#${t.number} ${subject}`);
@@ -718,6 +723,7 @@ function install(deps) {
     badge, isTech, create, addComment, technicians, statusList, statusOf, shownStatus, props, setProps,
     meta: () => ({ types: TYPES, impacts: IMPACTS, groups }),
     onRules: (fn) => { rulesHook = fn; },
+    onForm: (fn) => { formHook = fn; },
   };
 }
 
