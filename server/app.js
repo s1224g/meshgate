@@ -1390,25 +1390,28 @@ function createApp(opts = {}) {
     if (draft && !body.draft) throw bad('email is not set up yet: add the Postmark token and From address in Settings → Ticket email');
     const EMAIL = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:"]+$/;
     const to = [...new Set((Array.isArray(body.to) ? body.to : String(body.to || '').split(/[,;\s]+/)).map((x) => String(x).trim().toLowerCase()).filter(Boolean))];
-    if (!to.length) throw bad('enter an email address or choose a contact');
+    if (!to.length && !body.preview) throw bad('enter an email address or choose a contact');
     if (to.length > 20) throw bad('up to 20 recipients at a time');
     const badOne = to.find((x) => !EMAIL.test(x) || x.length > 200);
     if (badOne) throw bad(`"${badOne}" is not an email address`);
     const note = String(body.note || '').slice(0, 2000).trim();
     const who = req.user.name || req.user.email;
-    const link = cfg.publicUrl ? `${cfg.publicUrl}/#/t/${a.tenant_id}/${a.node_id ? `device/${a.node_id}` : 'alerts'}` : '';
     const fmt = (ms) => new Date(ms).toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' }) + ' ET';
-    const subject = `[${a.severity === 'critical' ? 'Critical' : 'Warning'}] ${a.node_name}: ${a.message}`.slice(0, 200);
-    const text = `${who} forwarded this alert to you.${note ? `\n\n${note}` : ''}\n\n`
-      + `Alert:     ${a.message}\nSeverity:  ${a.severity === 'critical' ? 'Critical' : 'Warning'}\nDevice:    ${a.node_name}${a.os ? ` (${a.os})` : ''}\nCustomer:  ${a.customer}\n`
-      + `Type:      ${a.rule}\nOpened:    ${fmt(a.opened_at)}\nStatus:    ${a.resolved_at ? `Resolved ${fmt(a.resolved_at)}` : a.acked_at ? `Acknowledged by ${a.acked_by}` : 'Open'}\n`
-      + `${link ? `\nOpen the device: ${link}\n` : ''}\n${db.get('SELECT name FROM tenants WHERE id = ?', providerId() || p.tid)?.name || 'SBS Beacon'}`;
+    const RULE = { disk: 'Disk space', offline: 'Device offline', service: 'Service stopped', cpu: 'High CPU', memory: 'High memory', temperature: 'High temperature', protect: 'Antivirus', threat: 'Threat found', backup: 'Backup' };
+    const sev = a.severity === 'critical' ? 'Critical' : 'Warning';
+    const subject = `[${sev}] ${a.node_name}: ${a.message}`.slice(0, 200);
+    const rows = [['Device', `${a.node_name}${a.os ? ` (${a.os})` : ''}`], ['Customer', a.customer], ['Type', RULE[a.rule] || (a.rule ? a.rule[0].toUpperCase() + a.rule.slice(1) : '—')],
+      ['Opened', fmt(a.opened_at)], ['Status', a.resolved_at ? `Resolved ${fmt(a.resolved_at)}` : a.acked_at ? `Acknowledged by ${a.acked_by}` : 'Open']];
+    const signature = mailer.templates().signature || (db.get('SELECT name FROM tenants WHERE id = ?', providerId() || p.tid)?.name || 'SBS Beacon');
+    const m = mailer.alertEmail({ intro: `${who} forwarded this alert to you.`, note, severity: a.severity, headline: a.message, rows, signature });
+    const text = m.text;
+    if (body.preview) return { subject, text, html: draft ? null : m.previewHtml, draft };
     if (draft) {
       audit(p.tid, req.user.email, 'alert.forward', a.node_name, `${a.message} → ${to.join(', ')} (from their email program)`);
       return { draft: true, to, subject, text };
     }
     const sent = [], failed = [];
-    for (const r of to) ((await mailer.send({ to: r, subject, text })) ? sent : failed).push(r);
+    for (const r of to) ((await mailer.send({ to: r, subject, text, html: m.html, attachments: m.attachments })) ? sent : failed).push(r);
     audit(p.tid, req.user.email, 'alert.forward', a.node_name, `${a.message} → ${sent.join(', ') || 'nobody'}${failed.length ? ` (failed: ${failed.join(', ')})` : ''}`);
     if (!sent.length) throw bad(`the email could not be sent${failed.length ? ` to ${failed.join(', ')}` : ''}: check Settings → Ticket email`);
     return { sent, failed };

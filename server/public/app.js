@@ -330,7 +330,7 @@ function customerTabs(t, admin) {
     ['monitoring', 'Alerts', 'alerts', null, true, t.stats.openAlerts],
     ['passwords', 'Passwords', 'key', null, isStaff()],
     ['patches', 'Patches', 'patch', null, admin],
-    ['files', 'Attachments', 'doc', null, isStaff()],
+    ['files', 'Files & photos', 'doc', null, false], // now under Documentation → Files & photos
     // Services (a Services ▾ menu on the customer page)
     ['protect', 'Antivirus', 'antivirus'],
     ['backup', 'Backup', 'backup', null, admin],
@@ -3002,6 +3002,18 @@ async function forwardAlertModal(tid, customer, a) {
   search.addEventListener('input', () => { q = search.value.toLowerCase(); fill(); });
   const other = h('input', { type: 'text', placeholder: 'name@example.com, another@example.com' });
   const note = h('textarea', { rows: 3, placeholder: 'Optional: a note at the top of the email' });
+  const prev = h('div', { class: 'fwd-prev' });
+  let pt = null;
+  const preview = () => { clearTimeout(pt); pt = setTimeout(async () => {
+    try {
+      const r = await api('POST', `/api/t/${tid}/alerts/${a.id}/forward`, { to: [], note: note.value, preview: true, draft: true });
+      const frame = h('iframe', { sandbox: '', style: 'width:100%;height:360px;border:1px solid var(--line);border-radius:8px;background:#f5f7fa' });
+      frame.srcdoc = r.html || `<pre style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;white-space:pre-wrap;padding:14px 16px;margin:0;background:#fff">${r.text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</pre>`;
+      prev.replaceChildren(h('div', { class: 'sub', style: 'margin-bottom:6px' }, h('b', {}, 'Subject: '), r.subject, r.draft ? ' · opens in your email program as plain text (ticket email is off)' : ''), frame);
+    } catch (e) { prev.replaceChildren(h('div', { class: 'err' }, e.message)); }
+  }, 300); };
+  note.addEventListener('input', preview);
+  preview();
   const send = action(async () => {
     const to = [...[...boxes.values()].filter((b) => b.checked).map((b) => b.value), ...other.value.split(/[,;\s]+/).filter(Boolean)];
     const r = await api('POST', `/api/t/${tid}/alerts/${a.id}/forward`, { to, note: note.value, draft: true });
@@ -3020,7 +3032,8 @@ async function forwardAlertModal(tid, customer, a) {
       people.length ? [people.length > 6 ? search : null, listEl] : h('div', { class: 'sub' }, 'This customer has no contacts with an email address yet.')),
     h('div', { class: 'field' }, h('label', {}, 'Other email addresses'), other, h('div', { class: 'hint' }, 'Separate several with commas.')),
     h('div', { class: 'field' }, h('label', {}, 'Note'), note),
-    h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: send }, 'Send')));
+    h('details', { class: 'fwd-details' }, h('summary', {}, 'Preview the email'), prev),
+    h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:10px' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: send }, 'Send')));
 }
 
 // ---------- every open alert (provider staff) ----------
@@ -5395,7 +5408,7 @@ async function customerFilesPage(main, t) {
     await api('POST', `/api/t/${t.id}/files/folders`, { name, parentId: cur }); toast('Folder made'); render();
   }, err);
   pick.addEventListener('change', () => { const f = [...pick.files]; pick.value = ''; upload(f); });
-  main.append(header('Attachments', `Pictures, PDFs, Word and Excel files for ${t.name}, up to 25 MB each, in folders if you like. Drag files onto this page or use Upload.`,
+  main.append(header('Files & photos', `SBS's own documents for ${t.name}: photos, floor plans, diagrams, PDFs, Word and Excel files, up to 25 MB each, in folders (e.g. "Server room photos"). Only SBS sees them. Drag files onto this page or use Upload.`,
     pick, h('button', { onclick: newFolder }, '+ New folder'), h('button', { class: 'primary', onclick: () => pick.click() }, cur ? `⬆ Upload to ${byId.get(cur).name}` : '⬆ Upload files')), err);
   // Drop anywhere on the page: into the open folder.
   main.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); main.classList.add('fl-drop'); } });
@@ -5419,7 +5432,7 @@ async function customerFilesPage(main, t) {
       h('a', { class: 'button sm', href: url(f), download: f.name, title: 'Download' }, '⬇'),
       h('button', { class: 'sm', title: 'Rename, add a note or move to a folder', onclick: () => fileEditModal(t, f, d.folders) }, '✎'),
       h('button', { class: 'sm danger', title: 'Delete', onclick: action(async () => { if (!confirm(`Delete ${f.name}?`)) return; await api('DELETE', `/api/t/${t.id}/files/${f.id}`); toast('Deleted'); render(); }, err) }, '🗑'));
-    const crumbs = h('div', { class: 'fl-crumbs' }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); open(null); } }, `All attachments (${d.files.length})`),
+    const crumbs = h('div', { class: 'fl-crumbs' }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); open(null); } }, `All files (${d.files.length})`),
       ...path(cur).flatMap((x) => [h('span', { class: 'sub' }, ' › '), x.id === cur ? h('b', {}, x.name) : h('a', { href: '#', onclick: (e) => { e.preventDefault(); open(x.id); } }, x.name)]),
       cur ? h('span', { class: 'fl-folder-acts' },
         h('button', { class: 'sm', onclick: action(async () => { const n = prompt('Rename the folder:', byId.get(cur).name); if (!n?.trim()) return; await api('PATCH', `/api/t/${t.id}/files/folders/${cur}`, { name: n }); toast('Renamed'); render(); }, err) }, 'Rename folder'),
@@ -5429,7 +5442,7 @@ async function customerFilesPage(main, t) {
       searching ? h('h3', { style: 'margin:0 0 12px' }, `Found ${own.length}`) : crumbs,
       subs.length ? h('div', { class: 'fl-folders' }, subs.map((x) => h('button', { class: 'fl-folder', onclick: () => open(x.id), title: `Open ${x.name}` }, h('span', { class: 'fl-folder-ico' }, '📁'), h('span', {}, h('b', {}, x.name), h('div', { class: 'sub' }, `${count(x.id)} item${count(x.id) === 1 ? '' : 's'}`))))) : null,
       empty ? (searching ? h('div', { class: 'sub' }, 'Nothing matches.')
-        : h('div', { class: 'fl-empty', onclick: () => pick.click() }, h('div', { style: 'font-size:28px' }, '📁'), h('b', {}, cur ? `${byId.get(cur).name} is empty` : 'No attachments yet'), h('div', { class: 'sub' }, 'Drag files here or click to upload: pictures, PDFs, Word and Excel files.'))) : null,
+        : h('div', { class: 'fl-empty', onclick: () => pick.click() }, h('div', { style: 'font-size:28px' }, '📁'), h('b', {}, cur ? `${byId.get(cur).name} is empty` : 'No files yet'), h('div', { class: 'sub' }, 'Drag files here or click to upload: pictures, PDFs, Word and Excel files.'))) : null,
       pics.length ? h('div', { class: 'fl-grid' }, pics.map((f) => h('figure', { class: 'fl-pic' },
         h('a', { href: url(f, true), target: '_blank', rel: 'noopener', title: 'Open full size' }, h('img', { src: url(f, true), alt: f.name, loading: 'lazy' })),
         h('figcaption', {}, h('div', { class: 'name', title: f.name }, f.name), f.note ? h('div', { class: 'sub' }, f.note) : null, where(f), h('div', { class: 'row', style: 'justify-content:space-between' }, h('span', { class: 'sub' }, `${fmtBytes(f.size)} · ${ago(f.at)}`), act(f)))))) : null,
@@ -5449,7 +5462,7 @@ function fileEditModal(t, f, folders = []) {
   const note = h('input', { type: 'text', value: f.note || '', maxlength: 300, placeholder: 'e.g. Signed service agreement 2026' });
   const byId = new Map(folders.map((x) => [x.id, x]));
   const label = (x) => { const p = []; for (let y = x; y; y = byId.get(y.parentId)) p.unshift(y.name); return p.join(' › '); };
-  const where = h('select', {}, h('option', { value: '' }, 'All attachments (no folder)'), folders.map((x) => [label(x), x]).sort((a, b) => a[0].localeCompare(b[0])).map(([l, x]) => h('option', { value: x.id, selected: f.folderId === x.id }, `📁 ${l}`)));
+  const where = h('select', {}, h('option', { value: '' }, 'All files (no folder)'), folders.map((x) => [label(x), x]).sort((a, b) => a[0].localeCompare(b[0])).map(([l, x]) => h('option', { value: x.id, selected: f.folderId === x.id }, `📁 ${l}`)));
   openModal('Edit attachment', err, h('div', { class: 'field' }, h('label', {}, 'Name'), name), h('div', { class: 'field' }, h('label', {}, 'Note'), note),
     folders.length ? h('div', { class: 'field' }, h('label', {}, 'Folder'), where) : null,
     h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: action(async () => {
@@ -6900,6 +6913,7 @@ async function docsCustomer(main, t) {
   const side = h('aside', { class: 'doc-side' },
     h('button', { class: `rb-item ${!docUI.ctype ? 'on' : ''}`, onclick: () => { docUI.ctype = ''; render(); } }, h('span', {}, '🏠 Overview')),
     h('button', { class: `rb-item ${docUI.ctype === 'exp' ? 'on' : ''}`, onclick: () => { docUI.ctype = 'exp'; render(); } }, h('span', {}, '⏰ Expirations')),
+    h('button', { class: `rb-item ${docUI.ctype === 'files' ? 'on' : ''}`, onclick: () => { docUI.ctype = 'files'; render(); } }, h('span', {}, '📁 Files & photos'), ov.files ? h('span', { class: 'count' }, String(ov.files)) : null),
     cats.map((c) => [h('h3', {}, c), types.filter((x) => x.category === c).map((x) => h('button', { class: `rb-item doc-type ${docUI.ctype === x.id ? 'on' : ''}`, onclick: () => { docUI.ctype = x.id; render(); } },
       h('span', {}, `${x.icon} ${x.name}`), ov.counts[x.id] ? h('span', { class: 'count' }, String(ov.counts[x.id])) : null))]),
     h('div', { class: 'doc-side-links' }, h('h3', {}, 'Also for this customer'),
@@ -6908,9 +6922,10 @@ async function docsCustomer(main, t) {
   const body = h('div', { class: 'doc-main' });
   main.append(h('div', { class: 'doc-layout' }, side, body));
   if (docUI.ctype === 'exp') { body.append(header('Expirations')); return docExpirations(body, t.id); }
+  if (docUI.ctype === 'files') return customerFilesPage(body, t);
   const type = types.find((x) => x.id === docUI.ctype);
   if (!type) {
-    body.append(header('Documentation', `${t.name}’s IT documentation.`));
+    body.append(header('Documentation', `${t.name}’s IT documentation.`, h('button', { onclick: () => { docUI.ctype = 'files'; render(); } }, `📁 Files & photos${ov.files ? ` (${ov.files})` : ''}`)));
     body.append(h('div', { class: 'doc-cards' }, cats.map((c) => h('div', { class: 'card doc-card' }, h('h3', {}, c),
       types.filter((x) => x.category === c).map((x) => h('div', { class: 'doc-card-row' },
         h('a', { href: '#', onclick: (e) => { e.preventDefault(); docUI.ctype = x.id; render(); } }, `${x.icon} ${x.name}`),

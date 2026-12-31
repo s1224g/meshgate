@@ -301,7 +301,7 @@ function install(deps) {
     requireTech(req);
     const counts = db.all('SELECT type_id, COUNT(*) AS n FROM doc_items WHERE tenant_id = ? AND archived = 0 GROUP BY type_id', p.tid);
     const recent = db.all('SELECT * FROM doc_items WHERE tenant_id = ? AND archived = 0 ORDER BY updated_at DESC LIMIT 8', p.tid).map((d) => summary(d, getType(d.type_id)));
-    return { counts: Object.fromEntries(counts.map((c) => [c.type_id, c.n])), recent };
+    return { counts: Object.fromEntries(counts.map((c) => [c.type_id, c.n])), recent, files: db.get('SELECT COUNT(*) AS n FROM customer_files WHERE tenant_id = ?', p.tid)?.n || 0 };
   });
 
   // ---------- attachments ----------

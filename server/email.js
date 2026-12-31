@@ -333,7 +333,31 @@ ${foot ? `<div style="margin-top:22px;padding-top:12px;border-top:1px solid #e5e
     return { domains: list };
   });
 
-  return { send, configured, compose, templates };
+  // A forwarded alert: a short note, a colored severity bar, a table of details, the signature; logo when it's on.
+  function alertEmail({ intro, note, severity, headline, rows, signature }) {
+    const tpl = templates();
+    const sig = signature || tpl.signature || '';
+    const crit = severity === 'critical';
+    const text = [intro, note, `${crit ? 'CRITICAL' : 'WARNING'}: ${headline}`, rows.map(([k, v]) => `${k}: ${v}`).join('\n'), sig].filter(Boolean).join('\n\n');
+    const logo = tpl.logo ? logoFile() : null;
+    const para = (x) => esc(x).replace(/\n/g, '<br>');
+    const color = crit ? '#b91c1c' : '#b45309', soft = crit ? '#fef2f2' : '#fffbeb';
+    const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#f5f7fa;font-family:Segoe UI,Arial,sans-serif;color:#1f2937;font-size:15px;line-height:1.5">
+<div style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:24px">
+${logo ? '<img src="cid:logo" alt="" style="max-height:56px;max-width:220px;margin-bottom:18px">' : ''}
+<div style="color:#4b5563">${para(intro)}</div>
+${note ? `<div style="margin-top:12px;padding:10px 14px;background:#f3f4f6;border-radius:8px">${para(note)}</div>` : ''}
+<div style="margin-top:18px;border-left:4px solid ${color};background:${soft};border-radius:6px;padding:12px 14px">
+<div style="font-size:12px;font-weight:700;letter-spacing:.06em;color:${color}">${crit ? 'CRITICAL' : 'WARNING'}</div>
+<div style="font-size:17px;font-weight:600;margin-top:2px">${esc(headline)}</div></div>
+<table style="margin-top:14px;border-collapse:collapse;width:100%;font-size:14px">${rows.map(([k, v]) => `<tr><td style="padding:6px 0;color:#6b7280;width:110px;vertical-align:top">${esc(k)}</td><td style="padding:6px 0">${esc(v)}</td></tr>`).join('')}</table>
+${sig ? `<div style="margin-top:20px;padding-top:12px;border-top:1px solid #e5e7eb;color:#374151">${para(sig)}</div>` : ''}
+</div></body></html>`;
+    const attachments = logo ? [{ Name: 'logo', Content: logo.data.toString('base64'), ContentType: logo.type, ContentID: 'cid:logo' }] : undefined;
+    return { text, html, attachments, previewHtml: html.replace('cid:logo', logo ? `data:${logo.type};base64,${logo.data.toString('base64')}` : '') };
+  }
+
+  return { send, configured, compose, templates, alertEmail };
 }
 
 module.exports = { install };
