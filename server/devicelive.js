@@ -257,7 +257,16 @@ function parseSystem(win, rest) {
     return {
       hardware: { ...hw, dimms: arr(hw.dimms), nics: arr(hw.nics) },
       disks: arr(j.disks).map((d) => ({ ...d, drives: arr(d.drives) })),
-      os: { ...o, office: arr(o.office), officeKeys: arr(o.officeKeys), antivirus: arr(o.antivirus), antispyware: arr(o.antispyware), firewallProducts: arr(o.firewallProducts), firewall: arr(o.firewall) },
+      os: (() => {
+        // Security Center keeps old entries for the same product: one row per name (on and up to date if any entry is).
+        const once = (list) => [...arr(list).reduce((m, x) => { const k = String(x.name || '').trim(); const c = m.get(k); m.set(k, c ? { ...c, on: c.on || x.on, current: c.current || x.current } : { ...x, name: k }); return m; }, new Map()).values()];
+        const av = once(o.antivirus);
+        let spy = once(o.antispyware);
+        // Windows 11 stopped reporting anti-spyware on its own: the antivirus covers it.
+        const spyFromAv = !spy.length && av.length > 0;
+        if (spyFromAv) spy = av.map((x) => ({ ...x, viaAntivirus: true }));
+        return { ...o, office: arr(o.office), officeKeys: once(o.officeKeys), antivirus: av, antispyware: spy, firewallProducts: once(o.firewallProducts), firewall: arr(o.firewall) };
+      })(),
     };
   }
   const [head = '', disksTxt = '', dfTxt = '', fwTxt = ''] = rest.split(new RegExp(`${MARK}(?:disks|df|fw)`));

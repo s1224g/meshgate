@@ -9064,7 +9064,8 @@ async function devSystemTab(body, t, n, admin, tab) {
             h('td', { style: 'width:160px' }, x.free == null ? null : h('div', {}, bar(x.size - x.free, x.size), h('div', { class: 'sub' }, `${pct(x.size - x.free, x.size)}% used`))))))) : h('div', { class: 'sub' }, 'No drives on this disk.')))
         : [h('div', { class: 'card empty' }, 'No disks reported.')]));
     } else {
-      const sec = (list, label) => (list.length ? h('div', {}, list.map((x) => h('div', {}, h('b', {}, x.name), ' ', onOff(x.on), x.on && x.current === false ? h('span', { class: 'chip warn', style: 'margin-left:4px' }, 'out of date') : null))) : h('span', { class: 'sub' }, label));
+      const sec = (list, label) => (list.length ? h('div', {}, list.map((x) => h('div', {}, h('b', {}, x.name), ' ', onOff(x.on), x.on && x.current === false ? h('span', { class: 'chip warn', style: 'margin-left:4px' }, 'out of date') : null,
+        x.viaAntivirus ? h('span', { class: 'sub' }, ' (by the antivirus: Windows no longer reports anti-spyware on its own)') : null))) : h('span', { class: 'sub' }, label));
       const fw = os.firewall.length ? h('div', {}, os.firewall.map((x) => h('span', { style: 'margin-right:10px' }, `${x.name} `, onOff(x.on)))) : dash;
       const officeKeys = os.officeKeys.length ? h('div', {}, os.officeKeys.map((k) => h('div', {}, h('span', { class: 'mono' }, `•••••-•••••-•••••-•••••-${k.partial}`), h('span', { class: 'sub' }, ` ${k.name.replace(/^Office \d+, /, '')}${k.status === 1 ? ' · activated' : ''}`)))) : dash;
       out.replaceChildren(h('div', { class: 'grid2 dev-grid' },
