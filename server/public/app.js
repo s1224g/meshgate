@@ -104,7 +104,7 @@ window.addEventListener('hashchange', render);
 
 async function loadMe() {
   try { state.me = await api('GET', '/api/me'); } catch { state.me = null; }
-  if (state.me && !state.me.user.mustChangePassword) await Promise.all([loadTicketStatuses(), api('GET', '/api/me/quicklinks').then((r) => { state.quick = r.links; }).catch(() => { state.quick = []; }), isStaff() ? loadNotes() : null]);
+  if (state.me && !state.me.user.mustChangePassword && !state.me.user.mustSetUpMfa) await Promise.all([loadTicketStatuses(), api('GET', '/api/me/quicklinks').then((r) => { state.quick = r.links; }).catch(() => { state.quick = []; }), isStaff() ? loadNotes() : null]);
 }
 
 async function render() {
@@ -119,6 +119,7 @@ async function render() {
     return go(state.config.needsSetup ? '#/signup' : '#/login');
   }
   if (state.me.user.mustChangePassword) return choosePasswordPage(); // a temporary password: choose your own first
+  if (state.me.user.mustSetUpMfa) return mfaRequiredPage(); // required by an administrator: set up two-step sign-in first
   const after = sessionStorage.getItem('after');
   if (after) { sessionStorage.removeItem('after'); if (after !== hash) return go(after); }
   let m;
@@ -144,7 +145,8 @@ function authPage(mode) {
   const form = h('form', {
     onsubmit: action(async () => {
       const f = Object.fromEntries(new FormData(form));
-      await api('POST', signup ? '/api/auth/signup' : '/api/auth/login', f);
+      const r = await api('POST', signup ? '/api/auth/signup' : '/api/auth/login', f);
+      if (r?.mfa) return codeStep(r.ticket);
       state.me = null;
       go('#/');
     }, err),
@@ -167,6 +169,96 @@ function authPage(mode) {
     h('p', { class: 'muted small', style: 'margin-top:16px;text-align:center' },
       signup ? h('a', { href: '#/login' }, 'I already have an account')
         : state.config.allowSignup ? h('a', { href: '#/signup' }, 'Create an account') : 'Ask an administrator for an invite.'))));
+}
+
+// Sign-in, step 2: the 6-digit code from the authenticator app (or a backup code).
+function codeStep(ticket) {
+  const err = h('div');
+  const code = h('input', { type: 'text', name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', required: true, maxlength: 11, placeholder: '123 456', style: 'font-size:20px;letter-spacing:3px;text-align:center' });
+  const form = h('form', { onsubmit: action(async () => {
+    const r = await api('POST', '/api/auth/mfa', { ticket, code: code.value });
+    if (r.usedBackup) sessionStorage.setItem('backupNote', String(r.backupLeft));
+    state.me = null; go('#/');
+  }, err) }, err,
+  h('div', { class: 'field' }, h('label', {}, 'Code from your authenticator app'), code,
+    h('div', { class: 'hint' }, 'Lost your phone? Enter one of your backup codes instead (like 3f9a2-c81d0).')),
+  h('button', { class: 'primary', type: 'submit', style: 'width:100%;justify-content:center' }, 'Verify'));
+  $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' },
+    h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Beacon'),
+    h('h1', { style: 'margin-bottom:4px' }, 'Two-step sign-in'),
+    h('p', { class: 'muted' }, 'Open your authenticator app and enter the code for SBS Beacon.'),
+    form,
+    h('p', { class: 'muted small', style: 'margin-top:16px;text-align:center' }, h('a', { href: '#/login', onclick: () => setTimeout(render, 0) }, 'Start over'), ' · Still stuck? Ask your administrator to reset it.'))));
+  code.focus();
+}
+
+// Two-step sign-in setup: scan the QR code, enter a code, save the backup codes. Used from My account,
+// and as a full page when an administrator requires it.
+async function mfaSetup(box, done) {
+  const err = h('div');
+  const s = await api('POST', '/api/me/mfa/setup');
+  const qr = h('div', { style: 'background:#fff;display:inline-block;padding:4px;border-radius:8px;border:1px solid var(--line)' });
+  try { qr.innerHTML = qrSvg(s.uri, 4); } catch { qr.textContent = 'QR code unavailable: type the key below.'; }
+  const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 7, placeholder: '123456', style: 'max-width:160px;font-size:18px;letter-spacing:2px' });
+  box.replaceChildren(err,
+    h('ol', { style: 'padding-left:18px;margin:0 0 12px;line-height:1.6' },
+      h('li', {}, 'Install an authenticator app on your phone if you don\'t have one: Microsoft Authenticator, Google Authenticator or similar.'),
+      h('li', {}, 'In the app, add an account and scan this code:'),
+    ),
+    h('div', { class: 'row', style: 'gap:18px;align-items:center;flex-wrap:wrap;margin-bottom:12px' }, qr,
+      h('div', { class: 'sub', style: 'max-width:300px' }, 'Can\'t scan? Choose "enter a setup key" in the app and type:', h('div', { class: 'mono', style: 'margin-top:6px;font-size:14px;user-select:all' }, s.secret))),
+    h('div', { class: 'field' }, h('label', {}, '3. Enter the 6-digit code the app shows'), code),
+    h('button', { class: 'primary', onclick: action(async () => {
+      const r = await api('POST', '/api/me/mfa/enable', { code: code.value });
+      showBackupCodes(box, r.backupCodes, done);
+    }, err) }, 'Turn on two-step sign-in'));
+  code.focus();
+}
+function showBackupCodes(box, codes, done) {
+  const text = codes.join('\n');
+  box.replaceChildren(
+    h('div', { class: 'okbox', style: 'margin-bottom:10px' }, 'Two-step sign-in is on.'),
+    h('p', {}, h('b', {}, 'Save these backup codes now.'), ' Each one signs you in once if you lose your phone. They won\'t be shown again.'),
+    h('div', { class: 'mono', style: 'display:grid;grid-template-columns:repeat(2,max-content);gap:6px 28px;padding:12px 16px;border:1px dashed var(--line);border-radius:8px;margin-bottom:12px;user-select:all' }, codes.map((c) => h('span', {}, c))),
+    h('div', { class: 'row' },
+      h('button', { onclick: () => { navigator.clipboard.writeText(text); toast('Copied'); } }, 'Copy'),
+      h('button', { onclick: () => { const a = h('a', { href: URL.createObjectURL(new Blob([`SBS Beacon backup codes for ${state.me.user.email}\n\n${text}\n`], { type: 'text/plain' })), download: 'sbs-beacon-backup-codes.txt' }); a.click(); } }, 'Download'),
+      h('button', { class: 'primary', onclick: done }, 'I saved them')));
+}
+// An administrator requires two-step sign-in and this person hasn't set it up: nothing else until they do.
+function mfaRequiredPage() {
+  const box = h('div', {}, h('div', { class: 'sub' }, 'Loading…'));
+  $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card', style: 'max-width:560px' },
+    h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Beacon'),
+    h('h1', { style: 'margin-bottom:4px' }, 'Set up two-step sign-in'),
+    h('p', { class: 'muted' }, `Your administrator requires a code from your phone when you sign in. Set it up to continue (${state.me.user.email}).`),
+    box,
+    h('p', { class: 'muted small', style: 'margin-top:16px;text-align:center' }, h('a', { href: '#', onclick: action(async (e) => { e.preventDefault(); await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }) }, 'Sign out')))));
+  mfaSetup(box, () => { state.me = null; render(); }).catch((e) => box.replaceChildren(h('div', { class: 'err' }, e.message)));
+}
+// My account → Two-step sign-in.
+async function mfaModal() {
+  const st = await api('GET', '/api/me/mfa');
+  const box = h('div');
+  const err = h('div');
+  if (!st.enabled) {
+    openModal('Two-step sign-in', box);
+    await mfaSetup(box, () => { closeModal(); toast('Two-step sign-in is on'); loadMe().then(render); });
+    return;
+  }
+  const pw = h('input', { type: 'password', autocomplete: 'current-password' });
+  const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 11, placeholder: '123456', style: 'max-width:160px' });
+  openModal('Two-step sign-in', err,
+    h('div', { class: 'okbox', style: 'margin-bottom:12px' }, `On since ${new Date(st.enabledAt).toLocaleDateString()}. ${st.backupLeft} backup code${st.backupLeft === 1 ? '' : 's'} left.`),
+    st.backupLeft <= 3 ? h('div', { class: 'secret' }, 'You\'re running low on backup codes: make new ones.') : null,
+    h('div', { class: 'field' }, h('label', {}, 'Code from your app'), code, h('div', { class: 'hint' }, 'Needed for either button below.')),
+    h('div', { class: 'row', style: 'margin-bottom:14px' }, h('button', { onclick: action(async () => {
+      const r = await api('POST', '/api/me/mfa/backup-codes', { code: code.value });
+      openModal('New backup codes', box); showBackupCodes(box, r.backupCodes, closeModal);
+    }, err) }, 'Make new backup codes')),
+    st.required ? h('p', { class: 'sub' }, 'Your organization requires two-step sign-in, so it can\'t be switched off. To move it to a new phone, ask a System Administrator to reset it, then set it up again.')
+      : [h('div', { class: 'field' }, h('label', {}, 'Your password (to switch it off)'), pw),
+        h('button', { class: 'danger', onclick: action(async () => { await api('POST', '/api/me/mfa/disable', { password: pw.value, code: code.value }); closeModal(); toast('Two-step sign-in is off'); await loadMe(); render(); }, err) }, 'Switch off two-step sign-in')]);
 }
 
 // Signed in with a temporary password (new account or an admin reset): choose your own before anything else.
@@ -286,6 +378,8 @@ async function shell(tid, page, fn) {
       section ? h('nav', { class: 'sec-tabs' }, section.map(([p, label]) => h('a', { href: `#/t/${prov}/${p}`, class: sectionPage(page) === p ? 'on' : '' }, label))) : null,
       main)));
   if (staff) refreshTimers();
+  const bn = sessionStorage.getItem('backupNote');
+  if (bn !== null) { sessionStorage.removeItem('backupNote'); main.append(h('div', { class: 'secret' }, `You signed in with a backup code; ${bn} left. `, h('a', { href: '#', onclick: (e) => { e.preventDefault(); mfaModal(); } }, 'Make new ones'), ' or set the app up on your new phone.')); }
   if (state.me.user.mustChangePassword) {
     main.append(h('div', { class: 'secret' }, 'You are using a temporary password. ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); passwordModal(); } }, 'Set your own password'), '.'));
   }
@@ -370,6 +464,7 @@ function topBar(t, tid, staff) {
   const acct = menu(h('button', { class: 'tb-acct', title: name }, h('span', { class: 'tb-av', style: `background:${avatarColor(name)}` }, initials(name))), [
     h('div', { class: 'tb-who' }, h('b', {}, name), h('div', { class: 'sub' }, u.email), h('span', { class: 'chip' }, userTypeLabel(t) || 'Signed in')),
     mi('Change password', '', () => passwordModal()),
+    mi('Two-step sign-in', state.me.user.mfa ? 'On' : 'Off', action(mfaModal)),
     mi('Sign out', '', action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }))]);
   return h('header', { class: 'topbar' },
     staff ? h('button', { class: 'tb-search', onclick: () => searchPalette() }, icon('search'), h('span', {}, 'Search customers, devices, tickets…'), h('kbd', {}, navigator.platform?.includes('Mac') ? '⌘K' : 'Ctrl K')) : h('div', { class: 'tb-title' }, t?.name || ''),
