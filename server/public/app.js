@@ -1478,7 +1478,8 @@ async function monitoringPage(main, t, admin) {
         h('td', {}, admin && (!a.resolvedAt || t.tech) && h('div', { class: 'row', style: 'flex-wrap:nowrap' },
           !a.ackedAt && !a.resolvedAt && h('button', { class: 'sm', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/ack`); toast('Acknowledged'); render(); }) }, 'Acknowledge'),
           t.tech && h('button', { class: 'sm', title: 'Turn this alert into a ticket (with billable time if you like)', onclick: () => convertAlertModal(t.id, { ...a, nodeName: a.nodeName || a.machine }) }, 'Convert to ticket'),
-          !a.resolvedAt && h('button', { class: 'sm', title: 'Close it now. If the problem is still there, a new alert opens.', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/resolve`); toast('Resolved'); render(); }) }, 'Resolve')))))))
+          !a.resolvedAt && h('button', { class: 'sm', title: 'Close it now. If the problem is still there, a new alert opens.', onclick: action(async () => { await api('POST', `/api/t/${t.id}/alerts/${a.id}/resolve`); toast('Resolved'); render(); }) }, 'Resolve'),
+          h('button', { class: 'sm ghost', title: 'Email this alert to someone', onclick: () => forwardAlertModal(t.id, t.name, { ...a, nodeName: a.nodeName || a.machine }) }, 'Forward')))))))
       : h('div', { class: 'empty' }, showAll ? 'No alerts in the last 90 days.' : 'No open alerts. Everything that reports is healthy.'));
   };
   main.append(h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:10px' }, h('h2', { style: 'margin:0' }, 'Alerts'),
@@ -2701,9 +2702,9 @@ async function dashboardPage(main, t, admin) {
   main.append(header('Dashboard', staff ? `Everything you manage, at a glance: ${t.name} and ${prov?.customers.length || 0} customer${prov?.customers.length === 1 ? '' : 's'}.` : t.name));
   const stat = (label, n, cls, href) => h('a', { class: `stat ${cls || ''}`, href, style: 'text-decoration:none;color:inherit' }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, label));
   main.append(h('div', { class: 'stats' },
-    stat('Devices online', `${online} / ${devices}`, '', `#/t/${t.id}/${staff ? 'devices' : 'machines'}`),
     stat('Critical alerts', critical, critical ? 'bad' : '', `#/t/${t.id}/${staff ? 'alerts' : 'monitoring'}`),
     stat(tk.tech ? 'Unassigned tickets' : 'Open tickets', tk.tech ? unassigned.length : tk.tickets.length, tk.tech && unassigned.length ? 'warn' : '', `#/t/${t.id}/tickets`),
+    stat('Devices online', `${online} / ${devices}`, '', `#/t/${t.id}/${staff ? 'devices' : 'machines'}`),
     staff ? stat('Customers', prov?.customers.length || 0, '', `#/t/${t.id}/customers`) : stat('Portal users', t.stats.members, '', `#/t/${t.id}/contacts`)));
   const list = (title, rows, empty, more) => h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:8px' }, h('h2', { style: 'margin:0' }, title), more),
     rows.length ? h('div', { class: 'dlist' }, rows) : h('p', { class: 'muted small', style: 'margin:0' }, empty));
@@ -5524,6 +5525,8 @@ async function usersPage(main, t, admin) {
   const members = await api('GET', `/api/t/${t.id}/members`);
   const err = h('div'), res = h('div');
   const email = h('input', { type: 'email', placeholder: 'person@company.com', required: true });
+  const pname = h('input', { type: 'text', placeholder: 'Full name', required: true, autocomplete: 'off' });
+  const phone = h('input', { type: 'tel', placeholder: '804-555-0100', autocomplete: 'off' });
   if (!isSysAdmin()) admin = false; // the team is managed by System Administrators
   const role = h('select', {}, ['admin', 'owner'].map((r) => h('option', { value: r }, roleName(r, true))));
   main.append(header('Team', 'Your staff. System Administrators can do everything; Technicians run every customer but not settings, billing or the team.'));
@@ -5536,24 +5539,30 @@ async function usersPage(main, t, admin) {
   if (admin) {
     main.append(h('div', { class: 'card' }, h('h2', {}, 'Add a person'), err,
       h('form', { class: 'row', onsubmit: action(async () => {
-        const r = await api('POST', `/api/t/${t.id}/members`, { email: email.value, role: role.value, sendEmail: mailIt.checked });
+        const r = await api('POST', `/api/t/${t.id}/members`, { name: pname.value, phone: phone.value, email: email.value, role: role.value, sendEmail: mailIt.checked });
         res.replaceChildren(r.tempPassword ? tempPwNote(email.value, r, false) : h('div', { class: 'okbox' }, `${email.value} added. They already had an account, so they sign in with their own password.`));
-        email.value = '';
+        email.value = ''; pname.value = ''; phone.value = '';
         const list = await api('GET', `/api/t/${t.id}/members`); table.replaceChildren(rows(list));
-      }, err) }, h('div', { style: 'flex:1;min-width:220px' }, email), role, h('button', { class: 'primary', type: 'submit' }, 'Add')),
+      }, err) },
+      h('div', { class: 'field', style: 'flex:1;min-width:180px;margin:0' }, h('label', {}, 'Name'), pname),
+      h('div', { class: 'field', style: 'flex:1;min-width:150px;margin:0' }, h('label', {}, 'Phone'), phone),
+      h('div', { class: 'field', style: 'flex:1.3;min-width:220px;margin:0' }, h('label', {}, 'Email'), email),
+      h('div', { class: 'field', style: 'margin:0' }, h('label', {}, 'Role'), role),
+      h('button', { class: 'primary', type: 'submit', style: 'align-self:flex-end' }, 'Add')),
       h('label', { class: 'check', style: 'margin-top:8px' }, mailIt, h('span', {}, 'Email new people and password resets their temporary password')), res));
   }
   const roleHelp = ROLE_HELP.provider;
   const rows = (list) => h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Machines', 'Joined', ''].map((x) => h('th', {}, x)))),
     h('tbody', {}, list.map((m) => h('tr', {},
-      h('td', {}, h('div', { class: 'name' }, m.name), h('div', { class: 'sub' }, m.email)),
+      h('td', {}, h('div', { class: 'name' }, m.name), h('div', { class: 'sub' }, [m.email, m.phone].filter(Boolean).join(' · '))),
       h('td', {}, admin && m.id !== state.me.user.id
         ? h('select', { style: 'width:auto', onchange: action(async (e) => { await api('PATCH', `/api/t/${t.id}/members/${m.id}`, { role: e.target.value }); toast('Role updated'); }) },
           [...(m.role === 'member' ? ['member'] : []), 'admin', 'owner'].map((r) => h('option', { value: r, selected: m.role === r }, roleName(r, true))))
         : h('span', { class: 'chip' }, roleName(m.role, true)), h('div', { class: 'sub' }, roleHelp[m.role])),
       h('td', {}, m.machines),
       h('td', { class: 'sub' }, fmtDate(m.joinedAt)),
-      h('td', { style: 'white-space:nowrap' }, admin && m.id !== state.me.user.id ? h('button', { class: 'sm', style: 'margin-right:6px', onclick: action(async () => {
+      h('td', { style: 'white-space:nowrap' }, admin ? h('button', { class: 'sm', style: 'margin-right:6px', onclick: () => personModal(t, m) }, 'Edit') : null,
+        admin && m.id !== state.me.user.id ? h('button', { class: 'sm', style: 'margin-right:6px', onclick: action(async () => {
         if (!confirm(`Reset the password for ${m.email}? They will be signed out and need the new temporary password to sign in.`)) return;
         const r = await api('POST', `/api/t/${t.id}/members/${m.id}/reset-password`, { sendEmail: mailIt.checked });
         res.replaceChildren(tempPwNote(m.email, r, true));
@@ -5566,6 +5575,24 @@ async function usersPage(main, t, admin) {
       }) }, m.id === state.me.user.id ? 'Leave' : 'Remove'))))));
   const table = h('div', { class: 'tablewrap' }, rows(members));
   main.append(table);
+}
+
+// Team → Edit: name, email, phone.
+function personModal(t, m) {
+  const err = h('div');
+  const name = h('input', { type: 'text', value: m.name || '' });
+  const email = h('input', { type: 'email', value: m.email });
+  const phone = h('input', { type: 'tel', value: m.phone || '' });
+  openModal(`Edit ${m.name || m.email}`, err,
+    h('div', { class: 'field' }, h('label', {}, 'Name'), name),
+    h('div', { class: 'field' }, h('label', {}, 'Email'), email, h('div', { class: 'hint' }, 'They sign in with this address.')),
+    h('div', { class: 'field' }, h('label', {}, 'Phone'), phone),
+    h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: closeModal }, 'Cancel'),
+      h('button', { class: 'primary', onclick: action(async () => {
+        await api('PATCH', `/api/t/${t.id}/members/${m.id}`, { name: name.value, email: email.value, phone: phone.value });
+        closeModal(); toast('Saved'); if (m.id === state.me.user.id) await loadMe(); render();
+      }, err) }, 'Save')));
+  name.focus();
 }
 
 // ---------- audit ----------

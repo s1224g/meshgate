@@ -1021,7 +1021,7 @@ function createApp(opts = {}) {
   // ---- members
   route('GET', '/api/t/:tid/members', ({ req, p }) => {
     requireRole(req, p.tid, 'member');
-    return db.all(`SELECT u.id, u.email, u.name, m.role, m.created_at AS joinedAt,
+    return db.all(`SELECT u.id, u.email, u.name, m.role, m.created_at AS joinedAt, COALESCE((SELECT phone FROM user_phones WHERE user_id = u.id), '') AS phone,
       (SELECT COUNT(*) FROM nodes n WHERE n.user_id = u.id AND n.tenant_id = m.tenant_id) AS machines
       FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = ? ORDER BY u.email`, p.tid);
   });
@@ -1051,6 +1051,8 @@ function createApp(opts = {}) {
       }
       if (db.get('SELECT 1 FROM memberships WHERE tenant_id = ? AND user_id = ?', p.tid, u.id)) throw new HttpError(409, 'already a member');
       db.run('INSERT INTO memberships (tenant_id, user_id, role, created_at) VALUES (?,?,?,?)', p.tid, u.id, role, U.now());
+      const phone = String(body.phone || '').trim().slice(0, 40);
+      if (phone && !db.get('SELECT 1 FROM user_phones WHERE user_id = ?', u.id)) db.run('INSERT INTO user_phones (user_id, phone) VALUES (?,?)', u.id, phone);
       audit(p.tid, req.user.email, 'member.add', email, role);
       bump(p.tid);
       return { ok: true, tempPassword };
@@ -1110,6 +1112,26 @@ function createApp(opts = {}) {
     teamGuard(req, p.tid);
     const m = db.get('SELECT role FROM memberships WHERE tenant_id = ? AND user_id = ?', p.tid, p.uid);
     if (!m) throw new HttpError(404, 'member not found');
+    // Name, email and phone (Team → Edit).
+    const person = ['name', 'email', 'phone'].some((k) => body[k] !== undefined);
+    if (person) {
+      const cur = db.get('SELECT * FROM users WHERE id = ?', p.uid);
+      const name = body.name === undefined ? cur.name : String(body.name).trim().slice(0, 120);
+      const email = body.email === undefined ? cur.email : String(body.email).trim().toLowerCase();
+      if (!name) throw bad('a name is required');
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('valid email is required');
+      if (email !== cur.email.toLowerCase() && db.get('SELECT 1 FROM users WHERE email = ? AND id != ?', email, p.uid)) throw bad('someone else already signs in with that email');
+      db.tx(() => {
+        db.run('UPDATE users SET name = ?, email = ? WHERE id = ?', name, email, p.uid);
+        if (body.phone !== undefined) {
+          const phone = String(body.phone || '').trim().slice(0, 40);
+          if (phone) db.run('INSERT INTO user_phones (user_id, phone) VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET phone = excluded.phone', p.uid, phone);
+          else db.run('DELETE FROM user_phones WHERE user_id = ?', p.uid);
+        }
+      });
+      audit(p.tid, req.user.email, 'member.edit', email, email !== cur.email.toLowerCase() ? `email was ${cur.email}` : 'details');
+      if (body.role === undefined) return { ok: true };
+    }
     if (!ROLE_RANK[body.role]) throw bad('invalid role');
     if (staffOver(req, p.tid) ? body.role === 'owner' : Math.max(ROLE_RANK[body.role], ROLE_RANK[m.role]) > ROLE_RANK[myRole]) throw new HttpError(403, 'not allowed');
     if (needsOwner(p.tid) && m.role === 'owner' && body.role !== 'owner' && !ownersLeft(p.tid, p.uid)) throw bad(p.tid === providerId() ? 'keep at least one System Administrator' : 'an organization needs at least one owner');

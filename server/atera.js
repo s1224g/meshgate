@@ -422,8 +422,15 @@ function install(deps) {
   route('GET', '/api/t/:tid/profile', ({ req, p }) => {
     deps.requireRole(req, p.tid, 'member');
     const r = db.get('SELECT * FROM customer_profiles WHERE tenant_id = ?', p.tid) || {};
+    const x = db.get('SELECT * FROM customer_profile_extra WHERE tenant_id = ?', p.tid) || {};
     return { address: r.address || '', city: r.city || '', state: r.state || '', zip: r.zip || '', country: r.country || '', phone: r.phone || '', fax: r.fax || '',
-      website: r.website || '', domain: r.domain || '', businessNumber: r.business_number || '', notes: r.notes || '', fromAtera: !!r.atera_id };
+      website: r.website || '', domain: r.domain || '', businessNumber: r.business_number || '', notes: r.notes || '', fromAtera: !!r.atera_id,
+      color: x.color || '', publicIp: x.public_ip || '' };
+  });
+  // Every customer's color (for the badges and lists).
+  route('GET', '/api/tenant-colors', ({ req }) => {
+    requireUser(req);
+    return Object.fromEntries(db.all("SELECT tenant_id, color FROM customer_profile_extra WHERE color != ''").map((r) => [r.tenant_id, r.color]));
   });
   route('PUT', '/api/t/:tid/profile', ({ req, p, body }) => {
     deps.requireRole(req, p.tid, 'admin');
@@ -434,6 +441,19 @@ function install(deps) {
       business_number = excluded.business_number, notes = excluded.notes, updated_at = excluded.updated_at`,
     p.tid, f('address', 300), f('city', 100), f('state', 100), f('zip', 20), f('country', 100), f('phone', 50), f('fax', 50), f('website', 300), f('domain', 200).toLowerCase(),
     f('businessNumber', 100), f('notes', 5000), U.now());
+    if (body.color !== undefined || body.publicIp !== undefined) {
+      const cur = db.get('SELECT * FROM customer_profile_extra WHERE tenant_id = ?', p.tid) || {};
+      let color = body.color === undefined ? (cur.color || '') : String(body.color || '').trim();
+      if (color && !/^#[0-9a-f]{6}$/i.test(color)) {
+        if (/^#?[0-9a-f]{3}$/i.test(color)) color = `#${color.replace('#', '').split('').map((c) => c + c).join('')}`;
+        else if (/^[0-9a-f]{6}$/i.test(color)) color = `#${color}`;
+        else throw deps.bad('the color must be a hex code like #1f6feb');
+      }
+      const ips = body.publicIp === undefined ? (cur.public_ip || '') : String(body.publicIp || '').split(/[\s,;]+/).filter(Boolean).slice(0, 10);
+      if (Array.isArray(ips)) for (const ip of ips) if (!/^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/.test(ip) && !/^[0-9a-f:]+(\/\d{1,3})?$/i.test(ip)) throw deps.bad(`"${ip}" is not an IP address`);
+      db.run(`INSERT INTO customer_profile_extra (tenant_id, color, public_ip) VALUES (?,?,?)
+        ON CONFLICT(tenant_id) DO UPDATE SET color = excluded.color, public_ip = excluded.public_ip`, p.tid, color.toLowerCase(), Array.isArray(ips) ? ips.join(', ') : ips);
+    }
     audit(p.tid, requireUser(req).email, 'customer.profile', '');
     return { ok: true };
   });

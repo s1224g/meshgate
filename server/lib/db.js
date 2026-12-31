@@ -1357,6 +1357,17 @@ CREATE TABLE IF NOT EXISTS quick_replies (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+-- A person's phone number (Team → Add a person / Edit).
+CREATE TABLE IF NOT EXISTS user_phones (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  phone TEXT NOT NULL
+);
+-- More of a customer's profile: its color in Beacon and its public (WAN) IP address(es).
+CREATE TABLE IF NOT EXISTS customer_profile_extra (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  color TEXT NOT NULL DEFAULT '',
+  public_ip TEXT NOT NULL DEFAULT ''
+);
 `;
 
 function open(file) {
