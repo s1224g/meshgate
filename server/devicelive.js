@@ -597,6 +597,22 @@ function install(deps) {
     return start(d, u, 'Decrypt (turn BitLocker off)', 'powershell', BITLOCKER_OFF, 5);
   });
 
+  // Managed or not: a device can keep the agent (remote access, VPN, files) without patches, monitoring,
+  // alerts or automations. Stopping management closes its open alerts and drops its waiting automatic patch installs.
+  route('PUT', '/api/devices/:nid/managed', ({ req, p, body }) => {
+    const u = tech(req);
+    const d = device(p.nid);
+    const on = !!body.managed;
+    if (on) db.run('DELETE FROM node_unmanaged WHERE node_id = ?', d.id);
+    else {
+      db.run('INSERT INTO node_unmanaged (node_id, since, by_email) VALUES (?,?,?) ON CONFLICT(node_id) DO NOTHING', d.id, U.now(), u.email);
+      db.run("UPDATE mon_alerts SET resolved_at = ?, resolved_by = ? WHERE node_id = ? AND resolved_at IS NULL", U.now(), 'not managed', d.id);
+      try { db.run("UPDATE patch_jobs SET status = 'missed', message = 'The device is no longer managed', finished_at = ? WHERE node_id = ? AND status = 'queued' AND kind = 'auto'", U.now(), d.id); } catch { /* older schema */ }
+    }
+    audit(d.tenantId, u.email, 'device.managed', d.name, on ? 'managed again' : 'not managed: no patches, monitoring or automations');
+    return { managed: on };
+  });
+
   // Webroot: each customer's keycode, and installing it on a Windows computer.
   const webrootKey = (tid) => db.get('SELECT keycode FROM webroot_keys WHERE tenant_id = ?', tid)?.keycode || '';
   const mask = (k) => (k ? `${k.slice(0, 4)}-••••-••••-••••-${k.slice(-4)}` : '');

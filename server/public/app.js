@@ -104,6 +104,7 @@ window.addEventListener('hashchange', render);
 
 async function loadMe() {
   try { state.me = await api('GET', '/api/me'); } catch { state.me = null; }
+  if (state.me) state.tenantColors = await api('GET', '/api/tenant-colors').catch(() => ({}));
   if (state.me && !state.me.user.mustChangePassword && !state.me.user.mustSetUpMfa) await Promise.all([loadTicketStatuses(), api('GET', '/api/me/quicklinks').then((r) => { state.quick = r.links; }).catch(() => { state.quick = []; }), isStaff() ? loadNotes() : null]);
 }
 
@@ -1028,7 +1029,7 @@ async function machinesPage(main, t, admin) {
     return allDevicesPage(main, t, { t, admin });
   }
   const stats = h('div', { class: 'stats' },
-    [['Machines', t.stats.nodes], ['Online', t.stats.online], ['Routes awaiting approval', t.stats.pendingRoutes, t.stats.pendingRoutes ? 'warn' : ''], ['Users', t.stats.members]]
+    [['Machines', t.stats.nodes], ['Online', t.stats.online], ...(t.stats.pendingRoutes ? [['Routes awaiting approval', t.stats.pendingRoutes, 'warn']] : []), ['Users', t.stats.members]]
       .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l))));
   const filter = h('input', { type: 'text', placeholder: 'Filter by name, IP, tag or owner…', style: 'max-width:320px' });
   const wrap = h('div', { class: 'tablewrap' });
@@ -2883,7 +2884,7 @@ function devPatchCell(x) {
   const n = x.patches.os + x.patches.apps;
   if (!n) return h('span', { class: 'sub' }, 'Up to date');
   const parts = [x.patches.os && `${x.patches.os} Windows`, x.patches.apps && `${x.patches.apps} app`].filter(Boolean).join(', ');
-  return h('a', { href: `#/t/${x.tenantId}/patches`, onclick: (e) => e.stopPropagation(), title: `${parts} update${n === 1 ? '' : 's'}${x.patches.urgent ? `, ${x.patches.urgent} security/critical` : ''} · scanned ${ago(x.patches.scannedAt)}` },
+  return h('a', { href: '#', onclick: (e) => { e.preventDefault(); e.stopPropagation(); patchDeviceModal(x); }, title: `${parts} update${n === 1 ? '' : 's'}${x.patches.urgent ? `, ${x.patches.urgent} security/critical` : ''} · scanned ${ago(x.patches.scannedAt)}` },
     h('span', { class: `chip ${x.patches.urgent ? 'bad' : 'warn'}` }, String(n)));
 }
 // Sortable table headers: click to sort by that column, click again to reverse.
@@ -2916,15 +2917,17 @@ const verNum = (v) => { const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v || ''); return m
 const DEV_SORT = {
   name: [(x) => x.name, 1], customer: [(x) => x.customer, 1],
   services: [(x) => Object.values(x.features || {}).filter(Boolean).length, -1],
-  ip: [(x) => ipNum(x.ip), 1], agent: [(x) => (x.managed ? verNum(x.agentVersion) ?? 0 : null), -1],
+  ip: [(x) => ipNum(x.lanIps?.[0] || x.ip), 1], agent: [(x) => (x.managed ? verNum(x.agentVersion) ?? 0 : null), -1],
   lastUser: [(x) => (x.lastUser ? (x.lastUser.signedIn ? Date.now() + 1 : x.lastUser.at || 0) : null), -1],
-  alerts: [(x) => (x.alerts ? x.alerts + (x.critical ? 1000 : 0) : null), -1],
+  alerts: [(x) => (x.criticalCount || null), -1],
+  warnings: [(x) => (x.warnings || null), -1],
   patches: [(x) => (x.patches ? x.patches.os + x.patches.apps || null : null), -1],
   reboot: [(x) => (x.rebootPending ? 1 : null), -1],
   lastSeen: [(x) => (x.online ? Date.now() + 1 : x.lastSeen || null), -1],
 };
 // The Devices page: every customer's devices, or one customer's (its Devices tab, for technicians: `only`).
 async function allDevicesPage(main, t, only = null) {
+  if (!only?.t) only = null; // called as a page, the third argument is the admin flag
   const d = await api('GET', '/api/provider/devices');
   let nodes = new Map(); // one customer: its devices as the customer page knows them (for switching services)
   if (only) {
@@ -2934,7 +2937,7 @@ async function allDevicesPage(main, t, only = null) {
   const customers = [...new Map(d.devices.map((x) => [x.tenantId, x.customer])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const q = h('input', { type: 'search', placeholder: 'Search name, IP, OS…', value: devUI.q, style: 'max-width:260px' });
   const cust = h('select', { style: only ? 'display:none' : 'width:auto' }, h('option', { value: '' }, 'All customers'), customers.map(([id, name]) => h('option', { value: id, selected: !only && id === devUI.customer }, name)));
-  const st = h('select', { style: 'width:auto' }, [['', 'Any status'], ['online', 'Online'], ['offline', 'Offline'], ['alerts', 'With alerts'], ['patches', 'Patches available'], ['reboot', 'Reboot pending'], ['nogent', 'No agent']].map(([v, l]) => h('option', { value: v, selected: v === devUI.status }, l)));
+  const st = h('select', { style: 'width:auto' }, [['', 'Any status'], ['online', 'Online'], ['offline', 'Offline'], ['alerts', 'With alerts'], ['patches', 'Patches available'], ['reboot', 'Reboot pending'], ['unmanaged', 'Not managed'], ['nogent', 'No agent']].map(([v, l]) => h('option', { value: v, selected: v === devUI.status }, l)));
   const wrap = h('div', { class: 'tablewrap' });
   const online = d.devices.filter((x) => x.online).length;
   // Totals: devices, then how many have each service (for the chosen customer, or everyone).
@@ -2957,23 +2960,26 @@ async function allDevicesPage(main, t, only = null) {
     const s = q.value.trim().toLowerCase();
     const list = d.devices.filter((x) => (!cust.value || x.tenantId === cust.value)
       && (!st.value || (st.value === 'online' ? x.online : st.value === 'offline' ? !x.online && x.managed : st.value === 'alerts' ? x.alerts > 0
-        : st.value === 'patches' ? x.patches && x.patches.os + x.patches.apps > 0 : st.value === 'reboot' ? x.rebootPending : !x.managed))
+        : st.value === 'patches' ? x.patches && x.patches.os + x.patches.apps > 0 : st.value === 'reboot' ? x.rebootPending : st.value === 'unmanaged' ? x.unmanaged : !x.managed))
       && (!s || [x.name, x.hostname, x.ip, x.os, x.customer, x.lastUser?.user].join(' ').toLowerCase().includes(s)));
     // First click on a column sorts the way you'd want (A to Z for names, most first for counts and times).
     const sk = devUI.sort && DEV_SORT[devUI.sort.key];
     const rows = sk ? sortBy(list, sk[0], devUI.sort.dir * sk[1]) : list;
     wrap.replaceChildren(list.length ? h('table', { class: 'devtable' },
-      h('thead', {}, sortHead([['Device', 'name'], ...(only ? [] : [['Customer', 'customer']]), ['Services', 'services'], ['IP', 'ip'], ['Agent', 'agent'], ['Last logged in', 'lastUser'], ['Alerts', 'alerts'], ['Patches', 'patches'], ['Reboot', 'reboot'], ['Last seen', 'lastSeen'], ['', null]].map(([l, k]) => [l, k, k ? DEV_SORT[k][1] : 1]), devUI, draw)),
+      h('thead', {}, sortHead([['Device', 'name'], ...(only ? [] : [['Customer', 'customer']]), ['Services', 'services'], ['IP', 'ip'], ['Agent', 'agent'], ['Last logged in', 'lastUser'], ['Alerts', 'alerts'], ['Warnings', 'warnings'], ['Patches', 'patches'], ['Reboot', 'reboot'], ['Last seen', 'lastSeen'], ['', null]].map(([l, k]) => [l, k, k ? DEV_SORT[k][1] : 1]), devUI, draw)),
       h('tbody', {}, rows.map((x) => h('tr', { class: 'click', onclick: () => go(`#/t/${x.tenantId}/device/${x.id}`) },
-        h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${x.online ? 'on' : ''}` }), x.name), h('div', { class: 'sub' }, [x.os, x.disabled && 'disabled'].filter(Boolean).join(' · '))),
+        h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${x.online ? 'on' : ''}` }), x.name, x.unmanaged ? h('span', { class: 'chip', style: 'margin-left:6px', title: 'No patches, monitoring, alerts or automations' }, 'not managed') : null),
+          h('div', { class: 'sub' }, [x.os, x.disabled && 'disabled'].filter(Boolean).join(' · '))),
         only ? null : h('td', {}, h('a', { href: `#/t/${x.tenantId}/overview`, onclick: (e) => e.stopPropagation() }, x.customer)),
         h('td', {}, only && nodes.get(x.id) ? featurePills(only.t, nodes.get(x.id), only.admin, () => render())
           : h('span', { class: 'svcs' }, d.services.filter((sv) => x.features[sv.key]).map((sv) => h('span', { class: 'svci on', title: sv.label }, serviceIcon(sv))))),
-        h('td', { class: 'mono sub' }, x.ip || ''),
+        h('td', { class: 'mono sub', title: [x.lanIps?.length ? `On its network: ${x.lanIps.join(', ')}` : '', x.publicIp ? `Internet (public): ${x.publicIp}` : '', x.ip ? `Beacon VPN: ${x.ip} (each customer is its own private network, so the same VPN address at different customers is fine)` : ''].filter(Boolean).join('\n') },
+          x.lanIps?.length ? [h('div', { style: 'color:var(--text)' }, x.lanIps[0]), x.ip ? h('div', { style: 'font-size:11.5px' }, `VPN ${x.ip}`) : null] : x.ip || ''),
         h('td', { class: 'sub' }, x.managed ? x.agentVersion || '?' : 'no agent'),
         h('td', {}, x.lastUser ? [h('div', {}, x.lastUser.user), h('div', { class: 'sub' }, x.lastUser.signedIn ? 'signed in now' : ago(x.lastUser.at))]
           : h('span', { class: 'sub', title: x.managed ? 'Not reported yet (needs agent 1.3.3)' : 'No agent' }, '—')),
-        h('td', {}, x.alerts ? h('span', { class: `chip ${x.critical ? 'bad' : 'warn'}` }, String(x.alerts)) : h('span', { class: 'sub' }, '—')),
+        h('td', {}, x.criticalCount ? h('span', { class: 'chip bad', title: 'Critical alerts' }, String(x.criticalCount)) : h('span', { class: 'sub' }, '—')),
+        h('td', {}, x.warnings ? h('span', { class: 'chip warn', title: 'Warnings (open alerts that are not critical: disk filling up, network scan found new devices, antivirus out of date…)' }, String(x.warnings)) : h('span', { class: 'sub' }, '—')),
         h('td', {}, devPatchCell(x)),
         h('td', {}, x.rebootPending ? h('span', { class: 'chip warn', title: 'Windows is waiting for a restart to finish installing updates' }, 'Pending') : h('span', { class: 'sub' }, '—')),
         h('td', { class: 'sub' }, x.online ? 'Online' : x.lastSeen ? ago(x.lastSeen) : 'never'),
@@ -3656,8 +3662,25 @@ const T_VIEWS = [
 const tkUI = { view: 'active', filters: null, q: '', sel: new Set(), showFilters: false };
 const savedViews = () => { try { return JSON.parse(localStorage.getItem('ticketViews') || '[]'); } catch { return []; } };
 // A customer's logo, or its initials when it has none.
+// A customer's color (Edit customer / New customer); falls back to one picked from the name.
+const CUSTOMER_COLORS = [['#1f6feb', 'Blue'], ['#0e7490', 'Teal'], ['#15803d', 'Green'], ['#65a30d', 'Lime'], ['#ca8a04', 'Gold'], ['#ea580c', 'Orange'], ['#dc2626', 'Red'], ['#db2777', 'Pink'], ['#7c3aed', 'Purple'], ['#475569', 'Slate']];
+const tenantColor = (tid, name) => state.tenantColors?.[tid] || avatarColor(name);
+function colorPicker(value) {
+  let cur = value || '';
+  const hex = h('input', { type: 'text', value: cur, placeholder: '#1f6feb', maxlength: 7, style: 'width:110px' });
+  const wheel = h('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(cur) ? cur : '#1f6feb', title: 'Pick any color', style: 'width:42px;height:34px;padding:2px;border-radius:8px' });
+  const sw = h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' });
+  const draw = () => sw.replaceChildren(
+    h('button', { type: 'button', class: `swatch ${!cur ? 'on' : ''}`, title: 'Automatic (from the name)', onclick: () => set('') }, 'A'),
+    ...CUSTOMER_COLORS.map(([c, l]) => h('button', { type: 'button', class: `swatch ${cur.toLowerCase() === c ? 'on' : ''}`, title: l, style: `background:${c}`, onclick: () => set(c) })));
+  const set = (c) => { cur = c; hex.value = c; if (c) wheel.value = c; draw(); };
+  hex.addEventListener('input', () => { cur = hex.value.trim(); if (/^#[0-9a-f]{6}$/i.test(cur)) wheel.value = cur; draw(); });
+  wheel.addEventListener('input', () => set(wheel.value));
+  draw();
+  return { el: h('div', { class: 'row', style: 'gap:10px;align-items:center;flex-wrap:wrap' }, sw, wheel, hex), value: () => cur };
+}
 function orgBadge(tid, name, version, cls = 'tk-av') {
-  const fallback = () => h('span', { class: cls, style: `background:${avatarColor(name)}`, title: name }, initials(name));
+  const fallback = () => h('span', { class: cls, style: `background:${tenantColor(tid, name)}`, title: name }, initials(name));
   if (!version) return fallback();
   const img = h('img', { class: `${cls} logo`, src: `/api/t/${tid}/logo?v=${version}`, alt: name, title: name });
   img.addEventListener('error', () => img.replaceWith(fallback()));
@@ -3789,8 +3812,12 @@ async function ticketsPage(main, t) {
       h('tbody', {}, list.map((x) => {
         const box = h('input', { type: 'checkbox', checked: tkUI.sel.has(x.id), onclick: stop });
         box.addEventListener('change', () => { box.checked ? tkUI.sel.add(x.id) : tkUI.sel.delete(x.id); draw(); });
-        const techSel = h('select', { class: 'tk-inline', onclick: stop }, h('option', { value: '' }, 'Assign technician'), d.technicians.map((u) => h('option', { value: u.id, selected: u.id === x.assigneeId }, u.name || u.email)));
-        techSel.addEventListener('change', patch(x, () => ({ assigneeId: techSel.value || null }), () => (techSel.value ? `#${x.number} assigned` : `#${x.number} unassigned`)));
+        // Assign to a technician or to a group (a group shows here while no technician has it).
+        const techSel = h('select', { class: 'tk-inline', onclick: stop }, h('option', { value: '' }, 'Assign technician'),
+          d.technicians.map((u) => h('option', { value: u.id, selected: u.id === x.assigneeId }, u.name || u.email)),
+          (d.groups || []).length ? h('optgroup', { label: 'Groups' }, d.groups.map((g) => h('option', { value: `g:${g}`, selected: !x.assigneeId && x.group === g }, `👥 ${g}`))) : null);
+        techSel.addEventListener('change', patch(x, () => (techSel.value.startsWith('g:') ? { assigneeId: null, group: techSel.value.slice(2) } : { assigneeId: techSel.value || null }),
+          () => (techSel.value.startsWith('g:') ? `#${x.number} → ${techSel.value.slice(2)}` : techSel.value ? `#${x.number} assigned` : `#${x.number} unassigned`)));
         const prioSel = h('select', { class: 'tk-inline', onclick: stop, disabled: !tech }, ['urgent', 'high', 'normal', 'low'].map((k) => h('option', { value: k, selected: k === x.priority }, T_PRIO[k])));
         prioSel.addEventListener('change', patch(x, () => ({ priority: prioSel.value }), () => `#${x.number}: priority ${T_PRIO[prioSel.value]}`));
         const readSel = h('select', { class: `tk-inline tk-read ${x.unread ? 'unread' : ''}`, onclick: stop }, h('option', { value: 'read', selected: !x.unread }, '● Read'), h('option', { value: 'unread', selected: !!x.unread }, '● Unread'));
@@ -3807,7 +3834,8 @@ async function ticketsPage(main, t) {
             h('div', { class: 'tk-sub' }, [x.customer || t.name, who].filter(Boolean).join('  |  ')),
             h('div', { class: 'tk-meta' }, `Created ${ago(x.createdAt)} | Modified ${ago(x.updatedAt)}`)),
           h('td', { class: 'tk-date' }, new Date(x.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })),
-          tech ? h('td', {}, h('div', { class: 'tk-tech' }, x.assignee ? h('span', { class: 'tk-av sm', style: `background:${avatarColor(x.assignee)}` }, initials(x.assignee)) : null, techSel)) : null,
+          tech ? h('td', {}, h('div', { class: 'tk-tech' }, x.assignee ? h('span', { class: 'tk-av sm', style: `background:${avatarColor(x.assignee)}` }, initials(x.assignee))
+            : x.group ? h('span', { class: 'tk-av sm', style: 'background:#64748b', title: `Group: ${x.group}` }, '👥') : null, techSel)) : null,
           h('td', {}, prioSel),
           tech ? h('td', { class: 'tk-sla' }, slaChip(x.sla)) : null,
           tech ? h('td', {}, readSel) : null,
@@ -4638,7 +4666,15 @@ function deviceActions(x) {
       btn('Restart…', null, () => powerModal(x, 'restart')),
       btn('Shut down…', 'It stays off until someone turns it on', () => powerModal(x, 'shutdown'), 'danger'),
       win ? btn('Restart in Safe Mode with Networking…', 'For the next start only', () => powerModal(x, 'safemode')) : null,
-      btn('Cancel pending restart or shutdown', null, () => powerModal(x, 'cancel')))));
+      btn('Cancel pending restart or shutdown', null, () => powerModal(x, 'cancel')),
+      head('Management'),
+      x.unmanaged ? btn('Manage again', 'Patches, monitoring, alerts and automations start again', () => setManaged(x, true))
+        : btn('Stop managing…', 'Keep the agent (remote, VPN, files) but no patches, monitoring or automations', () => setManaged(x, false)))));
+}
+async function setManaged(x, on) {
+  if (!on && !confirm(`Stop managing ${x.name}?\n\nThe agent stays on, so remote access, the VPN and these tools still work. But it gets no patches, no monitoring or alerts (its open alerts close), and no automations.`)) return;
+  await api('PUT', `/api/devices/${x.id}/managed`, { managed: on });
+  toast(on ? `${x.name} is managed again` : `${x.name} is no longer managed`); render();
 }
 async function webrootModal(x) {
   const w = await api('GET', `/api/devices/${x.id}/webroot`);
@@ -5370,15 +5406,18 @@ async function customerDetails(c, provId) {
 }
 function profileModal(c, p = {}) {
   const err = h('div'), f = {};
+  const color = colorPicker(p.color);
   const field = (k, label, wide) => { f[k] = h(k === 'notes' ? 'textarea' : 'input', { type: k === 'phone' || k === 'fax' ? 'tel' : 'text', value: p[k] || '', rows: 4 }); if (k === 'notes') f[k].value = p[k] || ''; return h('div', { class: 'field', style: wide ? 'grid-column:1/-1' : '' }, h('label', {}, label), f[k]); };
   openModal(`${c.name}: company profile`, err,
     c.canManageLogo ? h('div', { class: 'row', style: 'gap:14px;align-items:center;margin-bottom:14px' }, orgBadge(c.id, c.name, c.logo, 'cf-avatar'),
       h('div', {}, h('b', {}, c.name), h('div', {}, h('button', { class: 'sm', style: 'margin-top:6px', onclick: () => logoModal(c) }, c.logo ? 'Change logo' : 'Add a logo')))) : null,
     h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:0 14px' },
       field('address', 'Address', true), field('city', 'City'), field('state', 'State'), field('zip', 'ZIP'), field('country', 'Country'),
-      field('phone', 'Phone'), field('fax', 'Fax'), field('website', 'Website'), field('domain', 'Email domain'), field('businessNumber', 'Business number'), field('notes', 'Notes', true)),
+      field('phone', 'Phone'), field('fax', 'Fax'), field('website', 'Website'), field('domain', 'Email domain'), field('businessNumber', 'Business number'), field('publicIp', 'Public IP address(es)'), field('notes', 'Notes', true)),
+    h('div', { class: 'field' }, h('label', {}, 'Color'), color.el, h('div', { class: 'hint' }, 'Shown on this customer\'s badge in lists, tickets and the customer page. "A" picks one from the name.')),
     h('button', { class: 'primary', onclick: action(async () => {
-      await api('PUT', `/api/t/${c.id}/profile`, Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value])));
+      await api('PUT', `/api/t/${c.id}/profile`, { ...Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value])), color: color.value() });
+      state.tenantColors = await api('GET', '/api/tenant-colors').catch(() => state.tenantColors);
       toast('Saved'); closeModal(); render();
     }, err) }, 'Save'));
 }
@@ -5668,6 +5707,7 @@ async function settingsPage(main, t, admin) {
 }
 
 async function newOrgPage(main) {
+  const ncColor = colorPicker('');
   const err = h('div');
   const asCustomer = !!state.me.provider;
   const name = h('input', { type: 'text', required: true, placeholder: asCustomer ? 'e.g. Trinity Steel Erection' : 'Organization name', maxlength: 100 });
@@ -5687,7 +5727,7 @@ async function newOrgPage(main) {
     h('form', { onsubmit: action(async () => {
       const t = await api('POST', '/api/tenants', { name: name.value, cidr: cidr.value });
       const val = (o) => Object.fromEntries(Object.entries(o).map(([k, el]) => [k, el.value.trim()]));
-      const p = val(prof), c = val(contact);
+      const p = { ...val(prof), ...(ncColor.value() ? { color: ncColor.value() } : {}) }, c = val(contact);
       const notes = [];
       if (Object.values(p).some(Boolean)) await api('PUT', `/api/t/${t.id}/profile`, p).catch((e) => notes.push(`company details: ${e.message}`));
       if (c.name || c.email) await api('POST', `/api/t/${t.id}/contacts`, { ...c, name: c.name || c.email, primary: true }).catch((e) => notes.push(`main contact: ${e.message}`));
@@ -5700,7 +5740,8 @@ async function newOrgPage(main) {
       h('h3', { style: 'margin:18px 0 8px' }, 'Company details'),
       grid(field(prof, 'address', 'Address', { wide: true }), field(prof, 'city', 'City'), field(prof, 'state', 'State'), field(prof, 'zip', 'ZIP'), field(prof, 'country', 'Country', { ph: 'USA' }),
         field(prof, 'phone', 'Phone', { type: 'tel' }), field(prof, 'fax', 'Fax', { type: 'tel' }), field(prof, 'website', 'Website', { ph: 'example.com' }), field(prof, 'domain', 'Email domain', { ph: 'example.com' }),
-        field(prof, 'businessNumber', 'Business number'), h('div'), field(prof, 'notes', 'Notes', { wide: true })),
+        field(prof, 'businessNumber', 'Business number'), field(prof, 'publicIp', 'Public IP address(es)', { ph: 'e.g. 203.0.113.10' }), field(prof, 'notes', 'Notes', { wide: true })),
+      h('div', { class: 'field' }, h('label', {}, 'Color'), ncColor.el),
       h('h3', { style: 'margin:18px 0 8px' }, 'Main contact'),
       grid(field(contact, 'name', 'Name'), field(contact, 'title', 'Title', { ph: 'e.g. Office manager' }), field(contact, 'email', 'Email', { type: 'email' }), field(contact, 'phone', 'Phone', { type: 'tel' }), field(contact, 'mobile', 'Mobile', { type: 'tel' })),
       h('div', { class: 'hint' }, 'Saved as the customer’s primary contact (no sign-in is made; invite users from the customer’s Users tab).')) : null,
@@ -7574,9 +7615,11 @@ async function devicePage(main, t, admin) {
   const cur = tabs.some(([k]) => k === want) ? want : 'overview';
   main.append(back,
     header(h('span', { class: 'dev-title' }, h('span', { class: `dot ${n.online ? 'on' : ''}` }), n.name),
-      [n.os, n.ip, !n.managed ? 'Static WireGuard config' : n.online ? 'Online' : `Last seen ${ago(n.lastSeen)}`, n.disabled && 'disabled'].filter(Boolean).join(' · '),
+      [n.os, n.ip, !n.managed ? 'Static WireGuard config' : n.online ? 'Online' : `Last seen ${ago(n.lastSeen)}`, n.disabled && 'disabled', n.unmanaged && 'not managed'].filter(Boolean).join(' · '),
       staff && !n.disabled ? h('button', { class: 'primary', onclick: () => deviceActions(n) }, 'Actions ▾') : null),
     devTabBar(t, n, tabs, cur));
+  if (n.unmanaged && isStaff()) main.append(h('div', { class: 'secret' }, 'Not managed: this device gets no patches, monitoring, alerts or automations. Remote access, the VPN and the tools still work. ',
+    h('a', { href: '#', onclick: (e) => { e.preventDefault(); setManaged(n, true); } }, 'Manage it again')));
   const body = h('div', { class: 'dev-body' });
   main.append(body);
   const fn = { overview: devOverview, hardware: devSystemTab, disks: devSystemTab, ossec: devSystemTab, software: devSoftwareTab, scripts: devScripts, services: devServices, processes: devProcesses, files: devFiles, events: devEvents, registry: devRegistry, console: devConsoleTab, cleanup: devCleanup }[cur];
@@ -8677,7 +8720,7 @@ async function commanderCard(main) {
 }
 
 // ---------- Inventory: computers (by serial) and parts (by quantity) that SBS sells ----------
-const invUI = { q: '', type: '', stock: false };
+const invUI = { q: '', type: '', stock: false, sort: 'stock', dir: 'desc' };
 async function inventoryPage(main, t) {
   const base = `#/t/${t.id}/inventory`;
   if (state.routeArg) return inventoryItemPage(main, t, state.routeArg, base);
@@ -8701,18 +8744,43 @@ async function inventoryPage(main, t) {
     const list = d.items.filter((i) => (!s || `${i.name} ${i.sku}`.toLowerCase().includes(s)) && (!invUI.type || i.type === invUI.type) && (!invUI.stock || i.inStock > 0));
     if (!d.items.length) return out.replaceChildren(h('div', { class: 'card empty' }, 'Nothing in inventory yet. Add an item (for example "Dell Latitude 5450"), then add stock with its serial numbers.'));
     if (!list.length) return out.replaceChildren(h('div', { class: 'card empty' }, 'No items match.'));
+    // Sortable columns; In stock first (type a new number for items kept by quantity).
+    const SORTS = { stock: (i) => i.inStock, name: (i) => i.name.toLowerCase(), serial: (i) => (i.serials[0] || '').toLowerCase(), type: (i) => i.type.toLowerCase(),
+      cost: (i) => i.cost ?? -1, price: (i) => i.price ?? -1, sold: (i) => i.sold || 0 };
+    const sk = SORTS[invUI.sort] ? invUI.sort : 'name';
+    const sorted = [...list].sort((a, b) => { const x = SORTS[sk](a), y = SORTS[sk](b); return (x < y ? -1 : x > y ? 1 : 0) * (invUI.dir === 'desc' ? -1 : 1); });
+    const th = (k, l) => h('th', { class: 'sortable', onclick: () => { if (invUI.sort === k) invUI.dir = invUI.dir === 'desc' ? 'asc' : 'desc'; else { invUI.sort = k; invUI.dir = k === 'stock' || k === 'sold' ? 'desc' : 'asc'; } draw(); } },
+      l, sk === k ? (invUI.dir === 'desc' ? ' ▾' : ' ▴') : '');
+    const qtyCell = (i) => {
+      if (i.tracking === 'serial') return i.inStock ? h('a', { href: `${base}/${i.id}`, title: 'Kept by serial number: add or remove units on the item page' }, h('b', {}, String(i.inStock))) : h('span', { class: 'chip warn' }, 'Out');
+      const n = h('input', { type: 'number', step: 1, min: 0, value: i.inStock, class: `inv-qty ${i.inStock ? '' : 'out'}`, title: 'Type the number you have and press Enter', onclick: (e) => e.stopPropagation() });
+      const save = action(async () => {
+        const want = Number(n.value);
+        if (!Number.isInteger(want) || want < 0) { n.value = i.inStock; throw new Error('enter a whole number'); }
+        if (want === i.inStock) return;
+        const r = await api('POST', `/api/inventory/items/${i.id}/stock`, { quantity: want - i.inStock, note: 'Count changed in the list' });
+        i.inStock = r.item.inStock; toast(`${i.name}: ${i.inStock} in stock`); render();
+      });
+      n.addEventListener('change', save);
+      n.addEventListener('keydown', (e) => { if (e.key === 'Enter') n.blur(); });
+      return n;
+    };
+    const serialCell = (i) => (i.tracking !== 'serial' ? h('span', { class: 'sub' }, '—') : !i.serials.length ? h('span', { class: 'sub' }, 'none in stock')
+      : h('div', { class: 'mono', style: 'font-size:12.5px', title: i.serials.join('\n') }, i.serials.slice(0, 3).join(', '), i.inStock > 3 ? h('span', { class: 'sub' }, ` +${i.inStock - 3} more`) : null));
     out.replaceChildren(h('div', { class: 'tablewrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, ['Item', 'Type', 'Kept by', 'In stock', 'Purchase price', 'Selling price', 'Sold', ''].map((x) => h('th', {}, x)))),
-      h('tbody', {}, list.map((i) => h('tr', {},
+      h('thead', {}, h('tr', {}, th('stock', 'In stock'), th('name', 'Item'), th('serial', 'Serial #'), th('type', 'Type'), th('cost', 'Purchase price'), th('price', 'Selling price'), th('sold', 'Sold'), h('th', {}, ''))),
+      h('tbody', {}, sorted.map((i) => h('tr', {},
+        h('td', {}, qtyCell(i)),
         h('td', {}, h('a', { class: 'name', href: `${base}/${i.id}` }, i.name), i.sku ? h('div', { class: 'sub' }, i.sku) : null),
-        h('td', {}, i.type), h('td', { class: 'sub' }, i.tracking === 'serial' ? 'Serial number' : 'Quantity'),
-        h('td', {}, i.inStock ? h('b', {}, String(i.inStock)) : h('span', { class: 'chip warn' }, 'Out of stock')),
+        h('td', {}, serialCell(i)),
+        h('td', {}, i.type),
         h('td', {}, i.cost != null ? fmtMoney(i.cost) : h('span', { class: 'sub' }, '—'), i.inStock && i.stockCost ? h('div', { class: 'sub' }, `${fmtMoney(i.stockCost)} on hand`) : null),
         h('td', {}, i.price != null ? fmtMoney(i.price) : h('span', { class: 'sub' }, '—')),
         h('td', { class: 'sub' }, i.sold ? `${i.sold}${i.lastSold ? ` · last ${fmtDay(i.lastSold)}` : ''}` : '—'),
         h('td', { style: 'white-space:nowrap;text-align:right' },
           h('button', { class: 'sm', onclick: () => invStockModal(i) }, '+ Stock'), ' ',
-          h('button', { class: 'sm primary', disabled: !i.inStock, onclick: action(async () => invSellModal(i, d.customers)) }, 'Sell'))))))));
+          h('button', { class: 'sm primary', disabled: !i.inStock, onclick: action(async () => invSellModal(i, d.customers)) }, 'Sell'), ' ',
+          h('button', { class: 'sm', onclick: () => invItemModal(d, i) }, 'Edit'))))))));
   }
   draw();
 }
@@ -8732,9 +8800,10 @@ async function inventoryItemPage(main, t, id, base) {
   if (i.notes) main.append(h('div', { class: 'card', style: 'white-space:pre-wrap' }, i.notes));
   if (i.tracking === 'serial') {
     main.append(h('h2', { style: 'margin-top:22px' }, 'In stock'), i.units.length ? h('div', { class: 'tablewrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, ['Serial number', 'Purchase price', 'Received', 'Note', ''].map((x) => h('th', {}, x)))),
+      h('thead', {}, h('tr', {}, ['Serial number', 'Purchase price', 'Sell for', 'Received', 'Note', ''].map((x) => h('th', {}, x)))),
       h('tbody', {}, i.units.map((u) => h('tr', {},
-        h('td', { class: 'mono' }, u.serial), h('td', {}, u.cost != null ? fmtMoney(u.cost) : h('span', { class: 'sub' }, '—')), h('td', { class: 'sub' }, ago(u.receivedAt)), h('td', { class: 'sub' }, u.note || ''),
+        h('td', { class: 'mono' }, u.serial), h('td', {}, u.cost != null ? fmtMoney(u.cost) : h('span', { class: 'sub' }, '—')),
+        h('td', {}, u.price != null ? fmtMoney(u.price) : i.price != null ? h('span', { class: 'sub' }, fmtMoney(i.price)) : h('span', { class: 'sub' }, '—')), h('td', { class: 'sub' }, ago(u.receivedAt)), h('td', { class: 'sub' }, u.note || ''),
         h('td', { style: 'white-space:nowrap;text-align:right' },
           h('button', { class: 'sm primary', onclick: action(async () => invSellModal(i, d.customers, [u.id])) }, 'Sell'), ' ',
           h('button', { class: 'sm', onclick: () => invUnitModal(u) }, 'Edit'), ' ',
@@ -8771,7 +8840,7 @@ function invItemModal(d, i) {
   let tracking = i?.tracking || 'quantity';
   const kinds = h('div', { class: 'kind-cards' });
   const drawKinds = () => kinds.replaceChildren(...[['quantity', 'By quantity', 'Parts and accessories: cables, docks, RAM'], ['serial', 'By serial number', 'Computers, laptops, servers: each unit has its own record']].map(([k, l, hint]) =>
-    h('label', { class: `kind-card ${tracking === k ? 'on' : ''}`, style: i ? 'cursor:default;opacity:.8' : '' }, h('input', { type: 'radio', name: 'invtrack', checked: tracking === k, disabled: !!i, onchange: () => { tracking = k; type.value = k === 'serial' ? 'Laptop' : 'Peripheral'; drawKinds(); } }),
+    h('label', { class: `kind-card ${tracking === k ? 'on' : ''}`, style: i ? 'cursor:default;opacity:.8' : '' }, h('input', { type: 'radio', name: 'invtrack', checked: tracking === k, disabled: !!i, onchange: () => { tracking = k; showQty(); type.value = k === 'serial' ? 'Laptop' : 'Peripheral'; drawKinds(); } }),
       h('div', {}, h('b', {}, l), h('div', { class: 'sub' }, hint)))));
   drawKinds();
   const type = h('select', {}, [...new Set([...d.types, i?.type].filter(Boolean))].map((x) => h('option', { value: x, selected: (i?.type || 'Peripheral') === x }, x)));
@@ -8780,14 +8849,24 @@ function invItemModal(d, i) {
   const price = h('input', { type: 'number', step: '0.01', min: 0, value: i?.price ?? '', placeholder: '0.00' });
   const warranty = h('input', { type: 'number', step: 1, min: 0, value: i?.warrantyMonths ?? '', placeholder: 'e.g. 36' });
   const notes = h('textarea', { rows: 2, placeholder: 'Specs, vendor, anything useful' }, i?.notes || '');
+  const qty = h('input', { type: 'number', step: 1, min: 0, value: i ? i.inStock : '', placeholder: '0', style: 'width:140px' });
   const f = (l, el, hint) => h('div', { class: 'field' }, h('label', {}, l), el, hint ? h('div', { class: 'sub' }, hint) : null);
+  const qtyField = f('Quantity in stock', qty, i ? 'Change it to the number you have now.' : 'How many you have now (you can add stock later too).');
+  const showQty = () => { qtyField.style.display = tracking === 'quantity' ? '' : 'none'; };
+  showQty();
   openModal(i ? `Edit ${i.name}` : 'New inventory item', err, f('Name', name), h('div', { class: 'field' }, h('label', {}, 'Keep it'), kinds, i ? h('div', { class: 'sub' }, 'This can\'t change after the item is made.') : null),
+    qtyField,
     h('div', { class: 'grid2' }, f('Type (as it will show in the customer\'s assets)', type), f('Part number', sku)),
     h('div', { class: 'grid2' }, f('Purchase price each', cost, 'The default for new stock'), f('Selling price each', price, 'The default when you sell')),
     f('Warranty (months)', warranty, 'Sets the warranty date on the customer\'s asset, counted from the sale'), f('Notes', notes),
     h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => {
       const body = { name: name.value, type: type.value, sku: sku.value, cost: cost.value, price: price.value, warrantyMonths: warranty.value, notes: notes.value };
       const out = i ? await api('PATCH', `/api/inventory/items/${i.id}`, body) : await api('POST', '/api/inventory/items', { ...body, tracking });
+      if (tracking === 'quantity' && qty.value !== '') {
+        const want = Number(qty.value), have = i ? i.inStock : 0;
+        if (!Number.isInteger(want) || want < 0) throw new Error('quantity must be a whole number');
+        if (want !== have) await api('POST', `/api/inventory/items/${out.id || i.id}/stock`, { quantity: want - have, cost: cost.value, note: i ? 'Count changed (edit)' : 'Starting stock' });
+      }
       closeModal(); toast('Saved');
       if (i) render(); else go(`#/t/${state.me.provider.id}/inventory/${out.id}`);
     }, err) }, 'Save'), h('button', { onclick: closeModal }, 'Cancel')));
@@ -8824,9 +8903,11 @@ function invUnitModal(u) {
   const serial = h('input', { type: 'text', value: u.serial, class: 'mono' });
   const cost = h('input', { type: 'number', step: '0.01', min: 0, value: u.cost ?? '' });
   const note = h('input', { type: 'text', value: u.note || '' });
+  const sellFor = h('input', { type: 'number', step: '0.01', min: 0, value: u.price ?? '', placeholder: 'The item\'s selling price' });
   openModal(`Edit ${u.serial}`, err, h('div', { class: 'field' }, h('label', {}, 'Serial number'), serial),
-    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Purchase price'), cost), h('div', { class: 'field' }, h('label', {}, 'Note'), note)),
-    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => { await api('PATCH', `/api/inventory/units/${u.id}`, { serial: serial.value, cost: cost.value, note: note.value }); closeModal(); toast('Saved'); render(); }, err) }, 'Save'), h('button', { onclick: closeModal }, 'Cancel')));
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Purchase price'), cost), h('div', { class: 'field' }, h('label', {}, 'Sell for'), sellFor, h('div', { class: 'sub' }, 'Empty: the item\'s selling price.'))),
+    h('div', { class: 'field' }, h('label', {}, 'Note'), note),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => { await api('PATCH', `/api/inventory/units/${u.id}`, { serial: serial.value, cost: cost.value, note: note.value, price: sellFor.value }); closeModal(); toast('Saved'); render(); }, err) }, 'Save'), h('button', { onclick: closeModal }, 'Cancel')));
 }
 
 // Sell: to a customer, with what happens next (their asset, their bill, a setup ticket).
@@ -8846,9 +8927,15 @@ async function invSellModal(i, customers, preselect) {
     const n = count(), rev = n * (Number(price.value) || 0), c = costOf();
     summary.replaceChildren(h('span', {}, `${n} × ${fmtMoney(Number(price.value) || 0)} = `, h('b', {}, fmtMoney(rev))), h('span', { class: 'sub' }, `Cost ${fmtMoney(c)}`), h('span', {}, 'Profit ', h('b', { class: rev - c < 0 ? 'neg' : '' }, fmtMoney(rev - c))));
   };
+  // Units with their own "Sell for" price set the price when they're the ones picked.
+  const unitPrice = () => {
+    const ps = [...new Set(item.units.filter((u) => sel.has(u.id)).map((u) => u.price ?? item.price))];
+    if (ps.length === 1 && ps[0] != null) price.value = ps[0];
+  };
+  if (item.tracking === 'serial') unitPrice();
   if (item.tracking === 'serial') {
     pick = h('div', { class: 'inv-pick' }, item.units.map((u) => h('label', { class: 'check' },
-      h('input', { type: 'checkbox', checked: sel.has(u.id), onchange: (e) => { e.target.checked ? sel.add(u.id) : sel.delete(u.id); sum(); } }),
+      h('input', { type: 'checkbox', checked: sel.has(u.id), onchange: (e) => { e.target.checked ? sel.add(u.id) : sel.delete(u.id); unitPrice(); sum(); } }),
       h('span', { class: 'mono' }, u.serial), u.cost != null ? h('span', { class: 'sub' }, ` · cost ${fmtMoney(u.cost)}`) : null)));
   } else {
     qty = h('input', { type: 'number', min: 1, max: item.inStock, step: 1, value: 1, style: 'width:120px' });
@@ -8947,7 +9034,8 @@ async function autoTicketsCard(main) {
 
 // ---------- Patch profiles: who, when (a maintenance window), what, and approval rules ----------
 const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const winText = (w) => `${w.days.length === 7 ? 'Every day' : w.days.map((x) => DAY_SHORT[x]).join(', ')} ${w.from} to ${w.to}${hmMin(w.to) <= hmMin(w.from) ? ' (next morning)' : ''} · ${w.tz.replace('America/', '').replace('_', ' ')}`;
+const WEEK_NAME = { 1: '1st', 2: '2nd', 3: '3rd', 4: '4th', '-1': 'last' };
+const winText = (w) => `${w.weeks?.length ? `${w.weeks.map((x) => WEEK_NAME[x]).join(', ')} ${w.days.map((x) => DAY_SHORT[x]).join(', ')} of the month` : w.days.length === 7 ? 'Every day' : w.days.map((x) => DAY_SHORT[x]).join(', ')} ${w.from} to ${w.to}${hmMin(w.to) <= hmMin(w.from) ? ' (next morning)' : ''} · ${w.tz.replace('America/', '').replace('_', ' ')}`;
 const hmMin = (v) => { const [a, b] = v.split(':').map(Number); return a * 60 + b; };
 async function patchProfilesTab(body, d, onlyTenant) {
   const r = await api('GET', '/api/patches/profiles');
@@ -9012,6 +9100,10 @@ function patchProfileModal(pf, r, d, names) {
   const days = DAY_SHORT.map((l, i) => [i, h('input', { type: 'checkbox', checked: v.window.days.includes(i) }), l]);
   const from = h('input', { type: 'time', value: v.window.from, style: 'width:auto' }), to = h('input', { type: 'time', value: v.window.to, style: 'width:auto' });
   const tz = h('select', { style: 'width:auto' }, [...new Set([v.window.tz, ...TZS])].map((z) => h('option', { value: z, selected: z === v.window.tz }, z.replace('_', ' '))));
+  const repeat = h('select', { style: 'width:auto' }, h('option', { value: 'weekly', selected: !v.window.weeks?.length }, 'Every week'), h('option', { value: 'monthly', selected: !!v.window.weeks?.length }, 'Monthly, on these weeks'));
+  const weeks = [1, 2, 3, 4, -1].map((x) => [x, h('input', { type: 'checkbox', checked: (v.window.weeks || [2]).includes(x) && !!v.window.weeks?.length || (!v.window.weeks?.length && x === 2) }), WEEK_NAME[x]]);
+  const weekRow = h('div', { style: `display:${v.window.weeks?.length ? '' : 'none'}` });
+  repeat.addEventListener('change', () => { weekRow.style.display = repeat.value === 'monthly' ? '' : 'none'; });
   // What and rules
   const cats = Object.entries(r.categories).filter(([k]) => k !== 'other').map(([k, l]) => [k, h('input', { type: 'checkbox', checked: v.install.categories.includes(k) }), l]);
   const apps = h('input', { type: 'checkbox', checked: v.install.apps });
@@ -9020,6 +9112,7 @@ function patchProfileModal(pf, r, d, names) {
   const reboot = h('select', { style: 'width:auto' }, Object.entries(REBOOT_LABEL).map(([k, l]) => h('option', { value: k, selected: k === v.reboot }, l)));
   const checks = (list) => h('div', { class: 'row', style: 'flex-wrap:wrap;gap:4px 14px' }, list.map(([, b, l]) => h('label', { class: 'check', style: 'margin:0' }, b, h('span', {}, l))));
   const sec = (t) => h('h3', { style: 'margin:18px 0 6px' }, t);
+  weekRow.append(f('Weeks of the month', checks(weeks), 'e.g. 2nd + Tue = Patch Tuesday; 1st + Tue = the first Tuesday of each month'));
   openModal(pf ? `Patch profile: ${pf.name}` : 'New patch profile', err,
     h('div', { class: 'grid2' }, f('Name', name), f('Order', prio, 'A computer follows the first profile (lowest number) that covers it')),
     h('label', { class: 'check' }, on, h('span', {}, h('b', {}, 'On'))),
@@ -9028,6 +9121,7 @@ function patchProfileModal(pf, r, d, names) {
     f('Device types', checks(types), 'None ticked: both'),
     h('div', { class: 'grid2' }, inc, exc),
     sec('Maintenance window'),
+    f('Repeat', repeat), weekRow,
     f('Days', checks(days)), h('div', { class: 'row', style: 'gap:8px;align-items:center' }, h('span', {}, 'From'), from, h('span', {}, 'to'), to, tz),
     h('div', { class: 'hint' }, 'Installs start when the window opens. A computer that is offline until the window closes waits for the next window. A window can run past midnight (22:00 to 04:00).'),
     sec('Install'),
@@ -9040,7 +9134,7 @@ function patchProfileModal(pf, r, d, names) {
       h('button', { class: 'primary', onclick: action(async () => {
         const body = { name: name.value, priority: Number(prio.value), enabled: on.checked,
           targets: { all: allBox.checked, customers: custs.filter(([, b]) => b.checked).map(([id]) => id), types: types.filter(([, b]) => b.checked).map(([k]) => k), include: inc.value(), exclude: exc.value() },
-          window: { days: days.filter(([, b]) => b.checked).map(([i]) => i), from: from.value, to: to.value, tz: tz.value },
+          window: { days: days.filter(([, b]) => b.checked).map(([i]) => i), from: from.value, to: to.value, tz: tz.value, weeks: repeat.value === 'monthly' ? weeks.filter(([, b]) => b.checked).map(([x]) => x) : [] },
           install: { categories: cats.filter(([, b]) => b.checked).map(([k]) => k), apps: apps.checked },
           approval: { deferDays: defer.value, block: block.value }, reboot: reboot.value };
         if (pf) await api('PATCH', `/api/patches/profiles/${pf.id}`, body); else await api('POST', '/api/patches/profiles', body);

@@ -171,7 +171,7 @@ function install(deps) {
   // ---------- scans ----------
   // Queue a scan on each Windows device of a customer (or all), skipping devices with one pending.
   function startScans({ tenantId = null, nodeId = null, hours, levels, scheduleId = null, by }) {
-    const devs = automation.devices().filter((d) => !d.disabled && d.windows && d.tenantId !== providerId() && (!tenantId || d.tenantId === tenantId) && (!nodeId || d.id === nodeId));
+    const devs = automation.devices().filter((d) => !d.disabled && !(scheduleId && d.unmanaged) && d.windows && d.tenantId !== providerId() && (!tenantId || d.tenantId === tenantId) && (!nodeId || d.id === nodeId));
     let queued = 0;
     for (const d of devs) {
       if (db.get("SELECT 1 FROM eventscan_scans WHERE node_id = ? AND status = 'queued'", d.id)) continue;

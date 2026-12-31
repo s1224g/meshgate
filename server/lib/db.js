@@ -1368,6 +1368,17 @@ CREATE TABLE IF NOT EXISTS customer_profile_extra (
   color TEXT NOT NULL DEFAULT '',
   public_ip TEXT NOT NULL DEFAULT ''
 );
+-- A serial-numbered unit's own selling price ("Sell for"), when it differs from the item's.
+CREATE TABLE IF NOT EXISTS inv_unit_prices (
+  unit_id TEXT PRIMARY KEY REFERENCES inv_units(id) ON DELETE CASCADE,
+  price REAL NOT NULL
+);
+-- Devices with the agent on but "not managed": no patches, monitoring, alerts or automations (remote access and the VPN still work).
+CREATE TABLE IF NOT EXISTS node_unmanaged (
+  node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  since INTEGER NOT NULL,
+  by_email TEXT NOT NULL DEFAULT ''
+);
 `;
 
 function open(file) {

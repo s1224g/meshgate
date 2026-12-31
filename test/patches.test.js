@@ -159,6 +159,14 @@ test('patch profiles: windows past midnight; an offline computer\'s install is d
   assert.equal(app.patches.openWindow(W, at('2026-12-29T03:59:00-05:00')), '2026-12-28', 'still Monday\'s window early Tuesday');
   assert.equal(app.patches.openWindow(W, at('2026-12-29T04:00:00-05:00')), null);
   assert.equal(app.patches.openWindow(W, at('2026-12-29T23:00:00-05:00')), null, 'not Tuesday');
+  // Monthly: the 1st Tuesday, and the last Friday.
+  const M = { days: [2], weeks: [1], from: '01:00', to: '05:00', tz: 'America/New_York' };
+  assert.equal(app.patches.openWindow(M, at('2027-01-05T02:00:00-05:00')), '2027-01-05', '1st Tuesday of January');
+  assert.equal(app.patches.openWindow(M, at('2027-01-12T02:00:00-05:00')), null, '2nd Tuesday');
+  assert.equal(app.patches.openWindow(M, at('2027-02-02T02:00:00-05:00')), '2027-02-02', '1st Tuesday of February');
+  const L = { days: [5], weeks: [-1], from: '22:00', to: '02:00', tz: 'America/New_York' };
+  assert.equal(app.patches.openWindow(L, at('2027-01-30T01:00:00-05:00')), '2027-01-29', 'last Friday of January, after midnight');
+  assert.equal(app.patches.openWindow(L, at('2027-01-22T23:00:00-05:00')), null, 'not the last Friday');
   // A queued automatic job from a window that has closed becomes "missed".
   const prof = app.db.get("SELECT id FROM patch_profiles WHERE name = 'Workstations'").id;
   app.db.run("INSERT INTO patch_profile_runs (profile_id, win_key, started_at) VALUES (?, '2000-01-01', 0)", prof);

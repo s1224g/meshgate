@@ -294,6 +294,7 @@ function install(deps) {
       tickets: (() => { const cache = new Map(); return rows.map((t) => publicTicket(t, tech, req.user, cache)); })(),
       technicians: tech ? technicians() : [],
       myGroups: tech ? db.all('SELECT grp FROM ticket_group_members WHERE user_id = ?', req.user.id).map((r) => r.grp) : [],
+      groups: tech ? groups() : [],
       customers: all ? techTenants(req.user) : [],
       logos: Object.fromEntries(db.all(`SELECT tenant_id, updated_at FROM tenant_logos WHERE tenant_id IN (${scope.map(() => '?').join(',') || "''"})`, ...scope).map((r) => [r.tenant_id, r.updated_at])),
       machines,

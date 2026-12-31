@@ -1423,3 +1423,9 @@ th.sortable.on .sort-arrow { opacity: 1; }
 .qr-menu { z-index: 50; max-height: 420px; overflow: auto; padding: 8px; }
 .qr-menu .tb-mi { display: block; width: 100%; text-align: left; }
 .qr-menu .tb-mi .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.swatch { width: 26px; height: 26px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px var(--line); cursor: pointer; padding: 0; font-size: 11px; font-weight: 700; color: var(--muted); background: #f1f5f9; }
+.swatch.on { box-shadow: 0 0 0 2px var(--accent); }
+th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+th.sortable:hover { color: var(--accent); }
+table input.inv-qty, .inv-qty { width: 80px; min-width: 0; padding: 5px 8px; font-weight: 600; }
+.inv-qty.out { color: var(--bad); border-color: #fecaca; }

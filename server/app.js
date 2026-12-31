@@ -122,6 +122,7 @@ function createApp(opts = {}) {
       ephemeral: n.ephemeral, disabled: n.disabled, agentVersion: n.agent_version,
       lastSeen: n.last_seen, online: !!n.last_seen && U.now() - n.last_seen < ONLINE_MS, createdAt: n.created_at,
       features: deviceFeatures(n.id), active: deviceFeatures(n.id),
+      unmanaged: !!db.get('SELECT 1 FROM node_unmanaged WHERE node_id = ?', n.id),
     };
   }
 
@@ -614,19 +615,22 @@ function createApp(opts = {}) {
     const prov = providerId();
     if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'provider staff only');
     const now = U.now();
-    const alerts = new Map(db.all("SELECT node_id, COUNT(*) AS c, MAX(severity = 'critical') AS crit FROM mon_alerts WHERE resolved_at IS NULL GROUP BY node_id").map((r) => [r.node_id, r]));
+    const alerts = new Map(db.all("SELECT node_id, COUNT(*) AS c, MAX(severity = 'critical') AS crit, SUM(severity = 'critical') AS nc, SUM(severity != 'critical') AS nw FROM mon_alerts WHERE resolved_at IS NULL GROUP BY node_id").map((r) => [r.node_id, r]));
     const logins = new Map(db.all('SELECT node_id, user, first_at, last_at FROM node_logins').map((r) => [r.node_id, r]));
     const current = new Map(db.all('SELECT node_id, latest FROM mon_nodes WHERE latest IS NOT NULL').map((r) => { try { return [r.node_id, JSON.parse(r.latest).user]; } catch { return [r.node_id, undefined]; } }));
     const patchCounts = new Map(db.all(`SELECT node_id, SUM(kind = 'os') AS os, SUM(kind = 'app') AS apps,
       SUM(kind = 'os' AND category IN ('security','critical')) AS urgent FROM patch_items GROUP BY node_id`).map((r) => [r.node_id, r]));
     const patchState = new Map(db.all('SELECT node_id, scanned_at, reboot_pending FROM patch_state').map((r) => [r.node_id, r]));
-    const devices = db.all(`SELECT n.id, n.name, n.hostname, n.os, n.ip, n.managed, n.disabled, n.agent_version, n.last_seen, n.created_at, n.tenant_id, t.name AS customer
+    const unmanagedSet = new Set(db.all('SELECT node_id FROM node_unmanaged').map((r) => r.node_id));
+    const lanOf = (eps) => { try { return [...new Set(JSON.parse(eps || '[]').map((e) => String(e).replace(/^\[(.*)\](:\d+)?$/, '$1').replace(/:\d+$/, '')))].filter((ip) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)); } catch { return []; } };
+    const devices = db.all(`SELECT n.id, n.name, n.hostname, n.os, n.ip, n.managed, n.disabled, n.agent_version, n.last_seen, n.created_at, n.tenant_id, n.local_endpoints, n.observed_ip, t.name AS customer
       FROM nodes n JOIN tenants t ON t.id = n.tenant_id
       WHERE n.id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY t.name, n.name`).map((n) => ({
       id: n.id, name: n.name, hostname: n.hostname, os: n.os, ip: n.ip, managed: !!n.managed, disabled: !!n.disabled, agentVersion: n.agent_version,
       lastSeen: n.last_seen, online: !!n.last_seen && now - n.last_seen < ONLINE_MS, createdAt: n.created_at,
-      tenantId: n.tenant_id, customer: n.customer, provider: n.tenant_id === prov,
-      alerts: alerts.get(n.id)?.c || 0, critical: !!alerts.get(n.id)?.crit, features: deviceFeatures(n.id),
+      tenantId: n.tenant_id, customer: n.customer, provider: n.tenant_id === prov, unmanaged: unmanagedSet.has(n.id),
+      alerts: alerts.get(n.id)?.c || 0, critical: !!alerts.get(n.id)?.crit, criticalCount: alerts.get(n.id)?.nc || 0, warnings: alerts.get(n.id)?.nw || 0, features: deviceFeatures(n.id),
+      lanIps: lanOf(n.local_endpoints), publicIp: n.observed_ip || null,
       ...deviceExtras(n.id, now - (n.last_seen || 0) < ONLINE_MS),
     }));
     return { devices, services: services() };
@@ -755,7 +759,7 @@ function createApp(opts = {}) {
       publicIp: n.observed_ip || null, privateIps, vpnIp: deviceFeatures(n.id).vpn ? n.ip : null,
       lastLogin: login ? { user: login.user, at: login.last_at, since: login.first_at, signedIn: online && latest?.user === login.user } : null,
       lastReboot: latest && Number.isFinite(latest.uptime) && mon.reported_at ? mon.reported_at - latest.uptime * 1000 : null,
-      agentVersion: n.agent_version || null, createdAt: n.created_at, lastSeen: n.last_seen, online, managed: !!n.managed,
+      agentVersion: n.agent_version || null, createdAt: n.created_at, lastSeen: n.last_seen, online, managed: !!n.managed, unmanaged: !!db.get('SELECT 1 FROM node_unmanaged WHERE node_id = ?', n.id),
       patches: ps?.scanned_at ? { os: pc?.os || 0, apps: pc?.apps || 0, urgent: pc?.urgent || 0, scannedAt: ps.scanned_at } : null,
       rebootPending: !!ps?.reboot_pending,
     };

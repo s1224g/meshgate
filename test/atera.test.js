@@ -133,7 +133,7 @@ test('import brings customers, contacts, devices and tickets with comments', asy
 
   const prof = (await owner.get(`/api/t/${acme}/profile`)).data;
   assert.deepEqual({ ...prof }, { address: '1 Main St', city: 'Richmond', state: 'VA', zip: '23219', country: 'United States', phone: '804-555-0100', fax: '',
-    website: 'https://acmedental.com', domain: 'acmedental.com', businessNumber: '12-345', notes: 'Front desk opens at 8', fromAtera: true });
+    website: 'https://acmedental.com', domain: 'acmedental.com', businessNumber: '12-345', notes: 'Front desk opens at 8', fromAtera: true, color: '', publicIp: '' });
   assert.ok(app.db.get("SELECT 1 FROM customer_email_domains WHERE domain = 'acmedental.com' AND tenant_id = ?", acme), 'email from its domain opens its tickets');
 
   const contacts = app.db.all('SELECT name, email, phone FROM contacts WHERE tenant_id = ?', acme).map((r) => ({ ...r }));
