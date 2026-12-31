@@ -224,11 +224,19 @@ function install(deps) {
     return { date: `${o.year}-${o.month}-${o.day}`, mins: +o.hour * 60 + +o.minute, dow: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(o.weekday) };
   }
   // The window open at `ms` ("2026-12-30" = the day it started), or null. A window can run past midnight (22:00 to 04:00).
+  // Weekly, or monthly on some weeks of the month (weeks: 1–4, -1 = the last; "1st Tuesday" = days [2], weeks [1]).
+  function dayOk(w, l) {
+    if (!w.days.includes(l.dow)) return false;
+    if (!w.weeks?.length) return true;
+    const [y, m, d] = l.date.split('-').map(Number);
+    const inMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    return w.weeks.includes(Math.ceil(d / 7)) || (w.weeks.includes(-1) && d + 7 > inMonth);
+  }
   function openWindow(w, ms) {
     const l = local(ms, w.tz), f = hm(w.from), t = hm(w.to);
-    if (f < t) return w.days.includes(l.dow) && l.mins >= f && l.mins < t ? l.date : null;
-    if (l.mins >= f && w.days.includes(l.dow)) return l.date;
-    if (l.mins < t) { const y = local(ms - 86400_000, w.tz); return w.days.includes(y.dow) ? y.date : null; }
+    if (f < t) return dayOk(w, l) && l.mins >= f && l.mins < t ? l.date : null;
+    if (l.mins >= f && dayOk(w, l)) return l.date;
+    if (l.mins < t) { const y = local(ms - 86400_000, w.tz); return dayOk(w, y) ? y.date : null; }
     return null;
   }
   const publicProfile = (r) => ({
@@ -237,6 +245,7 @@ function install(deps) {
   });
   const profiles = () => db.all('SELECT * FROM patch_profiles ORDER BY priority, name COLLATE NOCASE').map(publicProfile);
   function covers(pf, n) {
+    if (db.get('SELECT 1 FROM node_unmanaged WHERE node_id = ?', n.id)) return false; // not managed: no patching
     const t = pf.targets;
     if ((t.exclude || []).includes(n.id)) return false;
     if ((t.include || []).includes(n.id)) return true;
@@ -296,7 +305,8 @@ function install(deps) {
       if (w.from === w.to) throw bad('the window has to start and end at different times');
       const tz = String(w.tz || DEFAULT_TZ);
       if (!validTz(tz)) throw bad('unknown time zone');
-      v.window = { days, from: String(w.from), to: String(w.to), tz };
+      const weeks = [...new Set((Array.isArray(w.weeks) ? w.weeks : []).map(Number))].filter((x) => [1, 2, 3, 4, -1].includes(x)).sort((a, b) => (a === -1) - (b === -1) || a - b);
+      v.window = { days, from: String(w.from), to: String(w.to), tz, ...(weeks.length ? { weeks } : {}) };
     }
     if (has('install')) {
       const i = b.install || {};

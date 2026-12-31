@@ -187,6 +187,7 @@ function install(deps) {
 
   // ---------- alerts (shown on the Monitoring page) ----------
   function openAlert(tid, nodeId, name, key, severity, message) {
+    if (nodeId && db.get('SELECT 1 FROM node_unmanaged WHERE node_id = ?', nodeId)) return null; // not managed: no alerts
     const cur = db.get('SELECT id FROM mon_alerts WHERE node_id = ? AND key = ? AND resolved_at IS NULL', nodeId, key);
     if (cur) return db.run('UPDATE mon_alerts SET severity = ?, message = ?, node_name = ?, updated_at = ? WHERE id = ?', severity, message, name, U.now(), cur.id);
     return db.run(`INSERT INTO mon_alerts (id, tenant_id, node_id, node_name, rule, key, severity, message, opened_at, updated_at)

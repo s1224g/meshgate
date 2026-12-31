@@ -170,10 +170,12 @@ function install(deps) {
   const RUN_SQL = 'SELECT r.*, t.name AS customer FROM script_runs r LEFT JOIN tenants t ON t.id = r.tenant_id';
   function devices() {
     const now = U.now();
+    const unmanagedSet = new Set(db.all('SELECT node_id FROM node_unmanaged').map((r) => r.node_id));
     return db.all(`SELECT n.id, n.name, n.os, n.agent_version, n.last_seen, n.disabled, n.created_at, n.tenant_id, t.name AS customer FROM nodes n JOIN tenants t ON t.id = n.tenant_id
       WHERE n.managed = 1 AND n.id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY t.name, n.name`).map((n) => ({
       id: n.id, name: n.name, os: n.os || '', tenantId: n.tenant_id, customer: n.customer, disabled: !!n.disabled, agentVersion: n.agent_version,
       online: !!n.last_seen && now - n.last_seen < ONLINE_MS, windows: isWindows(n.os), capable: newer(n.agent_version, MIN_AGENT), createdAt: n.created_at, type: typeOf(n.os),
+      unmanaged: unmanagedSet.has(n.id),
     }));
   }
 
@@ -275,6 +277,7 @@ function install(deps) {
     const batch = U.id('srb'), now = U.now(), runs = [], skipped = [];
     db.tx(() => {
       for (const d of resolve(targets)) {
+        if (policyId && d.unmanaged) { skipped.push({ machine: d.name, why: 'Not managed' }); continue; }
         if (!fits(script.shell, d.os)) { skipped.push({ machine: d.name, why: script.shell === 'bash' ? 'Bash runs on Linux and Mac only' : `${SHELLS[script.shell]} runs on Windows only` }); continue; }
         const id = U.id('srn');
         db.run(`INSERT INTO script_runs (id, batch_id, script_id, script_name, shell, body, timeout_min, tenant_id, node_id, node_name, policy_id, status, message, requested_by, created_at)

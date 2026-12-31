@@ -95,6 +95,7 @@ function install(deps) {
 
   // ---------- alert bookkeeping ----------
   function openAlert(n, rule, key, severity, message) {
+    if (db.get('SELECT 1 FROM node_unmanaged WHERE node_id = ?', n.id)) return; // not managed: no alerts
     const cur = db.get('SELECT id, severity, message FROM mon_alerts WHERE node_id = ? AND key = ? AND resolved_at IS NULL', n.id, key);
     if (cur) {
       if (cur.severity !== severity || cur.message !== message) {

@@ -257,7 +257,16 @@ function parseSystem(win, rest) {
     return {
       hardware: { ...hw, dimms: arr(hw.dimms), nics: arr(hw.nics) },
       disks: arr(j.disks).map((d) => ({ ...d, drives: arr(d.drives) })),
-      os: { ...o, office: arr(o.office), officeKeys: arr(o.officeKeys), antivirus: arr(o.antivirus), antispyware: arr(o.antispyware), firewallProducts: arr(o.firewallProducts), firewall: arr(o.firewall) },
+      os: (() => {
+        // Security Center keeps old entries for the same product: one row per name (on and up to date if any entry is).
+        const once = (list) => [...arr(list).reduce((m, x) => { const k = String(x.name || '').trim(); const c = m.get(k); m.set(k, c ? { ...c, on: c.on || x.on, current: c.current || x.current } : { ...x, name: k }); return m; }, new Map()).values()];
+        const av = once(o.antivirus);
+        let spy = once(o.antispyware);
+        // Windows 11 stopped reporting anti-spyware on its own: the antivirus covers it.
+        const spyFromAv = !spy.length && av.length > 0;
+        if (spyFromAv) spy = av.map((x) => ({ ...x, viaAntivirus: true }));
+        return { ...o, office: arr(o.office), officeKeys: once(o.officeKeys), antivirus: av, antispyware: spy, firewallProducts: once(o.firewallProducts), firewall: arr(o.firewall) };
+      })(),
     };
   }
   const [head = '', disksTxt = '', dfTxt = '', fwTxt = ''] = rest.split(new RegExp(`${MARK}(?:disks|df|fw)`));
@@ -586,6 +595,22 @@ function install(deps) {
     if (!d.windows) throw bad('Decrypt turns BitLocker off: it is for Windows computers');
     audit(d.tenantId, u.email, 'device.decrypt', `${d.name}: turn BitLocker off`);
     return start(d, u, 'Decrypt (turn BitLocker off)', 'powershell', BITLOCKER_OFF, 5);
+  });
+
+  // Managed or not: a device can keep the agent (remote access, VPN, files) without patches, monitoring,
+  // alerts or automations. Stopping management closes its open alerts and drops its waiting automatic patch installs.
+  route('PUT', '/api/devices/:nid/managed', ({ req, p, body }) => {
+    const u = tech(req);
+    const d = device(p.nid);
+    const on = !!body.managed;
+    if (on) db.run('DELETE FROM node_unmanaged WHERE node_id = ?', d.id);
+    else {
+      db.run('INSERT INTO node_unmanaged (node_id, since, by_email) VALUES (?,?,?) ON CONFLICT(node_id) DO NOTHING', d.id, U.now(), u.email);
+      db.run("UPDATE mon_alerts SET resolved_at = ?, resolved_by = ? WHERE node_id = ? AND resolved_at IS NULL", U.now(), 'not managed', d.id);
+      try { db.run("UPDATE patch_jobs SET status = 'missed', message = 'The device is no longer managed', finished_at = ? WHERE node_id = ? AND status = 'queued' AND kind = 'auto'", U.now(), d.id); } catch { /* older schema */ }
+    }
+    audit(d.tenantId, u.email, 'device.managed', d.name, on ? 'managed again' : 'not managed: no patches, monitoring or automations');
+    return { managed: on };
   });
 
   // Webroot: each customer's keycode, and installing it on a Windows computer.

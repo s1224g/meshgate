@@ -122,6 +122,7 @@ function createApp(opts = {}) {
       ephemeral: n.ephemeral, disabled: n.disabled, agentVersion: n.agent_version,
       lastSeen: n.last_seen, online: !!n.last_seen && U.now() - n.last_seen < ONLINE_MS, createdAt: n.created_at,
       features: deviceFeatures(n.id), active: deviceFeatures(n.id),
+      unmanaged: !!db.get('SELECT 1 FROM node_unmanaged WHERE node_id = ?', n.id),
     };
   }
 
@@ -614,19 +615,22 @@ function createApp(opts = {}) {
     const prov = providerId();
     if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'provider staff only');
     const now = U.now();
-    const alerts = new Map(db.all("SELECT node_id, COUNT(*) AS c, MAX(severity = 'critical') AS crit FROM mon_alerts WHERE resolved_at IS NULL GROUP BY node_id").map((r) => [r.node_id, r]));
+    const alerts = new Map(db.all("SELECT node_id, COUNT(*) AS c, MAX(severity = 'critical') AS crit, SUM(severity = 'critical') AS nc, SUM(severity != 'critical') AS nw FROM mon_alerts WHERE resolved_at IS NULL GROUP BY node_id").map((r) => [r.node_id, r]));
     const logins = new Map(db.all('SELECT node_id, user, first_at, last_at FROM node_logins').map((r) => [r.node_id, r]));
     const current = new Map(db.all('SELECT node_id, latest FROM mon_nodes WHERE latest IS NOT NULL').map((r) => { try { return [r.node_id, JSON.parse(r.latest).user]; } catch { return [r.node_id, undefined]; } }));
     const patchCounts = new Map(db.all(`SELECT node_id, SUM(kind = 'os') AS os, SUM(kind = 'app') AS apps,
       SUM(kind = 'os' AND category IN ('security','critical')) AS urgent FROM patch_items GROUP BY node_id`).map((r) => [r.node_id, r]));
     const patchState = new Map(db.all('SELECT node_id, scanned_at, reboot_pending FROM patch_state').map((r) => [r.node_id, r]));
-    const devices = db.all(`SELECT n.id, n.name, n.hostname, n.os, n.ip, n.managed, n.disabled, n.agent_version, n.last_seen, n.created_at, n.tenant_id, t.name AS customer
+    const unmanagedSet = new Set(db.all('SELECT node_id FROM node_unmanaged').map((r) => r.node_id));
+    const lanOf = (eps) => { try { return [...new Set(JSON.parse(eps || '[]').map((e) => String(e).replace(/^\[(.*)\](:\d+)?$/, '$1').replace(/:\d+$/, '')))].filter((ip) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)); } catch { return []; } };
+    const devices = db.all(`SELECT n.id, n.name, n.hostname, n.os, n.ip, n.managed, n.disabled, n.agent_version, n.last_seen, n.created_at, n.tenant_id, n.local_endpoints, n.observed_ip, t.name AS customer
       FROM nodes n JOIN tenants t ON t.id = n.tenant_id
       WHERE n.id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY t.name, n.name`).map((n) => ({
       id: n.id, name: n.name, hostname: n.hostname, os: n.os, ip: n.ip, managed: !!n.managed, disabled: !!n.disabled, agentVersion: n.agent_version,
       lastSeen: n.last_seen, online: !!n.last_seen && now - n.last_seen < ONLINE_MS, createdAt: n.created_at,
-      tenantId: n.tenant_id, customer: n.customer, provider: n.tenant_id === prov,
-      alerts: alerts.get(n.id)?.c || 0, critical: !!alerts.get(n.id)?.crit, features: deviceFeatures(n.id),
+      tenantId: n.tenant_id, customer: n.customer, provider: n.tenant_id === prov, unmanaged: unmanagedSet.has(n.id),
+      alerts: alerts.get(n.id)?.c || 0, critical: !!alerts.get(n.id)?.crit, criticalCount: alerts.get(n.id)?.nc || 0, warnings: alerts.get(n.id)?.nw || 0, features: deviceFeatures(n.id),
+      lanIps: lanOf(n.local_endpoints), publicIp: n.observed_ip || null,
       ...deviceExtras(n.id, now - (n.last_seen || 0) < ONLINE_MS),
     }));
     return { devices, services: services() };
@@ -755,7 +759,7 @@ function createApp(opts = {}) {
       publicIp: n.observed_ip || null, privateIps, vpnIp: deviceFeatures(n.id).vpn ? n.ip : null,
       lastLogin: login ? { user: login.user, at: login.last_at, since: login.first_at, signedIn: online && latest?.user === login.user } : null,
       lastReboot: latest && Number.isFinite(latest.uptime) && mon.reported_at ? mon.reported_at - latest.uptime * 1000 : null,
-      agentVersion: n.agent_version || null, createdAt: n.created_at, lastSeen: n.last_seen, online, managed: !!n.managed,
+      agentVersion: n.agent_version || null, createdAt: n.created_at, lastSeen: n.last_seen, online, managed: !!n.managed, unmanaged: !!db.get('SELECT 1 FROM node_unmanaged WHERE node_id = ?', n.id),
       patches: ps?.scanned_at ? { os: pc?.os || 0, apps: pc?.apps || 0, urgent: pc?.urgent || 0, scannedAt: ps.scanned_at } : null,
       rebootPending: !!ps?.reboot_pending,
     };
@@ -1021,7 +1025,7 @@ function createApp(opts = {}) {
   // ---- members
   route('GET', '/api/t/:tid/members', ({ req, p }) => {
     requireRole(req, p.tid, 'member');
-    return db.all(`SELECT u.id, u.email, u.name, m.role, m.created_at AS joinedAt,
+    return db.all(`SELECT u.id, u.email, u.name, m.role, m.created_at AS joinedAt, COALESCE((SELECT phone FROM user_phones WHERE user_id = u.id), '') AS phone,
       (SELECT COUNT(*) FROM nodes n WHERE n.user_id = u.id AND n.tenant_id = m.tenant_id) AS machines
       FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = ? ORDER BY u.email`, p.tid);
   });
@@ -1051,6 +1055,8 @@ function createApp(opts = {}) {
       }
       if (db.get('SELECT 1 FROM memberships WHERE tenant_id = ? AND user_id = ?', p.tid, u.id)) throw new HttpError(409, 'already a member');
       db.run('INSERT INTO memberships (tenant_id, user_id, role, created_at) VALUES (?,?,?,?)', p.tid, u.id, role, U.now());
+      const phone = String(body.phone || '').trim().slice(0, 40);
+      if (phone && !db.get('SELECT 1 FROM user_phones WHERE user_id = ?', u.id)) db.run('INSERT INTO user_phones (user_id, phone) VALUES (?,?)', u.id, phone);
       audit(p.tid, req.user.email, 'member.add', email, role);
       bump(p.tid);
       return { ok: true, tempPassword };
@@ -1110,6 +1116,26 @@ function createApp(opts = {}) {
     teamGuard(req, p.tid);
     const m = db.get('SELECT role FROM memberships WHERE tenant_id = ? AND user_id = ?', p.tid, p.uid);
     if (!m) throw new HttpError(404, 'member not found');
+    // Name, email and phone (Team → Edit).
+    const person = ['name', 'email', 'phone'].some((k) => body[k] !== undefined);
+    if (person) {
+      const cur = db.get('SELECT * FROM users WHERE id = ?', p.uid);
+      const name = body.name === undefined ? cur.name : String(body.name).trim().slice(0, 120);
+      const email = body.email === undefined ? cur.email : String(body.email).trim().toLowerCase();
+      if (!name) throw bad('a name is required');
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('valid email is required');
+      if (email !== cur.email.toLowerCase() && db.get('SELECT 1 FROM users WHERE email = ? AND id != ?', email, p.uid)) throw bad('someone else already signs in with that email');
+      db.tx(() => {
+        db.run('UPDATE users SET name = ?, email = ? WHERE id = ?', name, email, p.uid);
+        if (body.phone !== undefined) {
+          const phone = String(body.phone || '').trim().slice(0, 40);
+          if (phone) db.run('INSERT INTO user_phones (user_id, phone) VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET phone = excluded.phone', p.uid, phone);
+          else db.run('DELETE FROM user_phones WHERE user_id = ?', p.uid);
+        }
+      });
+      audit(p.tid, req.user.email, 'member.edit', email, email !== cur.email.toLowerCase() ? `email was ${cur.email}` : 'details');
+      if (body.role === undefined) return { ok: true };
+    }
     if (!ROLE_RANK[body.role]) throw bad('invalid role');
     if (staffOver(req, p.tid) ? body.role === 'owner' : Math.max(ROLE_RANK[body.role], ROLE_RANK[m.role]) > ROLE_RANK[myRole]) throw new HttpError(403, 'not allowed');
     if (needsOwner(p.tid) && m.role === 'owner' && body.role !== 'owner' && !ownersLeft(p.tid, p.uid)) throw bad(p.tid === providerId() ? 'keep at least one System Administrator' : 'an organization needs at least one owner');
@@ -1390,25 +1416,28 @@ function createApp(opts = {}) {
     if (draft && !body.draft) throw bad('email is not set up yet: add the Postmark token and From address in Settings → Ticket email');
     const EMAIL = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:"]+$/;
     const to = [...new Set((Array.isArray(body.to) ? body.to : String(body.to || '').split(/[,;\s]+/)).map((x) => String(x).trim().toLowerCase()).filter(Boolean))];
-    if (!to.length) throw bad('enter an email address or choose a contact');
+    if (!to.length && !body.preview) throw bad('enter an email address or choose a contact');
     if (to.length > 20) throw bad('up to 20 recipients at a time');
     const badOne = to.find((x) => !EMAIL.test(x) || x.length > 200);
     if (badOne) throw bad(`"${badOne}" is not an email address`);
     const note = String(body.note || '').slice(0, 2000).trim();
     const who = req.user.name || req.user.email;
-    const link = cfg.publicUrl ? `${cfg.publicUrl}/#/t/${a.tenant_id}/${a.node_id ? `device/${a.node_id}` : 'alerts'}` : '';
     const fmt = (ms) => new Date(ms).toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' }) + ' ET';
-    const subject = `[${a.severity === 'critical' ? 'Critical' : 'Warning'}] ${a.node_name}: ${a.message}`.slice(0, 200);
-    const text = `${who} forwarded this alert to you.${note ? `\n\n${note}` : ''}\n\n`
-      + `Alert:     ${a.message}\nSeverity:  ${a.severity === 'critical' ? 'Critical' : 'Warning'}\nDevice:    ${a.node_name}${a.os ? ` (${a.os})` : ''}\nCustomer:  ${a.customer}\n`
-      + `Type:      ${a.rule}\nOpened:    ${fmt(a.opened_at)}\nStatus:    ${a.resolved_at ? `Resolved ${fmt(a.resolved_at)}` : a.acked_at ? `Acknowledged by ${a.acked_by}` : 'Open'}\n`
-      + `${link ? `\nOpen the device: ${link}\n` : ''}\n${db.get('SELECT name FROM tenants WHERE id = ?', providerId() || p.tid)?.name || 'SBS Beacon'}`;
+    const RULE = { disk: 'Disk space', offline: 'Device offline', service: 'Service stopped', cpu: 'High CPU', memory: 'High memory', temperature: 'High temperature', protect: 'Antivirus', threat: 'Threat found', backup: 'Backup' };
+    const sev = a.severity === 'critical' ? 'Critical' : 'Warning';
+    const subject = `[${sev}] ${a.node_name}: ${a.message}`.slice(0, 200);
+    const rows = [['Device', `${a.node_name}${a.os ? ` (${a.os})` : ''}`], ['Customer', a.customer], ['Type', RULE[a.rule] || (a.rule ? a.rule[0].toUpperCase() + a.rule.slice(1) : '—')],
+      ['Opened', fmt(a.opened_at)], ['Status', a.resolved_at ? `Resolved ${fmt(a.resolved_at)}` : a.acked_at ? `Acknowledged by ${a.acked_by}` : 'Open']];
+    const signature = mailer.templates().signature || (db.get('SELECT name FROM tenants WHERE id = ?', providerId() || p.tid)?.name || 'SBS Beacon');
+    const m = mailer.alertEmail({ intro: `${who} forwarded this alert to you.`, note, severity: a.severity, headline: a.message, rows, signature });
+    const text = m.text;
+    if (body.preview) return { subject, text, html: draft ? null : m.previewHtml, draft };
     if (draft) {
       audit(p.tid, req.user.email, 'alert.forward', a.node_name, `${a.message} → ${to.join(', ')} (from their email program)`);
       return { draft: true, to, subject, text };
     }
     const sent = [], failed = [];
-    for (const r of to) ((await mailer.send({ to: r, subject, text })) ? sent : failed).push(r);
+    for (const r of to) ((await mailer.send({ to: r, subject, text, html: m.html, attachments: m.attachments })) ? sent : failed).push(r);
     audit(p.tid, req.user.email, 'alert.forward', a.node_name, `${a.message} → ${sent.join(', ') || 'nobody'}${failed.length ? ` (failed: ${failed.join(', ')})` : ''}`);
     if (!sent.length) throw bad(`the email could not be sent${failed.length ? ` to ${failed.join(', ')}` : ''}: check Settings → Ticket email`);
     return { sent, failed };
@@ -1429,6 +1458,7 @@ function createApp(opts = {}) {
   require('./devicelive').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation });
   require('./help').install({ route, requireUser, providerRole });
   require('./notices').install({ route, db, cfg, requireUser, providerId, HttpError, bad, audit, U, sla, mailer });
+  require('./ticketsettings').install({ route, db, cfg, requireUser, providerId, providerRole, isSysAdmin, HttpError, bad, audit, U, bus, tickets, sla, mailer });
   const commander = require('./commander').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, server });
   const eventscan = require('./eventscan').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation, tickets, commander });
   require('./reportbuilder').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, ONLINE_MS });

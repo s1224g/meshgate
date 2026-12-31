@@ -146,6 +146,8 @@ function install(deps) {
     db.run(`INSERT INTO ticket_props (ticket_id, type, impact, grp, due_at) VALUES (?,?,?,?,?)
       ON CONFLICT(ticket_id) DO UPDATE SET type = excluded.type, impact = excluded.impact, grp = excluded.grp, due_at = excluded.due_at`, id, n.type, n.impact, n.grp, n.due_at);
   }
+  const ticketSettings = () => { try { return JSON.parse(db.get("SELECT value FROM platform_settings WHERE key = 'ticket_settings'")?.value || '{}') || {}; } catch { return {}; } };
+  const defaultPriority = () => (PRIORITIES.includes(ticketSettings().defaultPriority) ? ticketSettings().defaultPriority : 'normal');
   const groups = () => { try { return JSON.parse(db.get("SELECT value FROM platform_settings WHERE key = 'ticket_groups'")?.value || '["Helpdesk"]'); } catch { return ['Helpdesk']; } };
   function readProps(body) {
     const out = {};
@@ -267,7 +269,7 @@ function install(deps) {
     const subject = str(body.subject, 200);
     if (!subject) throw bad('a subject is required');
     const text = str(body.body, MAX_BODY);
-    const priority = body.priority === undefined ? 'normal' : String(body.priority);
+    const priority = body.priority === undefined || body.priority === '' ? defaultPriority() : String(body.priority);
     if (!PRIORITIES.includes(priority)) throw bad('priority must be low, normal, high or urgent');
     return { subject, text, priority };
   }
@@ -291,6 +293,8 @@ function install(deps) {
       tech, all, role, canSetStatus: canSetStatus(req.user, p.tid),
       tickets: (() => { const cache = new Map(); return rows.map((t) => publicTicket(t, tech, req.user, cache)); })(),
       technicians: tech ? technicians() : [],
+      myGroups: tech ? db.all('SELECT grp FROM ticket_group_members WHERE user_id = ?', req.user.id).map((r) => r.grp) : [],
+      groups: tech ? groups() : [],
       customers: all ? techTenants(req.user) : [],
       logos: Object.fromEntries(db.all(`SELECT tenant_id, updated_at FROM tenant_logos WHERE tenant_id IN (${scope.map(() => '?').join(',') || "''"})`, ...scope).map((r) => [r.tenant_id, r.updated_at])),
       machines,
@@ -475,6 +479,7 @@ function install(deps) {
       if (!tech) throw new HttpError(403, 'only technicians change these');
       const before = props(t.id), v = readProps(body);
       setProps(t.id, v);
+      if (v.grp && v.grp !== before.grp) event({ type: 'group', ticketId: t.id, group: v.grp, by: user.id });
       const what = Object.entries(v).filter(([k, x]) => before[k] !== x).map(([k, x]) => `${k === 'grp' ? 'group' : k === 'due_at' ? 'due' : k}: ${k === 'due_at' ? (x ? new Date(x).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'none') : x || 'none'}`);
       if (what.length) db.run('INSERT INTO ticket_comments (id, ticket_id, author_id, author_name, author_email, body, internal, via, created_at) VALUES (?,?,?,?,?,?,1,?,?)',
         U.id('tcm'), t.id, user.id, user.name || user.email, user.email, `Changed ${what.join(', ')}`, 'event', U.now());

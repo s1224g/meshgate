@@ -583,6 +583,7 @@ function install(deps) {
 
   // ---------- alerts (shown in Monitoring and on the Customers dashboard) ----------
   function openAlert(n, key, severity, message) {
+    if (db.get('SELECT 1 FROM node_unmanaged WHERE node_id = ?', n.id)) return null; // not managed: no alerts
     const cur = db.get('SELECT id FROM mon_alerts WHERE node_id = ? AND key = ? AND resolved_at IS NULL', n.id, key);
     if (cur) return db.run('UPDATE mon_alerts SET severity = ?, message = ?, updated_at = ? WHERE id = ?', severity, message, U.now(), cur.id);
     return db.run(`INSERT INTO mon_alerts (id, tenant_id, node_id, node_name, rule, key, severity, message, opened_at, updated_at)

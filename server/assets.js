@@ -5,7 +5,7 @@
  * purchase and warranty dates, a linked device, and any custom fields the provider defines.
  */
 const STATUSES = ['in_stock', 'ordered', 'in_use', 'assigned', 'in_repair', 'retired', 'disposed'];
-const DEFAULT_TYPES = ['Computer', 'Laptop', 'Server', 'Monitor', 'Printer', 'Network', 'Phone', 'Peripheral', 'Cable', 'Software license', 'Misc'];
+const DEFAULT_TYPES = ['Computer', 'Laptop', 'Server', 'Monitor', 'Printer', 'Network', 'Phone', 'Peripheral', 'Cable', 'Adapters', 'Power', 'Switch', 'Software license', 'Misc'];
 const FIELD_TYPES = ['text', 'number', 'money', 'date'];
 const STATUS_LABEL = { in_stock: 'In stock', ordered: 'Ordered', in_use: 'In use', assigned: 'Assigned', in_repair: 'In repair', retired: 'Retired', disposed: 'Disposed' };
 

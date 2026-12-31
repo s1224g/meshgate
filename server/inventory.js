@@ -14,7 +14,7 @@
  * A sale can be returned to stock: its asset and bill line go, its ticket stays.
  */
 const TRACKING = ['serial', 'quantity'];
-const DEFAULT_TYPES = ['Computer', 'Laptop', 'Server', 'Monitor', 'Printer', 'Network', 'Phone', 'Peripheral', 'Cable', 'Software license', 'Misc'];
+const DEFAULT_TYPES = ['Computer', 'Laptop', 'Server', 'Monitor', 'Printer', 'Network', 'Phone', 'Peripheral', 'Cable', 'Adapters', 'Power', 'Switch', 'Software license', 'Misc'];
 
 function install(deps) {
   const { route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, assets, tickets } = deps;
@@ -45,6 +45,15 @@ function install(deps) {
     return s;
   };
   const addMonths = (d, m) => { const x = new Date(`${d}T00:00:00Z`); x.setUTCMonth(x.getUTCMonth() + m); return x.toISOString().slice(0, 10); };
+  // Adapters, Power and Switch joined the default types: add them to a saved list once.
+  try {
+    const saved = JSON.parse(db.get("SELECT value FROM platform_settings WHERE key = 'asset_types'")?.value || 'null');
+    if (Array.isArray(saved) && !db.get("SELECT 1 FROM platform_settings WHERE key = 'asset_types_v2'")) {
+      const add = ['Adapters', 'Power', 'Switch'].filter((x) => !saved.some((y) => y.toLowerCase() === x.toLowerCase()));
+      if (add.length) db.run("UPDATE platform_settings SET value = ? WHERE key = 'asset_types'", JSON.stringify([...saved.filter((x) => x !== 'Misc'), ...add, ...(saved.includes('Misc') ? ['Misc'] : [])]));
+      db.run("INSERT INTO platform_settings (key, value) VALUES ('asset_types_v2', '1') ON CONFLICT(key) DO NOTHING");
+    }
+  } catch { /* leave the list */ }
   const assetTypes = () => { try { return JSON.parse(db.get("SELECT value FROM platform_settings WHERE key = 'asset_types'")?.value || 'null') || DEFAULT_TYPES; } catch { return DEFAULT_TYPES; } };
   const customer = (tid) => {
     const t = tid && tid !== providerId() ? db.get('SELECT id, name FROM tenants WHERE id = ?', tid) : null;
@@ -66,6 +75,7 @@ function install(deps) {
     return {
       id: i.id, name: i.name, tracking: i.tracking, type: i.type, sku: i.sku, cost: i.cost, price: i.price, warrantyMonths: i.warranty_months, notes: i.notes,
       inStock: inStock(i), stockCost: stockCost(i), sold: sold.q, lastSold: sold.last, createdBy: i.created_by, createdAt: i.created_at, updatedAt: i.updated_at,
+      serials: i.tracking === 'serial' ? db.all("SELECT serial FROM inv_units WHERE item_id = ? AND status = 'in_stock' ORDER BY received_at, serial LIMIT 50", i.id).map((r) => r.serial) : [],
     };
   }
   function readItem(b, cur) {
@@ -118,7 +128,7 @@ function install(deps) {
     return {
       ...publicItem(i),
       units: db.all("SELECT * FROM inv_units WHERE item_id = ? AND status = 'in_stock' ORDER BY received_at, serial", i.id)
-        .map((x) => ({ id: x.id, serial: x.serial, cost: x.cost, note: x.note, receivedAt: x.received_at })),
+        .map((x) => ({ id: x.id, serial: x.serial, cost: x.cost, note: x.note, receivedAt: x.received_at, price: db.get('SELECT price FROM inv_unit_prices WHERE unit_id = ?', x.id)?.price ?? null })),
       sales: salesWhere('s.item_id = ?', [i.id]),
     };
   });
@@ -186,6 +196,11 @@ function install(deps) {
     const cost = body.cost !== undefined ? money(body.cost, 'Purchase price') : x.cost;
     const note = body.note !== undefined ? str(body.note, 500) : x.note;
     db.run('UPDATE inv_units SET serial = ?, cost = ?, note = ? WHERE id = ?', serial, cost, note, x.id);
+    if (body.price !== undefined) {
+      const price = money(body.price, 'Sell for');
+      if (price == null) db.run('DELETE FROM inv_unit_prices WHERE unit_id = ?', x.id);
+      else db.run('INSERT INTO inv_unit_prices (unit_id, price) VALUES (?,?) ON CONFLICT(unit_id) DO UPDATE SET price = excluded.price', x.id, price);
+    }
     audit(providerId(), u.email, 'inventory.unit', serial, 'changed');
     return { ok: true };
   });

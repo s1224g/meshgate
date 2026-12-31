@@ -1341,6 +1341,44 @@ CREATE TABLE IF NOT EXISTS ticket_rule_log (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ticket_rule_log_rule ON ticket_rule_log(rule_id, at);
+-- Technician groups: who is in each (the group names are in platform_settings 'ticket_groups').
+CREATE TABLE IF NOT EXISTS ticket_group_members (
+  grp TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (grp, user_id)
+);
+-- Quick Reply templates: saved replies for tickets, shared or personal.
+CREATE TABLE IF NOT EXISTS quick_replies (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  shared INTEGER NOT NULL DEFAULT 1,
+  owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+-- A person's phone number (Team → Add a person / Edit).
+CREATE TABLE IF NOT EXISTS user_phones (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  phone TEXT NOT NULL
+);
+-- More of a customer's profile: its color in Beacon and its public (WAN) IP address(es).
+CREATE TABLE IF NOT EXISTS customer_profile_extra (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  color TEXT NOT NULL DEFAULT '',
+  public_ip TEXT NOT NULL DEFAULT ''
+);
+-- A serial-numbered unit's own selling price ("Sell for"), when it differs from the item's.
+CREATE TABLE IF NOT EXISTS inv_unit_prices (
+  unit_id TEXT PRIMARY KEY REFERENCES inv_units(id) ON DELETE CASCADE,
+  price REAL NOT NULL
+);
+-- Devices with the agent on but "not managed": no patches, monitoring, alerts or automations (remote access and the VPN still work).
+CREATE TABLE IF NOT EXISTS node_unmanaged (
+  node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  since INTEGER NOT NULL,
+  by_email TEXT NOT NULL DEFAULT ''
+);
 `;
 
 function open(file) {

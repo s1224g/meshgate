@@ -194,7 +194,10 @@ test('an alert can be forwarded to contacts and typed addresses; customers\' mem
   assert.equal(mails[0].Subject, '[Critical] front-pc: Disk C: is 97% full');
   assert.match(mails[0].TextBody, /Please clear some space\./);
   assert.match(mails[0].TextBody, /Customer:\s+Acme Dental/);
-  assert.match(mails[0].TextBody, /https:\/\/command\.example\.com\/#\/t\/.+\/alerts/);
+  assert.ok(!/command\.example\.com|Open the device/.test(mails[0].TextBody), 'no link to the device');
+  assert.match(mails[0].TextBody, /CRITICAL: Disk C: is 97% full/);
+  assert.match(mails[0].HtmlBody, /CRITICAL<\/div>/);
+  assert.ok(!/command\.example\.com/.test(mails[0].HtmlBody));
   assert.ok(app.db.get("SELECT 1 FROM audit WHERE action = 'alert.forward' AND detail LIKE '%tech@partner.com%'"), 'audited');
   const clerkPw = (await owner.post(`/api/t/${acme}/members`, { email: 'clerk2@acme.com', role: 'member', sendEmail: false })).data.tempPassword;
   const clerk = await login('clerk2@acme.com', clerkPw);

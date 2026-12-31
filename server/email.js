@@ -45,7 +45,7 @@ function install(deps) {
     const [local, domain] = inbound.split('@');
     return `${local}+t${number}.${sig(number)}@${domain}`;
   }
-  async function send({ to, subject, text, number }) {
+  async function send({ to, subject, text, number, html, attachments }) {
     if (!configured() || !isEmail(to)) return false;
     const from = get(S.from);
     if (to.toLowerCase() === from.toLowerCase().replace(/^.*</, '').replace(/>$/, '')) return false; // never mail ourselves
@@ -53,7 +53,7 @@ function install(deps) {
       const res = await fetch(`${api}/email`, {
         method: 'POST',
         headers: { accept: 'application/json', 'content-type': 'application/json', 'X-Postmark-Server-Token': token() },
-        body: JSON.stringify({ From: from, To: to, Subject: subject, TextBody: text, ReplyTo: number ? replyTo(number) : undefined, MessageStream: 'outbound',
+        body: JSON.stringify({ From: from, To: to, Subject: subject, TextBody: text, HtmlBody: html || undefined, Attachments: attachments || undefined, ReplyTo: number ? replyTo(number) : undefined, MessageStream: 'outbound',
           Headers: [{ Name: 'Auto-Submitted', Value: 'auto-generated' }] }),
       });
       const data = await res.json().catch(() => ({}));
@@ -68,32 +68,90 @@ function install(deps) {
   }
   const footer = (t) => `\n\n---\nTicket #${t.number}: ${t.subject}\nReply to this email to add to the ticket.${base() ? `\nOr open it: ${base()}/#/t/${t.tenant_id}/tickets` : ''}`;
 
+  // ---------- email templates (Admin → Ticket settings → Email templates) ----------
+  // The wording of each ticket email, a signature, and your logo at the top. "[#{number}]" always stays in
+  // the subject: it is how replies find their ticket.
+  const TPL_KEY = 'email_templates';
+  const TPL_DEFAULTS = {
+    created: { subject: '[#{number}] {subject}', body: 'Hello {requester_first},\n\nWe received your request and opened ticket #{number}. A technician will be in touch.\n\nYou wrote:\n{message}' },
+    reply: { subject: 'Re: [#{number}] {subject}', body: '{technician} wrote:\n\n{message}' },
+    resolved: { subject: 'Resolved: [#{number}] {subject}', body: 'Ticket #{number} is resolved. If something is still not right, just reply to this email and it reopens.' },
+    toTech: { subject: 'Re: [#{number}] {subject}', body: '{requester} replied on ticket #{number}:\n\n{message}' },
+    signature: '', logo: false,
+  };
+  const TPL_KINDS = ['created', 'reply', 'resolved', 'toTech'];
+  const TPL_VARS = ['number', 'subject', 'requester', 'requester_first', 'customer', 'technician', 'message', 'link'];
+  function templates() {
+    let v = null;
+    try { v = JSON.parse(get(TPL_KEY) || 'null'); } catch { /* defaults */ }
+    const out = { ...TPL_DEFAULTS, ...(v || {}) };
+    for (const k of TPL_KINDS) out[k] = { ...TPL_DEFAULTS[k], ...(v?.[k] || {}) };
+    return out;
+  }
+  const fill = (s, vars) => String(s).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k] ?? '') : m));
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  function logoFile() {
+    const prov = providerId();
+    const l = prov && db.get('SELECT type, data FROM tenant_logos WHERE tenant_id = ?', prov);
+    if (l) return { type: l.type, data: Buffer.from(l.data) };
+    try { return { type: 'image/png', data: require('node:fs').readFileSync(require('node:path').join(__dirname, 'public', 'logo.png')) }; } catch { return null; }
+  }
+  // Builds one email: subject, text, and (with the logo on) an HTML copy with the logo attached inline.
+  function compose(kind, vars, t, tpl = templates()) {
+    const x = tpl[kind];
+    let subject = fill(x.subject, vars).replace(/[\r\n]+/g, ' ').trim();
+    if (!subject.includes(`[#${vars.number}]`)) subject = `${subject} [#${vars.number}]`;
+    const toCustomer = kind !== 'toTech';
+    const main = fill(x.body, vars).trim();
+    const sigText = toCustomer && tpl.signature ? `\n\n${fill(tpl.signature, vars).trim()}` : '';
+    const foot = t ? footer(t) : '';
+    const text = `${main}${sigText}${foot}`;
+    if (!tpl.logo) return { subject, text };
+    const logo = logoFile();
+    const para = (s) => esc(s).replace(/\n/g, '<br>');
+    const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#f5f7fa;font-family:Segoe UI,Arial,sans-serif;color:#1f2937;font-size:15px;line-height:1.5">
+<div style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:24px">
+${logo ? '<img src="cid:logo" alt="" style="max-height:56px;max-width:220px;margin-bottom:18px">' : ''}
+<div>${para(main)}</div>
+${sigText ? `<div style="margin-top:18px;color:#374151">${para(sigText.trim())}</div>` : ''}
+${foot ? `<div style="margin-top:22px;padding-top:12px;border-top:1px solid #e5e7eb;color:#6b7280;font-size:13px">${para(foot.replace(/^\s*---\s*/, ''))}</div>` : ''}
+</div></body></html>`;
+    const attachments = logo ? [{ Name: logo.type === 'image/png' ? 'logo.png' : 'logo', Content: logo.data.toString('base64'), ContentType: logo.type, ContentID: 'cid:logo' }] : undefined;
+    return { subject, text, html, attachments };
+  }
+  function varsFor(t, extra = {}) {
+    const customer = db.get('SELECT name FROM tenants WHERE id = ?', t.tenant_id)?.name || '';
+    const tech = t.assignee_id ? db.get('SELECT name, email FROM users WHERE id = ?', t.assignee_id) : null;
+    const requester = t.requester_name || t.requester_email || '';
+    return {
+      number: t.number, subject: t.subject, requester, requester_first: (t.requester_name || '').split(/\s+/)[0] || 'there', customer,
+      technician: tech?.name || tech?.email || 'Your technician', message: '', link: base() ? `${base()}/#/t/${t.tenant_id}/tickets` : '', ...extra,
+    };
+  }
+  const mail = (kind, to, t, extra) => send({ to, number: t.number, ...compose(kind, varsFor(t, extra), t) });
+
   bus.on('ticket:event', (e) => {
     if (!configured()) return;
     const t = db.get('SELECT * FROM tickets WHERE id = ?', e.ticketId);
     if (!t) return;
-    const subject = `[#${t.number}] ${t.subject}`;
     if (e.type === 'created' && t.source !== 'alert' && t.requester_email) {
       const first = db.get('SELECT * FROM ticket_comments WHERE ticket_id = ? ORDER BY created_at LIMIT 1', t.id);
-      send({ to: t.requester_email, number: t.number, subject,
-        text: `Hello${t.requester_name ? ` ${t.requester_name}` : ''},\n\nWe received your request and opened ticket #${t.number}. A technician will be in touch.${first ? `\n\nYou wrote:\n${first.body}` : ''}${footer(t)}` });
+      mail('created', t.requester_email, t, { message: first?.body || '' });
     }
     if (e.type === 'comment' && !e.internal) {
       const c = db.get('SELECT * FROM ticket_comments WHERE id = ?', e.commentId);
       if (!c) return;
       if (e.byTech && t.requester_email && t.requester_email.toLowerCase() !== c.author_email.toLowerCase()) {
-        send({ to: t.requester_email, number: t.number, subject: `Re: ${subject}`, text: `${c.author_name || 'Your technician'} wrote:\n\n${c.body}${footer(t)}` });
+        mail('reply', t.requester_email, t, { message: c.body, technician: c.author_name || 'Your technician' });
       }
       if (!e.byTech && t.assignee_id) {
         const a = db.get('SELECT email FROM users WHERE id = ?', t.assignee_id);
         if (a && a.email.toLowerCase() !== c.author_email.toLowerCase()) {
-          send({ to: a.email, number: t.number, subject: `Re: ${subject}`, text: `${c.author_name || c.author_email} replied on ticket #${t.number}:\n\n${c.body}${footer(t)}` });
+          mail('toTech', a.email, t, { message: c.body, requester: c.author_name || c.author_email });
         }
       }
     }
-    if (e.type === 'resolved' && t.requester_email) {
-      send({ to: t.requester_email, number: t.number, subject: `Resolved: ${subject}`, text: `Ticket #${t.number} is resolved. If something is still not right, just reply to this email and it reopens.${footer(t)}` });
-    }
+    if (e.type === 'resolved' && t.requester_email) mail('resolved', t.requester_email, t);
   });
 
   // ---------- receiving (Postmark inbound webhook) ----------
@@ -205,6 +263,53 @@ function install(deps) {
     return { ok: true, to };
   });
 
+  route('GET', '/api/platform/email/templates', ({ req }) => {
+    const user = requireUser(req);
+    if (!canManage(user)) throw new HttpError(403, 'only a System Administrator can change email templates');
+    return { templates: templates(), defaults: TPL_DEFAULTS, vars: TPL_VARS, hasOwnLogo: !!(providerId() && db.get('SELECT 1 FROM tenant_logos WHERE tenant_id = ?', providerId())), configured: configured() };
+  });
+  function readTemplates(b) {
+    const cur = templates();
+    const out = { ...cur };
+    for (const k of TPL_KINDS) {
+      if (!b[k]) continue;
+      const subject = String(b[k].subject ?? cur[k].subject).trim().slice(0, 200);
+      const body = String(b[k].body ?? cur[k].body).slice(0, 8000);
+      if (!subject) throw bad('every email needs a subject');
+      if (!body.trim()) throw bad('every email needs some text');
+      out[k] = { subject, body };
+    }
+    if (b.signature !== undefined) out.signature = String(b.signature).slice(0, 2000);
+    if (b.logo !== undefined) out.logo = !!b.logo;
+    return out;
+  }
+  route('PUT', '/api/platform/email/templates', ({ req, body }) => {
+    const user = requireUser(req);
+    if (!canManage(user)) throw new HttpError(403, 'only a System Administrator can change email templates');
+    const v = body.reset ? TPL_DEFAULTS : readTemplates(body);
+    put(TPL_KEY, JSON.stringify(v));
+    audit(providerId() || '', user.email, 'email.templates', body.reset ? 'reset to the defaults' : 'changed');
+    return { templates: templates() };
+  });
+  // What one email looks like with sample ticket details (unsaved changes included).
+  route('POST', '/api/platform/email/templates/preview', async ({ req, body }) => {
+    const user = requireUser(req);
+    if (!canManage(user)) throw new HttpError(403, 'only a System Administrator can change email templates');
+    const kind = TPL_KINDS.includes(body.kind) ? body.kind : 'created';
+    const tpl = readTemplates(body.templates || {});
+    const sample = { number: 1042, subject: 'Printer will not print', tenant_id: providerId() || '' };
+    const vars = { number: 1042, subject: 'Printer will not print', requester: 'Jane Smith', requester_first: 'Jane', customer: 'Trinity Steel Erection',
+      technician: user.name || 'Scott Garner', message: kind === 'resolved' ? '' : 'The printer in the front office shows a paper jam light.', link: base() ? `${base()}/#/t/…/tickets` : '' };
+    const m = compose(kind, vars, sample, tpl);
+    if (body.send) {
+      if (!configured()) throw bad('ticket email is not set up yet (Postmark token and From address)');
+      const ok = await send({ to: user.email, subject: `(test) ${m.subject}`, text: m.text, html: m.html, attachments: m.attachments });
+      if (!ok) throw new HttpError(502, get(S.lastError) || 'sending failed');
+      return { sent: user.email };
+    }
+    const l = m.html ? logoFile() : null;
+    return { subject: m.subject, text: m.text, html: m.html ? m.html.replace('cid:logo', l ? `data:${l.type};base64,${l.data.toString('base64')}` : '') : null };
+  });
   // A customer's email domains: requests from these domains open tickets for that customer.
   route('GET', '/api/t/:tid/email-domains', ({ req, p }) => {
     const user = requireUser(req);
@@ -228,7 +333,31 @@ function install(deps) {
     return { domains: list };
   });
 
-  return { send, configured };
+  // A forwarded alert: a short note, a colored severity bar, a table of details, the signature; logo when it's on.
+  function alertEmail({ intro, note, severity, headline, rows, signature }) {
+    const tpl = templates();
+    const sig = signature || tpl.signature || '';
+    const crit = severity === 'critical';
+    const text = [intro, note, `${crit ? 'CRITICAL' : 'WARNING'}: ${headline}`, rows.map(([k, v]) => `${k}: ${v}`).join('\n'), sig].filter(Boolean).join('\n\n');
+    const logo = tpl.logo ? logoFile() : null;
+    const para = (x) => esc(x).replace(/\n/g, '<br>');
+    const color = crit ? '#b91c1c' : '#b45309', soft = crit ? '#fef2f2' : '#fffbeb';
+    const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#f5f7fa;font-family:Segoe UI,Arial,sans-serif;color:#1f2937;font-size:15px;line-height:1.5">
+<div style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:24px">
+${logo ? '<img src="cid:logo" alt="" style="max-height:56px;max-width:220px;margin-bottom:18px">' : ''}
+<div style="color:#4b5563">${para(intro)}</div>
+${note ? `<div style="margin-top:12px;padding:10px 14px;background:#f3f4f6;border-radius:8px">${para(note)}</div>` : ''}
+<div style="margin-top:18px;border-left:4px solid ${color};background:${soft};border-radius:6px;padding:12px 14px">
+<div style="font-size:12px;font-weight:700;letter-spacing:.06em;color:${color}">${crit ? 'CRITICAL' : 'WARNING'}</div>
+<div style="font-size:17px;font-weight:600;margin-top:2px">${esc(headline)}</div></div>
+<table style="margin-top:14px;border-collapse:collapse;width:100%;font-size:14px">${rows.map(([k, v]) => `<tr><td style="padding:6px 0;color:#6b7280;width:110px;vertical-align:top">${esc(k)}</td><td style="padding:6px 0">${esc(v)}</td></tr>`).join('')}</table>
+${sig ? `<div style="margin-top:20px;padding-top:12px;border-top:1px solid #e5e7eb;color:#374151">${para(sig)}</div>` : ''}
+</div></body></html>`;
+    const attachments = logo ? [{ Name: 'logo', Content: logo.data.toString('base64'), ContentType: logo.type, ContentID: 'cid:logo' }] : undefined;
+    return { text, html, attachments, previewHtml: html.replace('cid:logo', logo ? `data:${logo.type};base64,${logo.data.toString('base64')}` : '') };
+  }
+
+  return { send, configured, compose, templates, alertEmail };
 }
 
 module.exports = { install };
