@@ -183,6 +183,35 @@ test('device page: Task Manager lists programs and ends one; Install Webroot nee
   app.db.run("DELETE FROM nodes WHERE id = 'node_wr'");
 });
 
+test('device page: Hardware, Disks, OS & Security from one script (Linux for real; Windows output parsed)', async () => {
+  const wait = (id) => waitFor(async () => { const r = (await owner.get(`/api/devices/${pc.id}/runs/${id}`)).data; return r.finishedAt && r; });
+  assert.equal((await acmeAdmin.post(`/api/devices/${pc.id}/live/system`)).status, 403);
+  const run = await wait((await owner.post(`/api/devices/${pc.id}/live/system`)).data.runId);
+  assert.equal(run.status, 'success', run.output);
+  const sys = (await owner.get(`/api/devices/${pc.id}/live/system`)).data.rows;
+  assert.ok(sys.hardware.memory > 0, 'memory');
+  assert.ok(sys.hardware.threads > 0, 'processor threads');
+  assert.ok(Array.isArray(sys.hardware.nics));
+  assert.ok(sys.disks.length >= 1 && sys.disks.every((d) => ['SSD', 'HDD'].includes(d.type) && d.size > 0));
+  assert.ok(sys.disks.some((d) => d.drives.some((x) => x.letter === '/' && x.size > 0)), 'the root drive with its space');
+  assert.ok(sys.os.caption, 'the OS name');
+  // Windows: what the script prints, one disk and one of everything (PowerShell drops the brackets).
+  const { parseSystem } = require('../server/devicelive');
+  const w = parseSystem(true, JSON.stringify({
+    hardware: { vendor: 'Dell Inc.', model: 'Latitude 5450', serial: 'ABC1234', bios: '1.4.0', cpu: 'Intel(R) Core(TM) Ultra 5 135U', cores: 12, threads: 14, memory: 17179869184, dimms: { slot: 'DIMM A', size: 17179869184, speed: 5600 }, nics: { name: 'Wi-Fi', mac: 'AA-BB-CC-DD-EE-FF', up: true } },
+    disks: { number: 0, name: 'KIOXIA 512GB', type: 'SSD', bus: 'NVMe', size: 512110190592, drives: { letter: 'C:', fs: 'NTFS', size: 510000000000, free: 300000000000, bitlocker: { on: true, status: 'FullyEncrypted', percent: 100 } } },
+    os: { caption: 'Microsoft Windows 11 Pro', version: '10.0.22631', release: '23H2', installedKey: 'VK7JG-NPHTM-C97JM-9MPGT-3V66T', office: { name: 'Microsoft 365 Apps for business - en-us', version: '16.0.17126.20132' }, officeKeys: { name: 'Office 21, Office21O365BusinessR_Subscription edition', partial: 'XXXXX', status: 1 },
+      antivirus: [{ name: 'Windows Defender', on: true, current: true }, { name: 'Webroot SecureAnywhere', on: true, current: true }], antispyware: { name: 'Webroot SecureAnywhere', on: true, current: true }, firewall: [{ name: 'Domain', on: true }, { name: 'Private', on: true }, { name: 'Public', on: false }] },
+  }));
+  assert.equal(w.hardware.dimms.length, 1);
+  assert.equal(w.hardware.nics[0].mac, 'AA-BB-CC-DD-EE-FF');
+  assert.equal(w.disks[0].drives[0].bitlocker.on, true);
+  assert.equal(w.os.office.length, 1);
+  assert.equal(w.os.antivirus.length, 2);
+  assert.equal(w.os.antispyware.length, 1);
+  assert.deepEqual(w.os.firewall.map((x) => x.on), [true, true, false]);
+});
+
 test('device page: files (list, new folder, rename, upload, download, delete); registry and event scripts', async () => {
   const { opScript, regLiteral, parseOp, MARKJ } = require('../server/devicelive');
   const op = async (o, args) => {

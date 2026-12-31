@@ -7366,7 +7366,7 @@ render();
 
 // ---------- the device page ----------
 // #/t/<tid>/device/<nodeId>/<tab>. Overview for everyone who can see the device; the rest for the provider's technicians.
-const DEV_TABS = [['overview', 'Overview'], ['software', 'Software'], ['scripts', 'Scripts'], ['console', 'Console'], ['services', 'Services'], ['processes', 'Task Manager'],
+const DEV_TABS = [['overview', 'Overview'], ['hardware', 'Hardware'], ['disks', 'Disks'], ['ossec', 'OS & Security'], ['software', 'Software'], ['scripts', 'Scripts'], ['console', 'Console'], ['services', 'Services'], ['processes', 'Task Manager'],
   ['files', 'Files'], ['events', 'Event viewer'], ['registry', 'Registry'], ['cleanup', 'Clean up']];
 const DEV_MORE = ['files', 'events', 'registry', 'cleanup']; // under More ▾
 // Older links: Install software, CMD, PowerShell, Terminal.
@@ -7390,7 +7390,7 @@ async function devicePage(main, t, admin) {
     devTabBar(t, n, tabs, cur));
   const body = h('div', { class: 'dev-body' });
   main.append(body);
-  const fn = { overview: devOverview, software: devSoftwareTab, scripts: devScripts, services: devServices, processes: devProcesses, files: devFiles, events: devEvents, registry: devRegistry, console: devConsoleTab, cleanup: devCleanup }[cur];
+  const fn = { overview: devOverview, hardware: devSystemTab, disks: devSystemTab, ossec: devSystemTab, software: devSoftwareTab, scripts: devScripts, services: devServices, processes: devProcesses, files: devFiles, events: devEvents, registry: devRegistry, console: devConsoleTab, cleanup: devCleanup }[cur];
   await fn(body, t, n, admin, state.routeArg2 === 'install' ? 'install' : cur);
 }
 // The device tabs: the everyday ones in a row, the rest under More ▾ (the one you are on stays visible).
@@ -8933,4 +8933,81 @@ async function devProcesses(body, t, n) {
   show(d);
   if (d.pendingRunId) refresh(d.pendingRunId).catch((e) => toast(e.message));
   else refresh().catch((e) => toast(e.message)); // programs change all the time: always fetch a fresh list
+}
+
+// ---------- Hardware, Disks, OS & Security: one "System details" script, three tabs ----------
+async function devSystemTab(body, t, n, admin, tab) {
+  const alive = () => body.isConnected;
+  const win = /windows/i.test(n.os || '');
+  const info = h('span', { class: 'sub' });
+  const refreshBtn = h('button', {}, 'Refresh');
+  const out = h('div', {}, h('div', { class: 'card empty' }, 'Loading…'));
+  body.append(h('div', { class: 'row', style: 'margin-bottom:12px' }, info, h('span', { style: 'flex:1' }), refreshBtn), out);
+  const dash = h('span', { class: 'sub' }, '—');
+  const v = (x) => (x === null || x === undefined || x === '' ? dash : String(x));
+  const dl = (rows) => h('dl', { class: 'dev-dl' }, rows.filter(Boolean).flatMap(([k, x]) => [h('dt', {}, k), h('dd', {}, x instanceof Node ? x : v(x))]));
+  const card = (title, ...kids) => h('div', { class: 'card' }, h('h3', {}, title), ...kids);
+  const onOff = (on, yes = 'On', no = 'Off') => h('span', { class: `chip ${on ? 'ok' : 'bad'}` }, on ? yes : no);
+  const pct = (used, size) => (size ? Math.round((100 * used) / size) : 0);
+  const bar = (used, size) => { const p = pct(used, size); return h('div', { class: 'dk-bar', title: `${p}% used` }, h('div', { style: `width:${p}%`, class: p >= 90 ? 'bad' : p >= 75 ? 'warn' : '' })); };
+  const copyable = (key) => (key ? h('span', { class: 'mono', style: 'user-select:all' }, key) : dash);
+  function draw(sys) {
+    if (!sys) { out.replaceChildren(h('div', { class: 'card empty' }, 'Not read yet: press Refresh.')); return; }
+    const hw = sys.hardware, os = sys.os;
+    if (tab === 'hardware') {
+      out.replaceChildren(h('div', { class: 'grid2 dev-grid' },
+        card('Computer', dl([['Vendor', hw.vendor], ['Model #', hw.model], ['Serial #', hw.serial ? h('span', { class: 'mono', style: 'user-select:all' }, hw.serial) : dash],
+          ['BIOS version', hw.bios ? `${hw.bios}${hw.biosDate ? ` (${hw.biosDate})` : ''}` : ''], ['BIOS maker', hw.biosMaker]])),
+        card('Processor and memory', dl([['Processor', hw.cpu], ['Cores', hw.cores ? `${hw.cores} cores, ${hw.threads} threads${hw.sockets > 1 ? `, ${hw.sockets} processors` : ''}` : hw.threads ? `${hw.threads} threads` : ''],
+          ['Memory', hw.memory ? fmtBytes(hw.memory) : ''],
+          hw.dimms.length ? ['Memory sticks', h('div', {}, hw.dimms.map((m) => h('div', {}, `${m.slot || 'Slot'}: ${fmtBytes(m.size)}${m.speed ? ` at ${m.speed} MT/s` : ''}${m.maker ? ` · ${m.maker}` : ''}`)))] : null]))),
+      card('Network adapters (MAC addresses)', hw.nics.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Adapter', 'MAC address', 'Status'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, hw.nics.map((x) => h('tr', {}, h('td', {}, h('b', {}, x.name || x.adapter), x.name && x.adapter !== x.name ? h('div', { class: 'sub' }, x.adapter) : null),
+          h('td', { class: 'mono', style: 'user-select:all' }, x.mac), h('td', {}, x.up ? h('span', { class: 'chip ok' }, `Connected${x.speed ? ` · ${x.speed >= 1e9 ? `${x.speed / 1e9} Gb/s` : `${Math.round(x.speed / 1e6)} Mb/s`}` : ''}`) : h('span', { class: 'chip' }, 'Not connected')))))) : h('div', { class: 'sub' }, 'None reported.')));
+    } else if (tab === 'disks') {
+      out.replaceChildren(...(sys.disks.length ? sys.disks.map((d) => card(`Disk ${d.number}: ${d.name || ''}`,
+        h('div', { class: 'row', style: 'gap:8px;margin:-4px 0 10px' }, d.type ? h('span', { class: 'chip' }, d.type) : null, d.bus ? h('span', { class: 'chip' }, d.bus) : null, h('span', { class: 'sub' }, `${fmtBytes(d.size)}${d.health ? ` · health ${d.health}` : ''}`)),
+        d.drives.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Drive', 'BitLocker', 'Total', 'Used', 'Free', ''].map((x) => h('th', {}, x)))),
+          h('tbody', {}, d.drives.map((x) => h('tr', {},
+            h('td', {}, h('b', {}, x.letter), x.label || x.fs ? h('div', { class: 'sub' }, [x.label, x.fs].filter(Boolean).join(' · ')) : null),
+            h('td', {}, !win ? dash : x.bitlocker ? h('span', {}, onOff(x.bitlocker.on), x.bitlocker.status && x.bitlocker.status !== 'FullyEncrypted' && x.bitlocker.status !== 'FullyDecrypted' ? h('div', { class: 'sub' }, `${x.bitlocker.status} ${x.bitlocker.percent}%`) : null) : h('span', { class: 'chip bad' }, 'Off')),
+            h('td', {}, fmtBytes(x.size)), h('td', {}, x.free == null ? dash : fmtBytes(x.size - x.free)), h('td', {}, x.free == null ? dash : fmtBytes(x.free)),
+            h('td', { style: 'width:160px' }, x.free == null ? null : h('div', {}, bar(x.size - x.free, x.size), h('div', { class: 'sub' }, `${pct(x.size - x.free, x.size)}% used`))))))) : h('div', { class: 'sub' }, 'No drives on this disk.')))
+        : [h('div', { class: 'card empty' }, 'No disks reported.')]));
+    } else {
+      const sec = (list, label) => (list.length ? h('div', {}, list.map((x) => h('div', {}, h('b', {}, x.name), ' ', onOff(x.on), x.on && x.current === false ? h('span', { class: 'chip warn', style: 'margin-left:4px' }, 'out of date') : null))) : h('span', { class: 'sub' }, label));
+      const fw = os.firewall.length ? h('div', {}, os.firewall.map((x) => h('span', { style: 'margin-right:10px' }, `${x.name} `, onOff(x.on)))) : dash;
+      const officeKeys = os.officeKeys.length ? h('div', {}, os.officeKeys.map((k) => h('div', {}, h('span', { class: 'mono' }, `•••••-•••••-•••••-•••••-${k.partial}`), h('span', { class: 'sub' }, ` ${k.name.replace(/^Office \d+, /, '')}${k.status === 1 ? ' · activated' : ''}`)))) : dash;
+      out.replaceChildren(h('div', { class: 'grid2 dev-grid' },
+        card('Operating system', dl([['OS edition', os.caption], ['OS version', [os.version, os.release, os.build && os.ubr ? `build ${os.build}.${os.ubr}` : ''].filter(Boolean).join(' · ')], ['Architecture', os.arch],
+          win ? ['Windows key', os.oemKey || os.installedKey ? h('div', {}, os.oemKey ? h('div', {}, copyable(os.oemKey), h('span', { class: 'sub' }, ' (in the BIOS, from the maker)')) : null,
+            os.installedKey && os.installedKey !== os.oemKey ? h('div', {}, copyable(os.installedKey), h('span', { class: 'sub' }, ' (installed)')) : null) : os.partialKey ? h('span', { class: 'mono' }, `•••••-•••••-•••••-•••••-${os.partialKey}`) : dash] : null,
+          win ? ['Activation', os.partialKey ? h('span', {}, onOff(os.activated, 'Activated', 'Not activated'), os.licenseDesc ? h('div', { class: 'sub' }, os.licenseDesc) : null) : dash] : null,
+          win && os.installed ? ['Installed', os.installed] : null])),
+        win ? card('Microsoft Office', dl([['Office version', os.office.length ? h('div', {}, os.office.map((o) => h('div', {}, o.name, h('span', { class: 'sub' }, ` ${o.version}`)))) : os.officeC2R?.version ? `Click-to-Run ${os.officeC2R.version}` : h('span', { class: 'sub' }, 'Not installed')],
+          os.officeC2R?.products ? ['Products', os.officeC2R.products.split(',').join(', ')] : null,
+          ['Office key', officeKeys]]), h('div', { class: 'hint' }, 'Windows only keeps the last 5 characters of an Office key; Microsoft 365 uses the signed-in account instead of a key.')) : h('div')),
+      card('Security on this computer', dl([['Antivirus', win ? sec(os.antivirus, os.defender ? '' : 'Not reported (Windows Server has no Security Center)') : dash],
+        win && os.defender && !os.antivirus.length ? ['Microsoft Defender', h('span', {}, onOff(os.defender.av), os.defender.av ? h('span', { class: 'sub' }, ` real-time ${os.defender.realtime ? 'on' : 'off'} · definitions ${os.defender.sigAge} day${os.defender.sigAge === 1 ? '' : 's'} old`) : null)] : null,
+        ['Anti-spyware', win ? sec(os.antispyware, os.defender ? '' : 'Not reported') : dash],
+        win && os.defender && !os.antispyware.length ? ['Microsoft Defender', onOff(os.defender.spyware)] : null,
+        ['Firewall', fw], os.firewallProducts?.length ? ['Other firewalls', sec(os.firewallProducts, '')] : null])));
+    }
+  }
+  const show = (d) => { info.textContent = d.at ? `Read ${ago(d.at)}` : ''; draw(d.rows); };
+  async function refresh(runId) {
+    refreshBtn.disabled = true;
+    try {
+      const id = typeof runId === 'string' ? runId : (await api('POST', `/api/devices/${n.id}/live/system`)).runId;
+      const r = await devWait(n, id, alive, (x) => { info.textContent = devWaitText(n, x); });
+      if (!r) return;
+      if (r.status !== 'success') toast(`Couldn't read the details: ${r.message || r.output.slice(-200) || r.status}`);
+      show(await api('GET', `/api/devices/${n.id}/live/system`));
+    } finally { refreshBtn.disabled = false; }
+  }
+  refreshBtn.onclick = action(() => refresh());
+  const d = await api('GET', `/api/devices/${n.id}/live/system`);
+  show(d);
+  if (d.pendingRunId) refresh(d.pendingRunId).catch((e) => toast(e.message));
+  else if (!d.rows || Date.now() - d.at > 3600_000) refresh().catch((e) => toast(e.message)); // read again when over an hour old
 }
