@@ -1456,6 +1456,24 @@ CREATE TABLE IF NOT EXISTS ticket_forms (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+-- API keys for the /api/v1/ API (stored hashed), and each technician's private calendar feed address.
+CREATE TABLE IF NOT EXISTS api_keys (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  key_hash TEXT NOT NULL UNIQUE,
+  prefix TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'read',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER,
+  revoked_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS calendar_feeds (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  scope TEXT NOT NULL DEFAULT 'mine',
+  created_at INTEGER NOT NULL
+);
 `;
 
 function open(file) {

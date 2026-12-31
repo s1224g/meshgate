@@ -131,7 +131,7 @@ async function render() {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
     state.routeArg2 = m[4] || null;
-    const pages = { customfields: customFieldsPage, ticketforms: ticketFormsPage, products: productsPage, configpolicies: configPoliciesPage, alertsettings: alertSettingsPage, remotesettings: remoteSettingsPage, admin: adminHomePage, signin: signinPage, ticketsettings: ticketSettingsPage, files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
+    const pages = { apikeys: apiKeysPage, customfields: customFieldsPage, ticketforms: ticketFormsPage, products: productsPage, configpolicies: configPoliciesPage, alertsettings: alertSettingsPage, remotesettings: remoteSettingsPage, admin: adminHomePage, signin: signinPage, ticketsettings: ticketSettingsPage, files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -320,7 +320,7 @@ const ROLE_HELP = {
   customer: { owner: 'Manages the organization: contacts, devices and settings', admin: 'Manages the organization: contacts, devices and settings', member: 'Their own devices and tickets' },
 };
 const userTypeLabel = (t) => (state.me.user.sysadmin ? 'System Administrator' : state.me.user.type === 'technician' ? 'Technician' : t ? roleName(t.role, t.isProvider) : '');
-const MAIN_PAGES = new Set(['customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['apikeys', 'customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -473,6 +473,7 @@ function topBar(t, tid, staff) {
     h('div', { class: 'tb-who' }, h('b', {}, name), h('div', { class: 'sub' }, u.email), h('span', { class: 'chip' }, userTypeLabel(t) || 'Signed in')),
     mi('Change password', '', () => passwordModal()),
     mi('Two-step sign-in', state.me.user.mfa ? 'On' : 'Off', action(mfaModal)),
+    isStaff() ? mi('Calendar in Outlook', '', action(calendarModal)) : null,
     mi('Sign out', '', action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }))]);
   return h('header', { class: 'topbar' },
     staff ? h('button', { class: 'tb-search', onclick: () => searchPalette() }, icon('search'), h('span', {}, 'Search customers, devices, tickets…'), h('kbd', {}, navigator.platform?.includes('Mac') ? '⌘K' : 'Ctrl K')) : h('div', { class: 'tb-title' }, t?.name || ''),
@@ -763,7 +764,7 @@ async function searchPalette() {
   const pages = [
     ['Dashboard', 'dashboard'], ['Tickets', 'tickets'], ['New ticket', 'newticket'], ['Help Desk', 'helpdesk'], ['Alerts', 'alerts'], ['Customers', 'customers'], ['Devices', 'devices'],
     ['Scripts', 'automation'], ['Patch Management', 'patches'], ['Software', 'software'], ['IT Documentation', 'docs'], ['Knowledge Base', 'kb'], ['Passwords', 'vault'], ['Assets', 'assets'], ['Inventory', 'inventory'], ['Reports', 'reports'],
-    ['Admin (all settings)', 'admin'], ['Custom fields', 'customfields'], ['Ticket forms', 'ticketforms'], ['Products and expenses', 'products'], ['Configuration policies', 'configpolicies'], ['Alert settings', 'alertsettings'], ...(isSysAdmin() ? [['Remote access settings', 'remotesettings']] : []), ['Ticket settings', 'ticketsettings'], ['Quick replies', 'ticketsettings'], ['Auth keys', 'keys'], ['Audit log', 'audit'], ...(isSysAdmin() ? [['Security & sign-in', 'signin'], ['Team', 'users'], ['Billing', 'billing'], ['SLAs & Contracts', 'contracts'], ['Settings', 'settings'], ['Import from Atera', 'atera']] : []),
+    ['Admin (all settings)', 'admin'], ...(isSysAdmin() ? [['API keys', 'apikeys']] : []), ['Custom fields', 'customfields'], ['Ticket forms', 'ticketforms'], ['Products and expenses', 'products'], ['Configuration policies', 'configpolicies'], ['Alert settings', 'alertsettings'], ...(isSysAdmin() ? [['Remote access settings', 'remotesettings']] : []), ['Ticket settings', 'ticketsettings'], ['Quick replies', 'ticketsettings'], ['Auth keys', 'keys'], ['Audit log', 'audit'], ...(isSysAdmin() ? [['Security & sign-in', 'signin'], ['Team', 'users'], ['Billing', 'billing'], ['SLAs & Contracts', 'contracts'], ['Settings', 'settings'], ['Import from Atera', 'atera']] : []),
   ].map(([label, p]) => ({ kind: 'Pages', label, sub: '', href: `#/t/${prov}/${p}` }));
   if (!searchCache || Date.now() - searchCache.at > 60_000) {
     list.replaceChildren(h('div', { class: 'pal-empty' }, 'Loading…'));
@@ -809,7 +810,7 @@ function staffNav(t, tid, page, framed) {
   const sub = (p, label) => h('a', { href: `#/t/${prov}/${p}`, class: page === p && tid === prov ? 'on' : '' }, label);
   const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, sub('admin', 'All admin settings'), sub('automation', 'Automation'), sub('software', 'Software'), isSysAdmin() ? sub('users', 'Team') : null, isSysAdmin() ? sub('billing', 'Billing') : null, isSysAdmin() ? sub('contracts', 'SLAs & Contracts') : null, sub('ticketsettings', 'Ticket settings'), sub('configpolicies', 'Configuration policies'), sub('alertsettings', 'Alert settings'), isSysAdmin() ? sub('remotesettings', 'Remote access') : null, isSysAdmin() ? sub('signin', 'Security & sign-in') : null, sub('keys', 'Auth keys'), sub('audit', 'Audit log'), isSysAdmin() ? sub('settings', 'Settings') : null, isSysAdmin() ? sub('atera', 'Import from Atera') : null);
   if (sectionOf(page) === 'automation' && tid === prov) for (const a of adminSub.querySelectorAll('a')) if (a.getAttribute('href').endsWith('/automation')) a.classList.add('on');
-  const adminHead = h('button', { type: 'button', class: `item grp ${!framed && tid === prov && ['customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera', 'automation', 'eventscan', 'software'].includes(page) ? 'on' : ''}`, onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
+  const adminHead = h('button', { type: 'button', class: `item grp ${!framed && tid === prov && ['apikeys', 'customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera', 'automation', 'eventscan', 'software'].includes(page) ? 'on' : ''}`, onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
     icon('admin'), h('span', { class: 'lbl' }, 'Admin'), icon('chevron', 'ico chev up'));
   document.addEventListener('click', (e) => { if (!adminSub.contains(e.target) && !adminHead.contains(e.target)) { adminSub.style.display = 'none'; adminHead.classList.remove('open'); } });
   return h('nav', { class: 'nav' },
@@ -9730,7 +9731,7 @@ function adminGroups() {
       ['Ticket forms', 'Forms like "New employee setup" for customers and technicians.', P('ticketforms')],
       ['Email templates', 'The wording, logo and signature of ticket emails.', sys ? P('ticketsettings', null, 'email') : null],
       ['Quick Reply templates', 'Saved replies to drop into a ticket.', P('ticketsettings', null, 'quick')],
-      ['Calendar integration', 'Scheduled tickets on your Microsoft 365 calendar.', soon('Later')],
+      ['Calendar integration', 'Your tickets with a due time in your Microsoft 365 / Outlook calendar.', { fn: action(calendarModal) }],
       ['WhatsApp settings', 'Tickets by WhatsApp.', soon('Later')],
     ]],
     ['customers', 'Customer service', 'customers', [
@@ -9740,7 +9741,7 @@ function adminGroups() {
     ['data', 'Data management', 'box', [
       ['Custom fields', 'Your own fields on customers, devices, contacts and tickets.', P('customfields')],
       ['Custom assets', 'Asset types and their fields.', P('assets')],
-      ['API', 'Keys for other tools to read tickets, customers and devices.', soon('Planned')],
+      ['API', 'Keys for other tools to read SBS Beacon or open tickets.', sys ? P('apikeys') : null],
       ['Import data', 'Bring customers, contacts, devices and tickets over from Atera.', sys ? P('atera') : null],
       ['Integrations', 'Backup storage (Backblaze), AI assistant, Webroot.', sys ? P('settings', 'Backup storage') : null],
     ]],
@@ -10239,4 +10240,74 @@ function ticketFormFields(form) {
     missing: () => els.filter(([q, el]) => q.required && (q.type === 'checkbox' ? !el.checked : !String(el.value).trim())).map(([q, el]) => [q.label, el]),
     inputs: els.map(([, el]) => el),
   };
+}
+
+
+// ---------- Admin → API ----------
+async function apiKeysPage(main) {
+  if (!isSysAdmin()) { main.append(header('API'), h('div', { class: 'err' }, 'Only a System Administrator can manage API keys.')); return; }
+  const { keys } = await api('GET', '/api/api-keys');
+  const res = h('div');
+  main.append(header('API', 'Keys that let other tools (a report, your website\'s contact form, a script, your accounting system) read SBS Beacon or open tickets in it.',
+    h('button', { class: 'primary', onclick: () => apiKeyModal(res) }, '+ New key')));
+  main.append(res);
+  main.append(h('div', { class: 'tablewrap' }, keys.length ? h('table', {},
+    h('thead', {}, h('tr', {}, ['Key', 'Can', 'Made', 'Last used', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, keys.map((k) => h('tr', { style: k.revoked ? 'opacity:.5' : '' },
+      h('td', {}, h('b', {}, k.name), h('div', { class: 'sub mono' }, `${k.prefix}…`)),
+      h('td', {}, k.scope === 'write' ? 'Read and open tickets' : 'Read only'),
+      h('td', { class: 'sub' }, `${fmtDate(k.createdAt)} · ${k.createdBy}`),
+      h('td', { class: 'sub' }, k.revoked ? `Revoked ${fmtDate(k.revokedAt)}` : k.lastUsedAt ? ago(k.lastUsedAt) : 'never'),
+      h('td', { style: 'text-align:right' }, k.revoked ? null : h('button', { class: 'sm danger', onclick: action(async () => { if (!confirm(`Revoke "${k.name}"? Anything using it stops working at once.`)) return; await api('DELETE', `/api/api-keys/${k.id}`); toast('Revoked'); render(); }) }, 'Revoke'))))))
+    : h('div', { class: 'empty' }, 'No API keys yet.')));
+  const base = location.origin;
+  main.append(h('div', { class: 'card', style: 'margin-top:18px' }, h('h2', {}, 'Using the API'),
+    h('p', { class: 'muted small' }, 'Send the key in the Authorization header. Answers are JSON. 60 requests a minute per key.'),
+    h('pre', { class: 'mono api-ref' }, `curl -H "Authorization: Bearer sbsk_…" ${base}/api/v1/tickets
+
+GET  /api/v1/customers                    customers, with device and open-ticket counts
+GET  /api/v1/devices?customer=ID          devices (online, last seen, open alerts…)
+GET  /api/v1/tickets?status=all&customer=ID   open tickets (or all), newest first
+GET  /api/v1/tickets/1042                 one ticket and its conversation
+GET  /api/v1/alerts?customer=ID           open alerts
+POST /api/v1/tickets                      { customerId, subject, body, priority, requesterName, requesterEmail }
+POST /api/v1/tickets/1042/comments        { body, internal: true|false }        (POST needs a "read and open tickets" key)`)));
+}
+function apiKeyModal(res) {
+  const err = h('div');
+  const name = h('input', { type: 'text', placeholder: 'What will use it, e.g. Website contact form' });
+  const scope = h('select', {}, h('option', { value: 'read' }, 'Read only'), h('option', { value: 'write' }, 'Read and open tickets'));
+  openModal('New API key', err, h('div', { class: 'field' }, h('label', {}, 'Name'), name), h('div', { class: 'field' }, h('label', {}, 'It can'), scope),
+    h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: action(async () => {
+      const k = await api('POST', '/api/api-keys', { name: name.value, scope: scope.value });
+      closeModal(); await render();
+      document.querySelector('.api-newkey')?.remove();
+      const box = h('div', { class: 'okbox api-newkey', style: 'margin-bottom:14px' }, h('b', {}, `Copy the key for "${k.name}" now: it won\'t be shown again.`),
+        h('div', { class: 'row', style: 'margin-top:8px;flex-wrap:nowrap' }, h('code', { class: 'mono', style: 'user-select:all;word-break:break-all;flex:1' }, k.key),
+          h('button', { class: 'sm', onclick: () => { navigator.clipboard.writeText(k.key); toast('Copied'); } }, 'Copy')));
+      document.querySelector('main')?.querySelector('.tablewrap')?.before(box);
+    }, err) }, 'Make the key')));
+  name.focus();
+}
+
+// ---------- Calendar feed (my tickets with a due time, in Outlook / Microsoft 365) ----------
+async function calendarModal() {
+  const st = await api('GET', '/api/me/calendar');
+  const err = h('div'), out = h('div');
+  const scope = h('select', { style: 'width:auto' }, h('option', { value: 'mine', selected: st.scope !== 'all' }, 'Tickets assigned to me'), h('option', { value: 'all', selected: st.scope === 'all' }, 'Every ticket (all technicians)'));
+  const show = (url) => out.replaceChildren(h('div', { class: 'okbox' }, h('b', {}, 'Your private calendar address'), h('div', { class: 'sub', style: 'margin:4px 0' }, 'Anyone with it can see these tickets, so keep it to yourself.'),
+    h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('code', { class: 'mono', style: 'user-select:all;word-break:break-all;flex:1' }, url), h('button', { class: 'sm', onclick: () => { navigator.clipboard.writeText(url); toast('Copied'); } }, 'Copy'))),
+    h('ol', { style: 'padding-left:18px;line-height:1.7;margin-top:10px' },
+      h('li', {}, 'Outlook on the web (Microsoft 365): Calendar → Add calendar → Subscribe from web → paste the address → Import.'),
+      h('li', {}, 'Outlook on Windows (new Outlook): same steps. Classic Outlook: Add Calendar → From Internet.'),
+      h('li', {}, 'Google Calendar: Other calendars + → From URL. iPhone: Settings → Calendar → Accounts → Add subscribed calendar.')),
+    h('p', { class: 'sub' }, 'Each ticket with a Due time shows as a 1-hour event. Calendars check the address on their own schedule (Outlook: every few hours), so changes can take a while to appear.'));
+  openModal('Calendar: tickets in Outlook', err,
+    h('p', { class: 'muted small', style: 'margin-top:0' }, 'Tickets with a Due time, as events in your Microsoft 365 / Outlook calendar (or Google, Apple).'),
+    h('div', { class: 'field' }, h('label', {}, 'Show'), scope),
+    h('div', { class: 'row' },
+      h('button', { class: 'primary', onclick: action(async () => { if (st.on && !confirm('Make a new address? The old one stops working, so you\'d subscribe again.')) return; const r = await api('POST', '/api/me/calendar', { scope: scope.value }); st.on = true; show(r.url.startsWith('/') ? location.origin + r.url : r.url); }, err) }, st.on ? 'Make a new address' : 'Get my calendar address'),
+      st.on ? h('button', { onclick: action(async () => { if (!confirm('Turn the calendar off? The address stops working.')) return; await api('DELETE', '/api/me/calendar'); closeModal(); toast('Calendar off'); }, err) }, 'Turn off') : null),
+    st.on ? h('p', { class: 'sub' }, `On since ${fmtDate(st.createdAt)}. For security the address is shown only when made: make a new one if you need it again.`) : null,
+    out);
 }
