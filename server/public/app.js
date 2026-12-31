@@ -4620,11 +4620,12 @@ async function automationPage(main) {
   try { d = await api('GET', '/api/automation'); } catch (e) { main.append(header('Automation'), h('div', { class: 'err' }, e.message)); return; }
   main.append(header('Automation', 'Run scripts on your customers\' computers now or on a schedule: cleanups, fixes, checks and reports.',
     h('div', { class: 'row' }, h('button', { onclick: () => runModal(d, null) }, 'Run a one-off script'),
-      autoUI.tab === 'policies' ? h('button', { class: 'primary', onclick: () => policyModal(d, null) }, '+ New automation') : h('button', { class: 'primary', onclick: () => scriptModal(d, null) }, '+ New script'))));
+      autoUI.tab === 'ticketrules' ? null : autoUI.tab === 'policies' ? h('button', { class: 'primary', onclick: () => policyModal(d, null) }, '+ New automation') : h('button', { class: 'primary', onclick: () => scriptModal(d, null) }, '+ New script'))));
   const old = d.devices.filter((x) => !x.capable && !x.disabled).length;
   if (old) main.append(h('div', { class: 'secret' }, `${old} device${old === 1 ? ' has' : 's have'} an agent older than ${d.minAgent}. Agents update themselves within a few minutes; scripts for them wait until then.`));
-  const TABS = [['scripts', `Scripts (${d.scripts.length})`], ['policies', `Automations (${d.policies.length})`], ['history', 'Run history']];
+  const TABS = [['scripts', `Scripts (${d.scripts.length})`], ['policies', `Automations (${d.policies.length})`], ['history', 'Run history'], ['ticketrules', 'Ticket rules']];
   main.append(h('div', { class: 'bk-tabs', style: 'margin-bottom:14px' }, TABS.map(([k, l]) => h('button', { class: `bk-tab ${autoUI.tab === k ? 'on' : ''}`, onclick: () => { autoUI.tab = k; if (k !== 'history') autoUI.batch = ''; render(); } }, l))));
+  if (autoUI.tab === 'ticketrules') return ticketRulesTab(main);
   if (autoUI.tab === 'scripts') {
     const q = h('input', { type: 'search', placeholder: 'Search scripts', value: autoUI.q, style: 'max-width:320px' });
     const cats = [...new Set(d.scripts.map((x) => x.category || 'Uncategorized'))].sort();
@@ -9099,4 +9100,168 @@ async function devSystemTab(body, t, n, admin, tab) {
   show(d);
   if (d.pendingRunId) refresh(d.pendingRunId).catch((e) => toast(e.message));
   else if (!d.rows || Date.now() - d.at > 3600_000) refresh().catch((e) => toast(e.message)); // read again when over an hour old
+}
+
+
+// ---------- Ticket automation rules (Automation → Ticket rules) ----------
+const TR_FIELDS = {
+  customer: ['Customer', 'list'], subject: ['Subject', 'text'], body: ['Description / reply text', 'text'], priority: ['Priority', 'priority'],
+  status: ['Status', 'status'], source: ['Came in by', 'source'], type: ['Type', 'type'], impact: ['Impact', 'impact'], group: ['Group', 'group'],
+  requester_email: ['Requester email', 'text'], requester_domain: ['Requester email domain', 'text'], device: ['Device name', 'text'], has_device: ['Has a device', 'bool'],
+};
+const TR_OPS = { text: [['contains', 'contains'], ['not_contains', 'does not contain'], ['is', 'is'], ['is_not', 'is not'], ['starts_with', 'starts with'], ['ends_with', 'ends with']], list: [['is', 'is any of'], ['is_not', 'is none of']], bool: [['is', 'is']], other: [['is', 'is'], ['is_not', 'is not']] };
+const TR_ACTIONS = { assign: 'Assign to technician', priority: 'Set priority', status: 'Set status', type: 'Set type', impact: 'Set impact', group: 'Set group', due_hours: 'Due within (hours)', note: 'Add an internal note' };
+const TR_TRIGGER = { created: 'A ticket is created', reply: 'A customer replies', both: 'Created or customer replies' };
+const TR_SOURCE = { web: 'Console', portal: 'Customer portal', alert: 'Alert', tray: 'Tray icon', email: 'Email' };
+const trWord = (x) => String(x).replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+
+function trChoices(c, kind) {
+  if (kind === 'priority') return c.priorities.map((x) => [x, trWord(x)]);
+  if (kind === 'status') return c.statuses.map((x) => [x.key, x.label]);
+  if (kind === 'source') return c.sources.map((x) => [x, TR_SOURCE[x] || x]);
+  if (kind === 'type') return c.types.map((x) => [x, trWord(x)]);
+  if (kind === 'impact') return c.impacts.map((x) => [x, trWord(x)]);
+  if (kind === 'group') return c.groups.map((x) => [x, x]);
+  if (kind === 'assign') return [['', 'Nobody (unassign)'], ...c.technicians.map((x) => [x.id, x.name])];
+  return [];
+}
+function trSummary(r, c) {
+  const val = (cond) => {
+    const kind = TR_FIELDS[cond.field]?.[1];
+    if (kind === 'list') return cond.value.map((id) => c.customers.find((x) => x.id === id)?.name || 'deleted customer').join(', ');
+    if (kind === 'bool') return cond.value ? 'yes' : 'no';
+    if (kind === 'text') return `"${cond.value}"`;
+    return trChoices(c, kind).find(([k]) => k === cond.value)?.[1] || cond.value;
+  };
+  const ops = (cond) => { const k = TR_FIELDS[cond.field]?.[1]; return (TR_OPS[k] || TR_OPS.other).find(([o]) => o === cond.op)?.[1] || cond.op; };
+  const when = r.conditions.length ? r.conditions.map((x) => `${TR_FIELDS[x.field]?.[0] || x.field} ${ops(x)} ${val(x)}`).join(r.match === 'any' ? ' or ' : ' and ') : 'Every ticket';
+  const does = r.actions.map((a) => {
+    if (a.type === 'note') return 'add a note';
+    if (a.type === 'due_hours') return `due in ${a.value} h`;
+    const label = trChoices(c, a.type).find(([k]) => k === a.value)?.[1] || a.value;
+    return `${TR_ACTIONS[a.type].replace('Set ', '').replace('Assign to technician', 'assign to')} ${label}`.replace(/^priority/, 'priority').trim();
+  }).join(', ');
+  return { when, does };
+}
+
+async function ticketRulesTab(main) {
+  let d;
+  try { d = await api('GET', '/api/ticket-rules'); } catch (e) { main.append(h('div', { class: 'err' }, e.message)); return; }
+  const c = d.choices;
+  main.append(h('div', { class: 'row', style: 'margin-bottom:10px;justify-content:space-between' },
+    h('div', { class: 'sub', style: 'max-width:760px' }, 'When a ticket is created, or a customer replies, each rule that matches sets things on the ticket: who it goes to, priority, status, type, group, due time, or a note for technicians. Rules run top to bottom; a rule can stop the ones below it. Beacon\'s automatic tickets are skipped unless a rule includes them.'),
+    d.canEdit ? h('button', { class: 'primary', onclick: () => ticketRuleModal(c, null) }, '+ New ticket rule') : null));
+  if (!d.canEdit) main.append(h('div', { class: 'secret' }, 'Only a System Administrator can add or change ticket rules.'));
+  const move = (i, dir) => action(async () => {
+    const ids = d.rules.map((r) => r.id); const j = i + dir; [ids[i], ids[j]] = [ids[j], ids[i]];
+    await api('POST', '/api/ticket-rules/order', { ids }); render();
+  });
+  main.append(h('div', { class: 'tablewrap' }, d.rules.length ? h('table', {},
+    h('thead', {}, h('tr', {}, ['#', 'Rule', 'Runs when', 'If', 'Then', 'Used', 'On', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.rules.map((r, i) => { const sm = trSummary(r, c); return h('tr', {},
+      h('td', { class: 'sub' }, String(i + 1)),
+      h('td', {}, d.canEdit ? h('button', { class: 'bk-namelink', onclick: () => ticketRuleModal(c, r) }, r.name) : r.name,
+        r.stop ? h('div', { class: 'sub' }, 'Stops the rules below') : null, r.includeAuto ? h('div', { class: 'sub' }, 'Includes Beacon\'s tickets') : null),
+      h('td', { class: 'sub' }, TR_TRIGGER[r.trigger]),
+      h('td', { style: 'max-width:320px' }, sm.when),
+      h('td', { style: 'max-width:260px' }, sm.does),
+      h('td', { class: 'sub' }, r.runs ? h('button', { class: 'linkbtn', onclick: () => ticketRuleLog(r) }, `${r.runs}× · ${ago(r.lastRunAt)}`) : 'never'),
+      h('td', {}, h('input', { type: 'checkbox', checked: r.enabled, disabled: !d.canEdit, onchange: action(async (e) => { await api('PATCH', `/api/ticket-rules/${r.id}`, { enabled: e.target.checked }); toast(`${r.name}: ${e.target.checked ? 'on' : 'off'}`); render(); }) })),
+      h('td', { style: 'text-align:right;white-space:nowrap' }, d.canEdit ? [
+        h('button', { class: 'sm', title: 'Move up', disabled: i === 0, onclick: move(i, -1) }, '↑'), ' ',
+        h('button', { class: 'sm', title: 'Move down', disabled: i === d.rules.length - 1, onclick: move(i, 1) }, '↓'), ' ',
+        h('button', { class: 'sm', onclick: () => ticketRuleModal(c, r) }, 'Edit')] : null)); })))
+    : h('div', { class: 'empty' }, 'No ticket rules yet. Example: tickets from Trinity Steel Erection whose subject contains "server" go to Scott as Urgent.')));
+}
+
+async function ticketRuleLog(r) {
+  const { log } = await api('GET', `/api/ticket-rules/${r.id}/log`);
+  openModal(`${r.name}: recent tickets`, h('div', {},
+    h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['When', 'Ticket', 'On', 'Changed'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, log.map((x) => h('tr', {}, h('td', { class: 'sub' }, ago(x.at)),
+        h('td', {}, h('a', { href: `#/t/${x.tenantId}/ticket/${x.ticketId}`, onclick: () => closeModal() }, `#${x.number} ${x.subject}`)),
+        h('td', { class: 'sub' }, TR_TRIGGER[x.trigger] || x.trigger), h('td', {}, x.changes)))))),
+    h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:12px' }, h('button', { onclick: closeModal }, 'Close'))));
+}
+
+function ticketRuleModal(c, r) {
+  const name = h('input', { type: 'text', value: r?.name || '', placeholder: 'e.g. Trinity server tickets to Scott' });
+  const trigger = h('select', {}, Object.entries(TR_TRIGGER).map(([k, l]) => h('option', { value: k, selected: (r?.trigger || 'created') === k }, l)));
+  const match = h('select', { style: 'width:auto' }, h('option', { value: 'all', selected: r?.match !== 'any' }, 'all'), h('option', { value: 'any', selected: r?.match === 'any' }, 'any'));
+  const stop = h('input', { type: 'checkbox', checked: !!r?.stop });
+  const auto = h('input', { type: 'checkbox', checked: !!r?.includeAuto });
+  const enabled = h('input', { type: 'checkbox', checked: r ? r.enabled : true });
+  const conds = []; const acts = [];
+  const condBox = h('div', { class: 'stack' }); const actBox = h('div', { class: 'stack' });
+  const preview = h('div', { class: 'sub', style: 'min-height:1.2em' });
+
+  function condRow(x) {
+    const field = h('select', { style: 'width:auto' }, Object.entries(TR_FIELDS).map(([k, [l]]) => h('option', { value: k, selected: x.field === k }, l)));
+    const op = h('select', { style: 'width:auto' });
+    const valWrap = h('span', { style: 'flex:1;min-width:180px' });
+    let getVal = () => '';
+    const draw = (keep) => {
+      const kind = TR_FIELDS[field.value][1];
+      op.replaceChildren(...(TR_OPS[kind] || TR_OPS.other).map(([k, l]) => h('option', { value: k, selected: keep && x.op === k }, l)));
+      if (kind === 'text') { const i = h('input', { type: 'text', value: keep ? x.value || '' : '', placeholder: 'text' }); valWrap.replaceChildren(i); getVal = () => i.value; }
+      else if (kind === 'bool') { const i = h('select', {}, h('option', { value: '1', selected: !keep || x.value }, 'Yes'), h('option', { value: '0', selected: keep && x.value === false }, 'No')); valWrap.replaceChildren(i); getVal = () => i.value === '1'; }
+      else if (kind === 'list') {
+        const picked = new Set(keep && Array.isArray(x.value) ? x.value : []);
+        const boxes = c.customers.map((cu) => { const b = h('input', { type: 'checkbox', checked: picked.has(cu.id) }); return [cu.id, h('label', { class: 'row', style: 'gap:6px;font-weight:normal' }, b, cu.name), b]; });
+        valWrap.replaceChildren(h('div', { style: 'max-height:140px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:6px 8px' }, boxes.map((b) => b[1])));
+        getVal = () => boxes.filter((b) => b[2].checked).map((b) => b[0]);
+      } else { const i = h('select', {}, trChoices(c, kind).map(([k, l]) => h('option', { value: k, selected: keep && x.value === k }, l))); valWrap.replaceChildren(i); getVal = () => i.value; }
+    };
+    draw(true);
+    field.addEventListener('change', () => draw(false));
+    const row = h('div', { class: 'row', style: 'align-items:flex-start;gap:6px' }, field, op, valWrap,
+      h('button', { class: 'sm', title: 'Remove', onclick: () => { conds.splice(conds.indexOf(item), 1); row.remove(); } }, '✕'));
+    const item = { read: () => ({ field: field.value, op: op.value, value: getVal() }) };
+    conds.push(item); condBox.append(row);
+  }
+  function actRow(a) {
+    const type = h('select', { style: 'width:auto' }, Object.entries(TR_ACTIONS).map(([k, l]) => h('option', { value: k, selected: a.type === k }, l)));
+    const valWrap = h('span', { style: 'flex:1;min-width:180px' });
+    let getVal = () => '';
+    const draw = (keep) => {
+      const k = type.value;
+      if (k === 'note') { const i = h('textarea', { rows: 3, placeholder: 'Only technicians see this note. It is added by Beacon.' }, keep ? a.value || '' : ''); valWrap.replaceChildren(i); getVal = () => i.value; }
+      else if (k === 'due_hours') { const i = h('input', { type: 'number', min: 1, max: 2160, value: keep ? a.value || 4 : 4, style: 'width:110px' }); valWrap.replaceChildren(i); getVal = () => Number(i.value); }
+      else { const i = h('select', {}, trChoices(c, k).map(([v, l]) => h('option', { value: v, selected: keep && a.value === v }, l))); valWrap.replaceChildren(i); getVal = () => i.value; }
+    };
+    draw(true);
+    type.addEventListener('change', () => draw(false));
+    const row = h('div', { class: 'row', style: 'align-items:flex-start;gap:6px' }, type, valWrap,
+      h('button', { class: 'sm', title: 'Remove', onclick: () => { acts.splice(acts.indexOf(item), 1); row.remove(); } }, '✕'));
+    const item = { read: () => ({ type: type.value, value: getVal() }) };
+    acts.push(item); actBox.append(row);
+  }
+  (r?.conditions || [{ field: 'subject', op: 'contains', value: '' }]).forEach(condRow);
+  (r?.actions || [{ type: 'assign', value: c.technicians[0]?.id || '' }]).forEach(actRow);
+
+  const body = () => ({ name: name.value, trigger: trigger.value, match: match.value, conditions: conds.map((x) => x.read()), actions: acts.map((x) => x.read()), stop: stop.checked, includeAuto: auto.checked, enabled: enabled.checked });
+  const test = action(async () => {
+    const p = await api('POST', '/api/ticket-rules/preview', { match: match.value, conditions: conds.map((x) => x.read()) });
+    preview.replaceChildren(`Of the last ${p.checked} tickets, ${p.count} would have matched${p.count ? ':' : '.'}`,
+      p.tickets.length ? h('div', {}, p.tickets.slice(0, 8).map((t) => h('div', {}, `#${t.number} ${t.subject} · ${t.customer}`))) : null);
+  });
+  modal.classList.add('wide');
+  modal.addEventListener('close', () => modal.classList.remove('wide'), { once: true });
+  openModal(r ? 'Edit ticket rule' : 'New ticket rule', h('div', {},
+    h('label', {}, 'Rule name', name),
+    h('label', {}, 'Runs when', trigger),
+    h('h4', { style: 'margin:14px 0 6px' }, 'If the ticket matches ', match, ' of these'),
+    h('div', { class: 'sub', style: 'margin-bottom:6px' }, 'No conditions means every ticket.'),
+    condBox, h('button', { class: 'sm', style: 'margin-top:6px', onclick: () => condRow({ field: 'subject', op: 'contains', value: '' }) }, '+ Condition'),
+    ' ', h('button', { class: 'sm', style: 'margin-top:6px', onclick: test }, 'Test on recent tickets'), preview,
+    h('h4', { style: 'margin:14px 0 6px' }, 'Then'),
+    actBox, h('button', { class: 'sm', style: 'margin-top:6px', onclick: () => actRow({ type: 'priority', value: 'high' }) }, '+ Action'),
+    h('div', { class: 'stack', style: 'margin-top:14px' },
+      h('label', { class: 'row', style: 'gap:8px;font-weight:normal' }, stop, 'Stop: don\'t run the rules below this one when it matches'),
+      h('label', { class: 'row', style: 'gap:8px;font-weight:normal' }, auto, 'Also apply to Beacon\'s automatic tickets'),
+      h('label', { class: 'row', style: 'gap:8px;font-weight:normal' }, enabled, 'Rule is on')),
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-top:16px' },
+      r ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete the rule "${r.name}"?`)) return; await api('DELETE', `/api/ticket-rules/${r.id}`); closeModal(); toast('Rule deleted'); render(); }) }, 'Delete') : h('span'),
+      h('div', { class: 'row' }, h('button', { onclick: closeModal }, 'Cancel'),
+        h('button', { class: 'primary', onclick: action(async () => { await api(r ? 'PATCH' : 'POST', r ? `/api/ticket-rules/${r.id}` : '/api/ticket-rules', body()); closeModal(); toast(r ? 'Rule saved' : 'Rule added'); render(); }) }, r ? 'Save' : 'Add rule')))));
 }

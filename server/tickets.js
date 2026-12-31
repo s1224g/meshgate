@@ -219,6 +219,8 @@ function install(deps) {
   const changed = (tid) => bus.emit('tickets', tid);
   // For email notifications: { type: 'created' | 'comment' | 'resolved', ticketId, commentId?, byTech }
   const event = (e) => setImmediate(() => bus.emit('ticket:event', e));
+  // Ticket automation rules (ticketrules.js) hook in here; they run inside the same transaction.
+  let rulesHook = null;
 
   // A reply on a ticket (web, email, tray). Customer replies reopen tickets waiting on them.
   function addComment(t, { authorId = null, name, email, body, internal = false, via = 'web', byTech }) {
@@ -231,6 +233,7 @@ function install(deps) {
       sla?.logStatus(t.id, 'open');
     }
     touch(t.id);
+    if (!byTech && !internal) rulesHook?.(t.id, 'reply', body);
     changed(t.tenant_id);
     event({ type: 'comment', ticketId: t.id, commentId: id, byTech, internal });
     return id;
@@ -253,6 +256,7 @@ function install(deps) {
       }
       if (extra && Object.keys(extra).length) setProps(id, extra);
       if (work > 0 && author) addTime({ id }, author, { seconds: work, note: 'Ticket creation' });
+      rulesHook?.(id, 'created', body || '');
       changed(tid);
       event({ type: 'created', ticketId: id });
       return db.get('SELECT t.*, n.name AS tenant_name FROM tickets t JOIN tenants n ON n.id = t.tenant_id WHERE t.id = ?', id);
@@ -705,7 +709,11 @@ function install(deps) {
     return db.get(`SELECT COUNT(*) AS c FROM tickets WHERE status IN ${ACTIVE} AND (assignee_id = ? OR assignee_id IS NULL) AND tenant_id IN (${scope.map(() => '?').join(',')})`, user.id, ...scope).c;
   }
 
-  return { badge, isTech, create, addComment, technicians };
+  return {
+    badge, isTech, create, addComment, technicians, statusList, statusOf, shownStatus, props, setProps,
+    meta: () => ({ types: TYPES, impacts: IMPACTS, groups }),
+    onRules: (fn) => { rulesHook = fn; },
+  };
 }
 
 module.exports = { install, STATUSES, PRIORITIES };
