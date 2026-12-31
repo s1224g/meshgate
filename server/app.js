@@ -1373,6 +1373,7 @@ function createApp(opts = {}) {
   const sla = require('./sla').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U });
   const tickets = require('./tickets').install({ route, db, requireRole, requireUser, roleIn, providerId, providerRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, U, bus, sla });
 
+  require('./ticketrules').install({ route, db, requireUser, providerId, providerRole, isSysAdmin, HttpError, bad, audit, U, tickets, sla });
   const autoTickets = require('./autotickets').install({ route, db, requireUser, providerId, HttpError, audit, U, tickets });
   const inventory = require('./inventory').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, assets, tickets });
 

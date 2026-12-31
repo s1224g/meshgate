@@ -1315,6 +1315,32 @@ CREATE TABLE IF NOT EXISTS login_failures (
   first_at INTEGER NOT NULL,
   locked_until INTEGER
 );
+-- Ticket automation rules: when a ticket is created (or a customer replies) and matches, set fields on it.
+CREATE TABLE IF NOT EXISTS ticket_rules (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  trigger TEXT NOT NULL DEFAULT 'created',
+  match TEXT NOT NULL DEFAULT 'all',
+  conditions TEXT NOT NULL DEFAULT '[]',
+  actions TEXT NOT NULL DEFAULT '[]',
+  stop INTEGER NOT NULL DEFAULT 0,
+  include_auto INTEGER NOT NULL DEFAULT 0,
+  position INTEGER NOT NULL DEFAULT 0,
+  runs INTEGER NOT NULL DEFAULT 0,
+  last_run_at INTEGER,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ticket_rule_log (
+  rule_id TEXT NOT NULL REFERENCES ticket_rules(id) ON DELETE CASCADE,
+  ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  trigger TEXT NOT NULL,
+  changes TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ticket_rule_log_rule ON ticket_rule_log(rule_id, at);
 `;
 
 function open(file) {
