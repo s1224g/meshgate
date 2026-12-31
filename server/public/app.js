@@ -1758,13 +1758,26 @@ async function securityPage(main, t) {
       .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l)))));
   main.append(tileMap(ds.filter((d) => d.location).map((d) => ({ ...d.location, label: d.name, ok: !d.lost, title: `${d.name}: ${locText(d.location)}`, onclick: () => deviceModal(t, d.id) })), { height: 320 }));
   main.append(h('div', { class: 'tablewrap' }, ds.length ? h('table', {},
-    h('thead', {}, h('tr', {}, ['Device', 'Status', 'Last location', 'Located', 'Last seen'].map((x) => h('th', {}, x)))),
-    h('tbody', {}, ds.map((d) => h('tr', { class: 'click', onclick: () => deviceModal(t, d.id) },
-      h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${d.online ? 'on' : ''}` }), d.name)),
-      h('td', {}, secChips(d).length ? secChips(d) : h('span', { class: 'sub' }, '—')),
-      h('td', {}, locText(d.location), ' ', srcChip(d.location)),
-      h('td', { class: 'sub' }, d.location ? ago(d.location.at) : '—'),
-      h('td', { class: 'sub' }, d.online ? 'Online' : d.lastSeen ? ago(d.lastSeen) : 'never')))))
+    h('thead', {}, h('tr', {}, ['Device', 'Status', 'Last location', 'Located', 'Last seen', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, ds.map((d) => {
+      const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+      const x = { id: d.id, name: d.name, os: d.os || 'Windows', online: d.online, tenantId: t.id };
+      return h('tr', { class: 'click', onclick: () => deviceModal(t, d.id) },
+        h('td', {}, h('div', { class: 'name' }, h('span', { class: `dot ${d.online ? 'on' : ''}` }), d.name)),
+        h('td', {}, secChips(d).length ? secChips(d) : h('span', { class: 'sub' }, '—')),
+        h('td', {}, locText(d.location), ' ', srcChip(d.location)),
+        h('td', { class: 'sub' }, d.location ? ago(d.location.at) : '—'),
+        h('td', { class: 'sub' }, d.online ? 'Online' : d.lastSeen ? ago(d.lastSeen) : 'never'),
+        h('td', { class: 'mdm-acts', onclick: (e) => e.stopPropagation() },
+          h('button', { class: 'sm', title: 'Ask for its location now', onclick: action(async () => { await api('POST', `/api/t/${t.id}/security/${d.id}/locate`); toast(`Locating ${d.name}: the map updates when it answers`); }) }, 'Locate'),
+          h('button', { class: 'sm', title: d.lock?.on ? 'Locked: open to unlock' : 'Lock it: nobody can sign in', onclick: stop(() => deviceModal(t, d.id)) }, d.lock?.on ? 'Unlock' : 'Lock'),
+          h('button', { class: 'sm', title: 'Restart it', onclick: stop(() => powerModal(x, 'restart')) }, 'Reboot'),
+          h('button', { class: 'sm', title: 'Turn BitLocker off on its drives', onclick: action(async () => {
+            if (!confirm(`Decrypt ${d.name}? This turns BitLocker off on its drives, so the data is no longer protected if the computer is lost or stolen. Windows decrypts in the background.`)) return;
+            await api('POST', `/api/devices/${d.id}/decrypt`); toast(`Decrypting ${d.name}: the result shows in the device's Scripts`);
+          }) }, 'Decrypt'),
+          h('button', { class: 'sm danger', title: 'Erase it (asks you to confirm)', onclick: stop(() => deviceModal(t, d.id)) }, 'Wipe')));
+    })))
     : h('div', { class: 'empty' }, 'No Windows computers run the Meshgate agent in this organization yet.')));
   state.timer = setInterval(() => { if (!modal.open) render(); }, 60_000);
 }
@@ -5235,12 +5248,16 @@ function profileModal(c, p = {}) {
     }, err) }, 'Save'));
 }
 
-// ---------- a customer's Attachments: their files, and files attached elsewhere for them ----------
-const filesUI = { q: '', kind: '' };
+// ---------- a customer's Attachments: their files, in folders ----------
+const filesUI = { q: '', kind: '', folder: {} }; // folder: the open folder per customer
 const FILE_KINDS = { image: 'Pictures', pdf: 'PDFs', doc: 'Word & text', sheet: 'Spreadsheets', other: 'Other' };
 const fileKind = (f) => (f.image || /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name) ? 'image' : /\.pdf$/i.test(f.name) ? 'pdf' : /\.(docx?|odt|rtf|txt|md)$/i.test(f.name) ? 'doc' : /\.(xlsx?|csv|ods)$/i.test(f.name) ? 'sheet' : 'other');
 async function customerFilesPage(main, t) {
   const d = await api('GET', `/api/t/${t.id}/files`);
+  const byId = new Map(d.folders.map((f) => [f.id, f]));
+  let cur = byId.has(filesUI.folder[t.id]) ? filesUI.folder[t.id] : null;
+  const path = (id) => { const out = []; for (let x = byId.get(id); x; x = byId.get(x.parentId)) out.unshift(x); return out; };
+  const open = (id) => { filesUI.folder[t.id] = id; render(); };
   const err = h('div');
   const pick = h('input', { type: 'file', multiple: true, style: 'display:none' });
   const upload = async (files) => {
@@ -5248,66 +5265,76 @@ async function customerFilesPage(main, t) {
     let n = 0;
     for (const f of files) {
       if (f.size > 25 * 1024 * 1024) { failed.push(`${f.name} is over 25 MB`); continue; }
-      try { await api('POST', `/api/t/${t.id}/files`, { name: f.name, type: f.type, data: await readB64(f) }); n++; } catch (e) { failed.push(`${f.name}: ${e.message}`); }
+      try { await api('POST', `/api/t/${t.id}/files`, { name: f.name, type: f.type, data: await readB64(f), folderId: cur }); n++; } catch (e) { failed.push(`${f.name}: ${e.message}`); }
     }
-    toast([n ? `Uploaded ${n} file${n === 1 ? '' : 's'}` : '', failed.join('; ')].filter(Boolean).join(' · ') || 'Nothing uploaded');
+    toast([n ? `Uploaded ${n} file${n === 1 ? '' : 's'}${cur ? ` to ${byId.get(cur).name}` : ''}` : '', failed.join('; ')].filter(Boolean).join(' · ') || 'Nothing uploaded');
     render();
   };
+  const newFolder = action(async () => {
+    const name = prompt(cur ? `New folder inside ${byId.get(cur).name}:` : 'New folder name (e.g. Server Room Photos):');
+    if (!name?.trim()) return;
+    await api('POST', `/api/t/${t.id}/files/folders`, { name, parentId: cur }); toast('Folder made'); render();
+  }, err);
   pick.addEventListener('change', () => { const f = [...pick.files]; pick.value = ''; upload(f); });
-  main.append(header('Attachments', `Pictures, PDFs, Word and Excel files for ${t.name}, up to 25 MB each. Drag files onto this page or use Upload.`,
-    pick, h('button', { class: 'primary', onclick: () => pick.click() }, '⬆ Upload files')), err);
-  // Drop anywhere on the page.
+  main.append(header('Attachments', `Pictures, PDFs, Word and Excel files for ${t.name}, up to 25 MB each, in folders if you like. Drag files onto this page or use Upload.`,
+    pick, h('button', { onclick: newFolder }, '+ New folder'), h('button', { class: 'primary', onclick: () => pick.click() }, cur ? `⬆ Upload to ${byId.get(cur).name}` : '⬆ Upload files')), err);
+  // Drop anywhere on the page: into the open folder.
   main.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); main.classList.add('fl-drop'); } });
   main.addEventListener('dragleave', (e) => { if (e.target === main) main.classList.remove('fl-drop'); });
   main.addEventListener('drop', (e) => { if (!e.dataTransfer?.files?.length) return; e.preventDefault(); main.classList.remove('fl-drop'); upload([...e.dataTransfer.files]); });
 
-  const q = h('input', { type: 'search', placeholder: 'Search file names and notes', value: filesUI.q, style: 'max-width:300px' });
+  const q = h('input', { type: 'search', placeholder: 'Search every folder: names and notes', value: filesUI.q, style: 'max-width:300px' });
   const kind = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'All kinds'), Object.entries(FILE_KINDS).map(([k, l]) => h('option', { value: k, selected: filesUI.kind === k }, l)));
-  const ownBox = h('div'), elseBox = h('div');
-  main.append(h('div', { class: 'row', style: 'gap:8px;margin-bottom:12px' }, q, kind), ownBox, elseBox);
+  const ownBox = h('div');
+  main.append(h('div', { class: 'row', style: 'gap:8px;margin-bottom:12px' }, q, kind), ownBox);
   const url = (f, inline) => `/api/t/${t.id}/files/${f.id}${inline ? '?inline=1' : ''}`;
-  const match = (f) => (!filesUI.kind || fileKind(f) === filesUI.kind) && (!filesUI.q || `${f.name} ${f.note || ''} ${f.where || ''}`.toLowerCase().includes(filesUI.q.toLowerCase()));
+  const match = (f) => (!filesUI.kind || fileKind(f) === filesUI.kind) && (!filesUI.q || `${f.name} ${f.note || ''}`.toLowerCase().includes(filesUI.q.toLowerCase()));
+  const count = (id) => d.files.filter((f) => f.folderId === id).length + d.folders.filter((x) => x.parentId === id).length;
   const draw = () => {
     filesUI.q = q.value; filesUI.kind = kind.value;
-    const own = d.files.filter(match), pics = own.filter((f) => f.image), rest = own.filter((f) => !f.image);
+    const searching = !!(filesUI.q || filesUI.kind);
+    const own = d.files.filter((f) => (searching || f.folderId === cur) && match(f)), pics = own.filter((f) => f.image), rest = own.filter((f) => !f.image);
+    const subs = searching ? [] : d.folders.filter((x) => x.parentId === cur);
+    const where = (f) => (searching && f.folderId ? h('div', { class: 'sub' }, '📁 ', path(f.folderId).map((x) => x.name).join(' › ')) : null);
     const act = (f) => h('span', { class: 'fl-acts' },
       h('a', { class: 'button sm', href: url(f), download: f.name, title: 'Download' }, '⬇'),
-      h('button', { class: 'sm', title: 'Rename or add a note', onclick: () => fileEditModal(t, f) }, '✎'),
+      h('button', { class: 'sm', title: 'Rename, add a note or move to a folder', onclick: () => fileEditModal(t, f, d.folders) }, '✎'),
       h('button', { class: 'sm danger', title: 'Delete', onclick: action(async () => { if (!confirm(`Delete ${f.name}?`)) return; await api('DELETE', `/api/t/${t.id}/files/${f.id}`); toast('Deleted'); render(); }, err) }, '🗑'));
+    const crumbs = h('div', { class: 'fl-crumbs' }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); open(null); } }, `All attachments (${d.files.length})`),
+      ...path(cur).flatMap((x) => [h('span', { class: 'sub' }, ' › '), x.id === cur ? h('b', {}, x.name) : h('a', { href: '#', onclick: (e) => { e.preventDefault(); open(x.id); } }, x.name)]),
+      cur ? h('span', { class: 'fl-folder-acts' },
+        h('button', { class: 'sm', onclick: action(async () => { const n = prompt('Rename the folder:', byId.get(cur).name); if (!n?.trim()) return; await api('PATCH', `/api/t/${t.id}/files/folders/${cur}`, { name: n }); toast('Renamed'); render(); }, err) }, 'Rename folder'),
+        h('button', { class: 'sm danger', onclick: action(async () => { if (!confirm(`Delete the folder ${byId.get(cur).name}? (Only an empty folder can be deleted.)`)) return; const up = byId.get(cur).parentId; await api('DELETE', `/api/t/${t.id}/files/folders/${cur}`); toast('Folder deleted'); open(up); }, err) }, 'Delete folder')) : null);
+    const empty = !own.length && !subs.length;
     ownBox.replaceChildren(h('div', { class: 'card' },
-      h('h3', { style: 'margin:0 0 12px' }, `Uploaded here (${d.files.length})`),
-      !d.files.length ? h('div', { class: 'fl-empty', onclick: () => pick.click() }, h('div', { style: 'font-size:28px' }, '📁'), h('b', {}, 'No attachments yet'), h('div', { class: 'sub' }, 'Drag files here or click to upload: pictures, PDFs, Word and Excel files.'))
-        : !own.length ? h('div', { class: 'sub' }, 'Nothing matches.') : [
-          pics.length ? h('div', { class: 'fl-grid' }, pics.map((f) => h('figure', { class: 'fl-pic' },
-            h('a', { href: url(f, true), target: '_blank', rel: 'noopener', title: 'Open full size' }, h('img', { src: url(f, true), alt: f.name, loading: 'lazy' })),
-            h('figcaption', {}, h('div', { class: 'name', title: f.name }, f.name), f.note ? h('div', { class: 'sub' }, f.note) : null, h('div', { class: 'row', style: 'justify-content:space-between' }, h('span', { class: 'sub' }, `${fmtBytes(f.size)} · ${ago(f.at)}`), act(f)))))) : null,
-          rest.length ? h('table', { class: 'fl-table' }, h('tbody', {}, rest.map((f) => h('tr', {},
-            h('td', { style: 'width:30px;font-size:20px' }, kbFileIcon(f.name)),
-            h('td', {}, h('a', { href: url(f), download: f.name, class: 'name' }, f.name), f.note ? h('div', { class: 'sub' }, f.note) : null),
-            h('td', { class: 'sub' }, fmtBytes(f.size)), h('td', { class: 'sub' }, `${f.by} · ${ago(f.at)}`), h('td', { style: 'text-align:right;white-space:nowrap' }, act(f)))))) : null]));
-    const other = d.elsewhere.filter(match);
-    const from = (f) => (f.from === 'ticket' ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); ticketModal(f.link.ticket); } }, `Ticket ${f.where}`)
-      : f.from === 'documentation' ? h('a', { href: f.link.href }, `Documentation: ${f.where}`) : h('a', { href: `#/t/${state.me.provider.id}/kb/${f.link.kb}` }, `Knowledge base: ${f.where}`));
-    elseBox.replaceChildren(d.elsewhere.length ? h('div', { class: 'card' },
-      h('h3', { style: 'margin:0 0 4px' }, `Attached elsewhere (${d.elsewhere.length})`),
-      h('div', { class: 'sub', style: 'margin-bottom:10px' }, `Files on ${t.name}'s tickets, IT documentation and knowledge base articles. Manage them where they are attached.`),
-      other.length ? h('table', { class: 'fl-table' }, h('tbody', {}, other.map((f) => h('tr', {},
-        h('td', { style: 'width:30px;font-size:20px' }, f.image ? '🖼️' : kbFileIcon(f.name)),
-        h('td', {}, h('a', { href: f.link.url, download: f.name, class: 'name' }, f.name), h('div', { class: 'sub' }, from(f))),
-        h('td', { class: 'sub' }, fmtBytes(f.size)), h('td', { class: 'sub' }, `${f.by} · ${ago(f.at)}`))))) : h('div', { class: 'sub' }, 'Nothing matches.')) : null);
+      searching ? h('h3', { style: 'margin:0 0 12px' }, `Found ${own.length}`) : crumbs,
+      subs.length ? h('div', { class: 'fl-folders' }, subs.map((x) => h('button', { class: 'fl-folder', onclick: () => open(x.id), title: `Open ${x.name}` }, h('span', { class: 'fl-folder-ico' }, '📁'), h('span', {}, h('b', {}, x.name), h('div', { class: 'sub' }, `${count(x.id)} item${count(x.id) === 1 ? '' : 's'}`))))) : null,
+      empty ? (searching ? h('div', { class: 'sub' }, 'Nothing matches.')
+        : h('div', { class: 'fl-empty', onclick: () => pick.click() }, h('div', { style: 'font-size:28px' }, '📁'), h('b', {}, cur ? `${byId.get(cur).name} is empty` : 'No attachments yet'), h('div', { class: 'sub' }, 'Drag files here or click to upload: pictures, PDFs, Word and Excel files.'))) : null,
+      pics.length ? h('div', { class: 'fl-grid' }, pics.map((f) => h('figure', { class: 'fl-pic' },
+        h('a', { href: url(f, true), target: '_blank', rel: 'noopener', title: 'Open full size' }, h('img', { src: url(f, true), alt: f.name, loading: 'lazy' })),
+        h('figcaption', {}, h('div', { class: 'name', title: f.name }, f.name), f.note ? h('div', { class: 'sub' }, f.note) : null, where(f), h('div', { class: 'row', style: 'justify-content:space-between' }, h('span', { class: 'sub' }, `${fmtBytes(f.size)} · ${ago(f.at)}`), act(f)))))) : null,
+      rest.length ? h('table', { class: 'fl-table' }, h('tbody', {}, rest.map((f) => h('tr', {},
+        h('td', { style: 'width:30px;font-size:20px' }, kbFileIcon(f.name)),
+        h('td', {}, h('a', { href: url(f), download: f.name, class: 'name' }, f.name), f.note ? h('div', { class: 'sub' }, f.note) : null, where(f)),
+        h('td', { class: 'sub' }, fmtBytes(f.size)), h('td', { class: 'sub' }, `${f.by} · ${ago(f.at)}`), h('td', { style: 'text-align:right;white-space:nowrap' }, act(f)))))) : null));
   };
   let timer;
   q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(draw, 200); });
   kind.addEventListener('change', draw);
   draw();
 }
-function fileEditModal(t, f) {
+function fileEditModal(t, f, folders = []) {
   const err = h('div');
   const name = h('input', { type: 'text', value: f.name, maxlength: 200 });
   const note = h('input', { type: 'text', value: f.note || '', maxlength: 300, placeholder: 'e.g. Signed service agreement 2026' });
+  const byId = new Map(folders.map((x) => [x.id, x]));
+  const label = (x) => { const p = []; for (let y = x; y; y = byId.get(y.parentId)) p.unshift(y.name); return p.join(' › '); };
+  const where = h('select', {}, h('option', { value: '' }, 'All attachments (no folder)'), folders.map((x) => [label(x), x]).sort((a, b) => a[0].localeCompare(b[0])).map(([l, x]) => h('option', { value: x.id, selected: f.folderId === x.id }, `📁 ${l}`)));
   openModal('Edit attachment', err, h('div', { class: 'field' }, h('label', {}, 'Name'), name), h('div', { class: 'field' }, h('label', {}, 'Note'), note),
+    folders.length ? h('div', { class: 'field' }, h('label', {}, 'Folder'), where) : null,
     h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: action(async () => {
-      await api('PATCH', `/api/t/${t.id}/files/${f.id}`, { name: name.value, note: note.value }); closeModal(); toast('Saved'); render();
+      await api('PATCH', `/api/t/${t.id}/files/${f.id}`, { name: name.value, note: note.value, ...(folders.length ? { folderId: where.value || null } : {}) }); closeModal(); toast('Saved'); render();
     }, err) }, 'Save')));
 }
 
@@ -5876,7 +5903,8 @@ function vaultEditModal(it, defScope, folders = []) {
     h('div', { class: 'field' }, h('label', {}, 'One-time code (2FA) key ', loadBtn('show current', 'totpKey', totpIn)), totpIn),
     h('div', { class: 'field' }, h('label', {}, 'Secure notes ', loadBtn('show current', 'notes', notes)), notes),
     h('div', { class: 'field' }, h('label', {}, 'Tags'), tags),
-    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: save }, 'Save'), h('button', { onclick: closeModal }, 'Cancel')));
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: save }, 'Save'), h('button', { onclick: closeModal }, 'Cancel'),
+      it ? h('button', { class: 'danger', style: 'margin-left:auto', onclick: action(async () => { if (!confirm(`Delete “${it.name}” from the vault? This can’t be undone.`)) return; await api('DELETE', `/api/vault/${it.id}`); closeModal(); toast('Deleted'); render(); }, err) }, 'Delete') : null));
   setTimeout(() => name.focus(), 0);
 }
 
@@ -7525,8 +7553,8 @@ async function devSoftwareTab(body, t, n, admin, which) {
 const devConsoleShell = {};
 async function devConsoleTab(body, t, n, admin) {
   const win = /windows/i.test(n.os || '');
-  const shell = win ? (devConsoleShell[n.id] === 'cmd' ? 'cmd' : 'powershell') : 'bash';
-  if (win) body.append(h('div', { class: 'seg', style: 'margin-bottom:12px' }, [['powershell', 'PowerShell'], ['cmd', 'CMD']].map(([k, l]) => h('button', { class: shell === k ? 'on' : '', onclick: () => { devConsoleShell[n.id] = k; render(); } }, l))));
+  const shell = win ? (devConsoleShell[n.id] === 'powershell' ? 'powershell' : 'cmd') : 'bash';
+  if (win) body.append(h('div', { class: 'seg', style: 'margin-bottom:12px' }, [['cmd', 'Command Prompt'], ['powershell', 'PowerShell']].map(([k, l]) => h('button', { class: shell === k ? 'on' : '', onclick: () => { devConsoleShell[n.id] = k; render(); } }, l))));
   return devConsole(body, t, n, admin, shell);
 }
 
@@ -7550,6 +7578,8 @@ async function devOverview(body, t, n, admin) {
   const pn = d.patches ? d.patches.os + d.patches.apps : null;
   const rows = [
     ['Machine name', h('span', { class: 'mono' }, d.machineName || '—'), d.machineName && d.machineName !== d.name ? h('div', { class: 'sub' }, `Shown here as ${d.name}`) : null],
+    ['Patches', pn === null ? h('span', { class: 'sub' }, 'Not scanned') : pn ? h('a', { href: '#', title: 'See the updates, select all or some, and install', onclick: (e) => { e.preventDefault(); action(() => patchDeviceModal({ id: n.id, tenantId: t.id }))(); } }, h('span', { class: `chip ${d.patches.urgent ? 'bad' : 'warn'}` }, `${pn} update${pn === 1 ? '' : 's'} available`), d.patches.urgent ? h('span', { class: 'sub' }, ` ${d.patches.urgent} security/critical`) : null) : h('span', { class: 'chip ok' }, 'Up to date')],
+    ['Restart pending', d.rebootPending ? h('span', { class: 'chip warn' }, 'Yes') : h('span', { class: 'sub' }, 'No')],
     ['Domain', d.domain ? (d.domain.joined ? h('span', {}, d.domain.name, h('span', { class: 'chip ok', style: 'margin-left:6px' }, 'joined')) : d.domain.name ? h('span', {}, d.domain.name, h('span', { class: 'sub' }, /windows/i.test(d.os) ? ' (workgroup)' : '')) : h('span', { class: 'sub' }, 'Not in a domain')) : h('span', { class: 'sub', title: newAgent }, d.managed ? 'Not reported yet' : '—')],
     ['Public IP', d.publicIp ? h('span', { class: 'mono' }, d.publicIp) : h('span', { class: 'sub' }, '—')],
     ['Private IP', d.privateIps.length ? h('span', { class: 'mono' }, d.privateIps.join(', ')) : h('span', { class: 'sub' }, '—')],
@@ -7560,8 +7590,6 @@ async function devOverview(body, t, n, admin) {
     ['Operating system', d.os || '—'],
     ['Agent version', d.agentVersion ? h('span', { class: 'mono' }, d.agentVersion) : h('span', { class: 'sub' }, d.managed ? '?' : 'No agent (static config)')],
     ['Date added', when(d.createdAt)],
-    ['Patches', pn === null ? h('span', { class: 'sub' }, 'Not scanned') : pn ? h('a', { href: `#/t/${t.id}/patches` }, h('span', { class: `chip ${d.patches.urgent ? 'bad' : 'warn'}` }, `${pn} waiting`), d.patches.urgent ? h('span', { class: 'sub' }, ` ${d.patches.urgent} security/critical`) : null) : h('span', { class: 'chip ok' }, 'Up to date')],
-    ['Restart pending', d.rebootPending ? h('span', { class: 'chip warn' }, 'Yes') : h('span', { class: 'sub' }, 'No')],
   ];
   const details = h('div', { class: 'card' }, h('h3', {}, 'Details'), h('dl', { class: 'dev-dl' }, rows.flatMap(([k, v, extra]) => [h('dt', {}, k), h('dd', {}, v, extra || null)])));
   // Alerts
