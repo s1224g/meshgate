@@ -1384,6 +1384,43 @@ CREATE TABLE IF NOT EXISTS screen_node_mode (
   node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
   mode TEXT NOT NULL
 );
+-- Products and expenses: a catalog, and items added to tickets (billed with the month they were added).
+CREATE TABLE IF NOT EXISTS products (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'product',
+  sku TEXT NOT NULL DEFAULT '',
+  price REAL NOT NULL DEFAULT 0,
+  cost REAL,
+  taxable INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ticket_items (
+  id TEXT PRIMARY KEY,
+  ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  tenant_id TEXT NOT NULL,
+  product_id TEXT,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'product',
+  quantity REAL NOT NULL DEFAULT 1,
+  price REAL NOT NULL DEFAULT 0,
+  cost REAL,
+  taxable INTEGER NOT NULL DEFAULT 1,
+  billable INTEGER NOT NULL DEFAULT 1,
+  note TEXT NOT NULL DEFAULT '',
+  added_by TEXT NOT NULL DEFAULT '',
+  added_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ticket_items_bill ON ticket_items(tenant_id, added_at);
+-- Sales tax: a customer that's exempt, or has its own rate.
+CREATE TABLE IF NOT EXISTS customer_tax (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  exempt INTEGER NOT NULL DEFAULT 0,
+  rate REAL
+);
 `;
 
 function open(file) {
