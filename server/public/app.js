@@ -129,7 +129,7 @@ async function render() {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
     state.routeArg2 = m[4] || null;
-    const pages = { admin: adminHomePage, signin: signinPage, files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
+    const pages = { admin: adminHomePage, signin: signinPage, ticketsettings: ticketSettingsPage, files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -318,7 +318,7 @@ const ROLE_HELP = {
   customer: { owner: 'Manages the organization: contacts, devices and settings', admin: 'Manages the organization: contacts, devices and settings', member: 'Their own devices and tickets' },
 };
 const userTypeLabel = (t) => (state.me.user.sysadmin ? 'System Administrator' : state.me.user.type === 'technician' ? 'Technician' : t ? roleName(t.role, t.isProvider) : '');
-const MAIN_PAGES = new Set(['admin', 'signin', 'eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['admin', 'signin', 'ticketsettings', 'eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -761,7 +761,7 @@ async function searchPalette() {
   const pages = [
     ['Dashboard', 'dashboard'], ['Tickets', 'tickets'], ['New ticket', 'newticket'], ['Help Desk', 'helpdesk'], ['Alerts', 'alerts'], ['Customers', 'customers'], ['Devices', 'devices'],
     ['Scripts', 'automation'], ['Patch Management', 'patches'], ['Software', 'software'], ['IT Documentation', 'docs'], ['Knowledge Base', 'kb'], ['Passwords', 'vault'], ['Assets', 'assets'], ['Inventory', 'inventory'], ['Reports', 'reports'],
-    ['Admin (all settings)', 'admin'], ['Auth keys', 'keys'], ['Audit log', 'audit'], ...(isSysAdmin() ? [['Security & sign-in', 'signin'], ['Team', 'users'], ['Billing', 'billing'], ['SLAs & Contracts', 'contracts'], ['Settings', 'settings'], ['Import from Atera', 'atera']] : []),
+    ['Admin (all settings)', 'admin'], ['Ticket settings', 'ticketsettings'], ['Quick replies', 'ticketsettings'], ['Auth keys', 'keys'], ['Audit log', 'audit'], ...(isSysAdmin() ? [['Security & sign-in', 'signin'], ['Team', 'users'], ['Billing', 'billing'], ['SLAs & Contracts', 'contracts'], ['Settings', 'settings'], ['Import from Atera', 'atera']] : []),
   ].map(([label, p]) => ({ kind: 'Pages', label, sub: '', href: `#/t/${prov}/${p}` }));
   if (!searchCache || Date.now() - searchCache.at > 60_000) {
     list.replaceChildren(h('div', { class: 'pal-empty' }, 'Loading…'));
@@ -805,9 +805,9 @@ function staffNav(t, tid, page, framed) {
   if (t.isProvider) state.navCounts = { tickets: t.stats.tickets, alerts: t.stats.allAlerts };
   const s = state.navCounts || {};
   const sub = (p, label) => h('a', { href: `#/t/${prov}/${p}`, class: page === p && tid === prov ? 'on' : '' }, label);
-  const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, sub('admin', 'All admin settings'), sub('automation', 'Automation'), sub('software', 'Software'), isSysAdmin() ? sub('users', 'Team') : null, isSysAdmin() ? sub('billing', 'Billing') : null, isSysAdmin() ? sub('contracts', 'SLAs & Contracts') : null, isSysAdmin() ? sub('signin', 'Security & sign-in') : null, sub('keys', 'Auth keys'), sub('audit', 'Audit log'), isSysAdmin() ? sub('settings', 'Settings') : null, isSysAdmin() ? sub('atera', 'Import from Atera') : null);
+  const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, sub('admin', 'All admin settings'), sub('automation', 'Automation'), sub('software', 'Software'), isSysAdmin() ? sub('users', 'Team') : null, isSysAdmin() ? sub('billing', 'Billing') : null, isSysAdmin() ? sub('contracts', 'SLAs & Contracts') : null, sub('ticketsettings', 'Ticket settings'), isSysAdmin() ? sub('signin', 'Security & sign-in') : null, sub('keys', 'Auth keys'), sub('audit', 'Audit log'), isSysAdmin() ? sub('settings', 'Settings') : null, isSysAdmin() ? sub('atera', 'Import from Atera') : null);
   if (sectionOf(page) === 'automation' && tid === prov) for (const a of adminSub.querySelectorAll('a')) if (a.getAttribute('href').endsWith('/automation')) a.classList.add('on');
-  const adminHead = h('button', { type: 'button', class: `item grp ${!framed && tid === prov && ['admin', 'signin', 'users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera', 'automation', 'eventscan', 'software'].includes(page) ? 'on' : ''}`, onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
+  const adminHead = h('button', { type: 'button', class: `item grp ${!framed && tid === prov && ['admin', 'signin', 'ticketsettings', 'users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera', 'automation', 'eventscan', 'software'].includes(page) ? 'on' : ''}`, onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
     icon('admin'), h('span', { class: 'lbl' }, 'Admin'), icon('chevron', 'ico chev up'));
   document.addEventListener('click', (e) => { if (!adminSub.contains(e.target) && !adminHead.contains(e.target)) { adminSub.style.display = 'none'; adminHead.classList.remove('open'); } });
   return h('nav', { class: 'nav' },
@@ -3580,6 +3580,7 @@ async function loadTicketStatuses() {
     ['active', 'All Active Tickets', { statuses: ACTIVE_ST }],
     ['mine', 'My Tickets', { statuses: ACTIVE_ST, techs: ['me'] }],
     ['unassigned', 'Unassigned', { statuses: ACTIVE_ST, techs: ['none'] }],
+  ['mygroups', 'My Groups', { statuses: ACTIVE_ST, groups: ['@mine'] }],
     ['unread', 'Unread', { statuses: ACTIVE_ST, read: 'unread' }],
     ['waiting', T_STATUS.waiting || 'Waiting on Customer', { statuses: ['waiting'] }],
     ...d.statuses.filter((x) => !x.builtin && ['open', 'in_progress', 'waiting'].includes(x.base)).map((x) => [x.key, x.label, { statuses: [x.key] }]),
@@ -3728,7 +3729,7 @@ async function ticketsPage(main, t) {
     if (f.priorities?.length && !f.priorities.includes(x.priority)) return false;
     if (f.customers?.length && !f.customers.includes(x.tenantId)) return false;
     if (f.types?.length && !f.types.includes(x.type)) return false;
-    if (f.groups?.length && !f.groups.includes(x.group)) return false;
+    if (f.groups?.length && !f.groups.some((g) => (g === '@mine' ? (d.myGroups || []).includes(x.group) : g === x.group))) return false;
     if (f.techs?.length && !f.techs.some((k) => (k === 'me' ? x.assigneeId === me : k === 'none' ? !x.assigneeId : x.assigneeId === k))) return false;
     if (f.read === 'unread' && !x.unread) return false;
     if (f.read === 'read' && x.unread) return false;
@@ -3929,6 +3930,7 @@ function richEditor(placeholder, opts = {}) {
   sync();
   const el = h('div', { class: 'rte' }, ed, bar);
   return { el, ed, value: () => editorToMd(ed), clear: () => { ed.replaceChildren(); sync(); },
+    insert: (md) => { const nodes = [...mdView(md).childNodes].map((n) => (n.classList?.contains('md-gap') ? h('div', {}, h('br')) : n)); if (ed.textContent.trim()) ed.append(h('div', {}, h('br'))); ed.append(...nodes); sync(); ed.focus(); const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false); const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r); },
     // Pictures pasted into the text that are still in the article, by their placeholder number.
     pendingImages: () => [...ed.querySelectorAll('img[data-pending]')].map((i) => [+i.dataset.pending, pending[+i.dataset.pending]]).filter(([, f]) => f) };
 }
@@ -4176,8 +4178,9 @@ async function ticketPage(main, t) {
     h('button', { class: `tkp-mode ${!internal ? 'on' : ''}`, onclick: () => { internal = false; drawModes(); } }, 'Public reply'),
     d.tech ? h('button', { class: `tkp-mode ${internal ? 'on' : ''}`, onclick: () => { internal = true; drawModes(); } }, 'Internal note') : null].filter(Boolean));
   drawModes();
+  const quickBtn = d.tech ? h('button', { class: 'sm', type: 'button', title: 'Insert a saved reply', onclick: (e) => { e.stopPropagation(); quickReplyMenu(quickBtn, (text) => reply.insert(fillQuick(text, d))); } }, 'Quick reply ▾') : null;
   const replyBox = h('div', { class: 'tkp-reply' }, modeBtns, reply.el,
-    h('div', { class: 'row', style: 'justify-content:space-between;margin-top:8px' }, replyFiles.el,
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-top:8px' }, h('div', { class: 'row' }, replyFiles.el, quickBtn),
       h('div', { class: 'row' },
         h('button', { class: 'primary', onclick: action(async () => {
           const text = reply.value();
@@ -9383,7 +9386,7 @@ function adminGroups() {
     ]],
     ['users', 'Users and security', 'lock', [
       ['Technicians', 'SBS staff: add, remove, set their role.', sys ? P('users') : null],
-      ['Technician groups', 'Groups with members, for assigning tickets to a team.', soon()],
+      ['Technician groups', 'Groups with members: unassigned tickets in a group tell its members.', P('ticketsettings', null, 'groups')],
       ['Access roles', 'Your own roles, like "Tier 1: tickets and remote, no scripts".', soon('Planned')],
       ['Security and authentication', 'Two-step sign-in, lockout after wrong passwords, how long a sign-in lasts.', sys ? P('signin') : null],
       ['Audit log', 'Who did what, and when.', P('audit')],
@@ -9405,10 +9408,10 @@ function adminGroups() {
     ['ticketing', 'Support and ticketing', 'tickets', [
       ['Email settings', 'Ticket email in and out (Postmark).', sys ? P('settings', 'Ticket email') : null],
       ['Ticket automation rules', 'When a ticket matches, assign it, set priority or status, add a note.', P('automation', null, 'ticketrules')],
-      ['Ticket settings', 'Statuses and what customer Members may do.', sys ? P('settings', 'Ticket statuses') : null],
+      ['Ticket settings', 'Default priority, auto-close, statuses, what customer Members may do.', P('ticketsettings', null, 'general')],
       ['Ticket forms', 'Custom forms like "New employee setup".', soon('Later')],
-      ['Email templates', 'The wording, logo and signature of ticket emails.', soon()],
-      ['Quick Reply templates', 'Saved replies to drop into a ticket.', soon()],
+      ['Email templates', 'The wording, logo and signature of ticket emails.', sys ? P('ticketsettings', null, 'email') : null],
+      ['Quick Reply templates', 'Saved replies to drop into a ticket.', P('ticketsettings', null, 'quick')],
       ['Calendar integration', 'Scheduled tickets on your Microsoft 365 calendar.', soon('Later')],
       ['WhatsApp settings', 'Tickets by WhatsApp.', soon('Later')],
     ]],
@@ -9440,6 +9443,7 @@ function adminOpen(it) {
   if (to.soon) return;
   if (to.fn) return to.fn();
   if (to.tab && to.page === 'automation') autoUI.tab = to.tab;
+  if (to.tab && to.page === 'ticketsettings') tsUI.tab = to.tab;
   if (to.card) sessionStorage.setItem('scrollToCard', to.card);
   go(`#/t/${state.me.provider.id}/${to.page}`);
 }
@@ -9505,4 +9509,175 @@ async function signinPage(main) {
             if (!confirm(`Reset two-step sign-in for ${p.email}? They'll be signed out and must set it up again${s.require !== 'off' ? ' next time' : ' if they want it'}.`)) return;
             await api('POST', `/api/platform/security/${p.id}/reset-mfa`); toast('Reset'); render();
           }) }, 'Reset') : null))))))));
+}
+
+
+// ---------- Quick Reply templates (in the ticket reply box) ----------
+let quickCache = null;
+function fillQuick(text, d) {
+  const k = d.ticket || {};
+  const req = k.requester?.name || k.requesterName || '';
+  const vars = { requester: req, requester_first: (req.split(/\s+/)[0] || 'there'), customer: k.customer || k.tenantName || '', number: k.number, subject: k.subject, me: state.me.user.name || state.me.user.email, me_first: (state.me.user.name || '').split(/\s+/)[0] || '' };
+  return String(text).replace(/\{(\w+)\}/g, (m, x) => (x in vars ? String(vars[x] ?? '') : m));
+}
+async function quickReplyMenu(btn, use) {
+  document.querySelector('.qr-menu')?.remove();
+  quickCache = (await api('GET', '/api/quick-replies')).replies;
+  const q = h('input', { type: 'search', placeholder: 'Search replies', style: 'margin-bottom:6px' });
+  const list = h('div', { class: 'qr-list' });
+  const box = h('div', { class: 'qr-menu tb-menu', onclick: (e) => e.stopPropagation() }, q, list,
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-top:6px;border-top:1px solid var(--line);padding-top:6px' },
+      h('button', { class: 'sm', onclick: () => { box.remove(); quickReplyModal(null); } }, '+ New'),
+      h('button', { class: 'sm', onclick: () => { box.remove(); tsUI.tab = 'quick'; go(`#/t/${state.me.provider.id}/ticketsettings`); } }, 'Manage')));
+  const draw = () => {
+    const w = q.value.toLowerCase();
+    const items = quickCache.filter((r) => !w || `${r.title} ${r.body}`.toLowerCase().includes(w));
+    list.replaceChildren(...(items.length ? items.map((r) => h('button', { type: 'button', class: 'tb-mi', onclick: () => { box.remove(); use(r.body); } },
+      h('span', {}, r.title, r.shared ? null : h('span', { class: 'chip', style: 'margin-left:6px;font-size:11px' }, 'Mine')), h('span', { class: 'sub' }, r.body.replace(/\s+/g, ' ').slice(0, 80)))) : [h('div', { class: 'sub', style: 'padding:8px' }, quickCache.length ? 'No match.' : 'No saved replies yet. Click + New.')]));
+  };
+  q.addEventListener('input', draw);
+  draw();
+  const r = btn.getBoundingClientRect();
+  const up = r.top > innerHeight / 2;
+  Object.assign(box.style, { position: 'fixed', right: 'auto', left: `${Math.max(8, Math.min(r.left, innerWidth - 380))}px`, width: '360px', display: '',
+    top: up ? 'auto' : `${r.bottom + 6}px`, bottom: up ? `${innerHeight - r.top + 6}px` : 'auto', maxHeight: `${Math.max(200, (up ? r.top : innerHeight - r.bottom) - 20)}px` });
+  document.body.append(box);
+  setTimeout(() => document.addEventListener('click', () => box.remove(), { once: true }), 0);
+  q.focus();
+}
+function quickReplyModal(r, after) {
+  const err = h('div');
+  const title = h('input', { type: 'text', value: r?.title || '', placeholder: 'e.g. Please restart' });
+  const body = h('textarea', { rows: 8, placeholder: 'Hi {requester_first},\n\nPlease restart your computer and let us know if the problem comes back.\n\nThanks,\n{me_first}' }, r?.body || '');
+  const shared = h('input', { type: 'checkbox', checked: r ? r.shared : true });
+  openModal(r ? 'Edit quick reply' : 'New quick reply', err,
+    h('div', { class: 'field' }, h('label', {}, 'Name'), title),
+    h('div', { class: 'field' }, h('label', {}, 'Reply'), body,
+      h('div', { class: 'hint' }, 'Filled in when you use it: {requester_first} {requester} {customer} {number} {subject} {me_first} {me}')),
+    h('label', { class: 'check' }, shared, h('span', {}, 'Shared with every technician', h('div', { class: 'hint' }, 'Unticked: only you see it.'))),
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-top:12px' },
+      r && r.canEdit ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete "${r.title}"?`)) return; await api('DELETE', `/api/quick-replies/${r.id}`); closeModal(); toast('Deleted'); (after || render)(); }, err) }, 'Delete') : h('span'),
+      h('div', { class: 'row' }, h('button', { onclick: closeModal }, 'Cancel'),
+        h('button', { class: 'primary', onclick: action(async () => {
+          await api(r ? 'PATCH' : 'POST', r ? `/api/quick-replies/${r.id}` : '/api/quick-replies', { title: title.value, body: body.value, shared: shared.checked });
+          closeModal(); toast(r ? 'Saved' : 'Quick reply added'); (after || (() => {}))();
+        }, err) }, r ? 'Save' : 'Add'))));
+  title.focus();
+}
+
+// ---------- Admin → Ticket settings ----------
+const tsUI = { tab: 'general' };
+async function ticketSettingsPage(main) {
+  const sys = isSysAdmin();
+  main.append(header('Ticket settings', 'How tickets behave: defaults, auto-close, technician groups, saved replies, the emails customers get, and statuses.'));
+  const TABS = [['general', 'General'], ['groups', 'Technician groups'], ['quick', 'Quick replies'], ...(sys ? [['email', 'Email templates'], ['statuses', 'Statuses'], ['members', 'Customer Members']] : [])];
+  if (!TABS.some(([k]) => k === tsUI.tab)) tsUI.tab = 'general';
+  main.append(h('div', { class: 'bk-tabs', style: 'margin-bottom:14px' }, TABS.map(([k, l]) => h('button', { class: `bk-tab ${tsUI.tab === k ? 'on' : ''}`, onclick: () => { tsUI.tab = k; render(); } }, l))));
+  if (tsUI.tab === 'general') return tsGeneral(main);
+  if (tsUI.tab === 'groups') return tsGroups(main);
+  if (tsUI.tab === 'quick') return tsQuick(main);
+  if (tsUI.tab === 'email') return tsEmail(main);
+  if (tsUI.tab === 'statuses') return ticketStatusesCard(main);
+  if (tsUI.tab === 'members') return memberRightsCard(main);
+}
+async function tsGeneral(main) {
+  const { settings: s, canEdit } = await api('GET', '/api/ticket-settings');
+  const err = h('div');
+  const prio = h('select', { style: 'width:auto', disabled: !canEdit }, ['low', 'normal', 'high', 'urgent'].map((p) => h('option', { value: p, selected: s.defaultPriority === p }, p[0].toUpperCase() + p.slice(1))));
+  const days = h('input', { type: 'number', min: 0, max: 365, value: s.autoCloseDays, style: 'width:90px', disabled: !canEdit });
+  const notify = h('input', { type: 'checkbox', checked: s.notifyGroup, disabled: !canEdit });
+  main.append(h('div', { class: 'card', style: 'max-width:760px' }, h('h2', {}, 'General'), err,
+    h('div', { class: 'field' }, h('label', {}, 'Default priority for new tickets'), prio, h('div', { class: 'hint' }, 'Used when whoever opens the ticket (a customer, an email, the tray icon) doesn\'t choose one. Ticket rules can still change it.')),
+    h('div', { class: 'field' }, h('label', {}, 'Auto-close'), h('div', { class: 'row' }, 'Close resolved tickets after', days, 'days'),
+      h('div', { class: 'hint' }, '0 = never. A customer reply reopens a resolved ticket; on a closed ticket the reply is added but it stays closed. Checked every 15 minutes.')),
+    h('label', { class: 'check' }, notify, h('span', {}, 'Tell a technician group about tickets put in it with nobody assigned', h('div', { class: 'hint' }, 'The bell for each member, plus email when ticket email is on. Set members on the Technician groups tab.'))),
+    canEdit ? h('button', { class: 'primary', style: 'margin-top:10px', onclick: action(async () => {
+      await api('PUT', '/api/ticket-settings', { defaultPriority: prio.value, autoCloseDays: +days.value, notifyGroup: notify.checked });
+      toast('Saved');
+    }, err) }, 'Save') : h('p', { class: 'sub' }, 'Only a System Administrator can change these.')));
+}
+async function tsGroups(main) {
+  const d = await api('GET', '/api/ticket-groups');
+  const err = h('div');
+  const rows = d.groups.map((g) => ({ name: g.name, was: g.name, members: new Set(g.members), active: g.active }));
+  const wrap = h('div');
+  const draw = () => wrap.replaceChildren(h('div', { class: 'tablewrap' }, h('table', {},
+    h('thead', {}, h('tr', {}, h('th', {}, 'Group'), h('th', {}, 'Members'), h('th', {}, 'Open tickets'), h('th', {}, ''))),
+    h('tbody', {}, rows.map((g, i) => h('tr', {},
+      h('td', { style: 'width:220px' }, d.canEdit ? h('input', { type: 'text', value: g.name, oninput: (e) => { g.name = e.target.value; } }) : h('b', {}, g.name)),
+      h('td', {}, h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px 14px' }, d.technicians.map((tch) => h('label', { class: 'row', style: 'gap:5px;font-weight:normal' },
+        h('input', { type: 'checkbox', checked: g.members.has(tch.id), disabled: !d.canEdit, onchange: (e) => { if (e.target.checked) g.members.add(tch.id); else g.members.delete(tch.id); } }), tch.name)))),
+      h('td', { class: 'sub' }, String(g.active || 0)),
+      h('td', { style: 'text-align:right' }, d.canEdit ? h('button', { class: 'sm', title: 'Remove the group (its tickets keep no group)', onclick: () => { if (g.active && !confirm(`${g.name} has ${g.active} open ticket(s). Remove the group anyway?`)) return; rows.splice(i, 1); draw(); } }, '✕') : null)))))));
+  draw();
+  main.append(h('div', { class: 'card' }, h('h2', {}, 'Technician groups'), err,
+    h('p', { class: 'muted small' }, `Put a ticket in a group (on the ticket, or with a ticket rule) and, while nobody is assigned, every member is told. Each technician also gets a "My Groups" view in Tickets. You're in: ${d.mine.length ? d.mine.join(', ') : 'no groups'}.`),
+    wrap,
+    d.canEdit ? h('div', { class: 'row', style: 'justify-content:space-between;margin-top:10px' },
+      h('button', { onclick: () => { rows.push({ name: '', was: null, members: new Set(), active: 0 }); draw(); wrap.querySelector('tr:last-child input')?.focus(); } }, '+ Add group'),
+      h('button', { class: 'primary', onclick: action(async () => {
+        await api('PUT', '/api/ticket-groups', { groups: rows.map((g) => ({ name: g.name.trim(), was: g.was, members: [...g.members] })) });
+        toast('Groups saved'); render();
+      }, err) }, 'Save groups')) : h('p', { class: 'sub' }, 'Only a System Administrator can change groups.')));
+}
+async function tsQuick(main) {
+  const { replies } = await api('GET', '/api/quick-replies');
+  main.append(h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('h2', {}, 'Quick replies'), h('button', { class: 'primary', onclick: () => quickReplyModal(null, render) }, '+ New quick reply')),
+    h('p', { class: 'muted small' }, 'Saved replies for tickets: in a ticket, click Quick reply ▾ under the message box. Shared ones are for every technician; the rest are only yours.'),
+    replies.length ? h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Reply', 'Who sees it', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, replies.map((r) => h('tr', {},
+        h('td', {}, r.canEdit ? h('button', { class: 'bk-namelink', onclick: () => quickReplyModal(r, render) }, r.title) : r.title),
+        h('td', { class: 'sub', style: 'max-width:520px' }, r.body.replace(/\s+/g, ' ').slice(0, 140)),
+        h('td', { class: 'sub' }, r.shared ? `Everyone · by ${r.owner || 'someone'}` : 'Only you'),
+        h('td', { style: 'text-align:right' }, r.canEdit ? h('button', { class: 'sm', onclick: () => quickReplyModal(r, render) }, 'Edit') : null))))))
+      : h('div', { class: 'empty' }, 'No quick replies yet.')));
+}
+async function tsEmail(main) {
+  const d = await api('GET', '/api/platform/email/templates');
+  const t = structuredClone(d.templates);
+  const err = h('div');
+  const KINDS = [['created', 'New ticket received', 'To the customer, when their ticket is opened.'], ['reply', 'Technician replied', 'To the customer, for each public reply.'],
+    ['resolved', 'Ticket resolved', 'To the customer, when a technician resolves it.'], ['toTech', 'Customer replied', 'To the assigned technician.']];
+  let kind = 'created';
+  const subj = h('input', { type: 'text' });
+  const body = h('textarea', { rows: 9 });
+  const sig = h('textarea', { rows: 4, placeholder: 'e.g.\nSmall Business Solutions\n804-555-0100 · support@sbsva.com' }, t.signature || '');
+  const logo = h('input', { type: 'checkbox', checked: !!t.logo });
+  const tabs = h('div', { class: 'bk-tabs', style: 'margin:4px 0 10px' });
+  const desc = h('div', { class: 'hint', style: 'margin-bottom:8px' });
+  const prev = h('div', { class: 'em-prev' });
+  const keep = () => { t[kind] = { subject: subj.value, body: body.value }; t.signature = sig.value; t.logo = logo.checked; };
+  const load = () => {
+    subj.value = t[kind].subject; body.value = t[kind].body; desc.textContent = KINDS.find((k) => k[0] === kind)[2];
+    tabs.replaceChildren(...KINDS.map(([k, l]) => h('button', { class: `bk-tab ${kind === k ? 'on' : ''}`, onclick: () => { keep(); kind = k; load(); preview(); } }, l)));
+  };
+  let pt = null;
+  const preview = () => { clearTimeout(pt); pt = setTimeout(async () => {
+    keep();
+    try {
+      const r = await api('POST', '/api/platform/email/templates/preview', { kind, templates: t });
+      const frame = h('iframe', { sandbox: '', style: 'width:100%;height:520px;border:0;background:#f5f7fa;border-radius:8px' });
+      frame.srcdoc = r.html || `<pre style="font-family:Segoe UI,Arial,sans-serif;white-space:pre-wrap;padding:18px;margin:0">${r.text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</pre>`;
+      prev.replaceChildren(h('div', { class: 'sub', style: 'margin-bottom:6px' }, h('b', {}, 'Subject: '), r.subject), frame);
+    } catch (e) { prev.replaceChildren(h('div', { class: 'err' }, e.message)); }
+  }, 250); };
+  for (const el of [subj, body, sig]) el.addEventListener('input', preview);
+  logo.addEventListener('change', preview);
+  load();
+  main.append(
+    d.configured ? null : h('div', { class: 'secret' }, 'Ticket email isn\'t switched on yet (Admin → Settings → Ticket email). You can still set up the templates now.'),
+    h('div', { class: 'em-grid' },
+      h('div', { class: 'card' }, h('h2', {}, 'Email templates'), err, tabs, desc,
+        h('div', { class: 'field' }, h('label', {}, 'Subject'), subj, h('div', { class: 'hint' }, '[#number] is added if you leave it out: it\'s how replies find their ticket.')),
+        h('div', { class: 'field' }, h('label', {}, 'Message'), body,
+          h('div', { class: 'hint' }, `Filled in for each ticket: ${d.vars.map((v) => `{${v}}`).join(' ')}`)),
+        h('div', { class: 'field' }, h('label', {}, 'Signature (emails to customers)'), sig),
+        h('label', { class: 'check' }, logo, h('span', {}, 'Logo at the top', h('div', { class: 'hint' }, d.hasOwnLogo ? 'Your organization\'s logo (Customers → SBS → logo).' : 'The SBS Beacon logo. To use your own, upload a logo for your organization.'))),
+        h('div', { class: 'row', style: 'justify-content:space-between;margin-top:12px' },
+          h('button', { onclick: action(async () => { if (!confirm('Put every email back to the original wording, with no signature or logo?')) return; await api('PUT', '/api/platform/email/templates', { reset: true }); toast('Back to the defaults'); render(); }, err) }, 'Reset to defaults'),
+          h('div', { class: 'row' },
+            d.configured ? h('button', { onclick: action(async () => { keep(); const r = await api('POST', '/api/platform/email/templates/preview', { kind, templates: t, send: true }); toast(`Test sent to ${r.sent}`); }, err) }, 'Send me a test') : null,
+            h('button', { class: 'primary', onclick: action(async () => { keep(); await api('PUT', '/api/platform/email/templates', t); toast('Templates saved'); }, err) }, 'Save templates')))),
+      h('div', { class: 'card' }, h('h2', {}, 'Preview'), h('p', { class: 'muted small' }, 'With a sample ticket.'), prev)));
+  preview();
 }

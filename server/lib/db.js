@@ -1341,6 +1341,22 @@ CREATE TABLE IF NOT EXISTS ticket_rule_log (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ticket_rule_log_rule ON ticket_rule_log(rule_id, at);
+-- Technician groups: who is in each (the group names are in platform_settings 'ticket_groups').
+CREATE TABLE IF NOT EXISTS ticket_group_members (
+  grp TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (grp, user_id)
+);
+-- Quick Reply templates: saved replies for tickets, shared or personal.
+CREATE TABLE IF NOT EXISTS quick_replies (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  shared INTEGER NOT NULL DEFAULT 1,
+  owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `;
 
 function open(file) {

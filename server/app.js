@@ -1429,6 +1429,7 @@ function createApp(opts = {}) {
   require('./devicelive').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation });
   require('./help').install({ route, requireUser, providerRole });
   require('./notices').install({ route, db, cfg, requireUser, providerId, HttpError, bad, audit, U, sla, mailer });
+  require('./ticketsettings').install({ route, db, cfg, requireUser, providerId, providerRole, isSysAdmin, HttpError, bad, audit, U, bus, tickets, sla, mailer });
   const commander = require('./commander').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, server });
   const eventscan = require('./eventscan').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation, tickets, commander });
   require('./reportbuilder').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, ONLINE_MS });

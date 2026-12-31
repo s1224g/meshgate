@@ -1418,3 +1418,8 @@ th.sortable.on .sort-arrow { opacity: 1; }
 @media (max-width: 860px) { .adm-wrap { grid-template-columns: 1fr; } .adm-wrap > div:first-child { position: static; } }
 .flash { animation: flash 2s ease-out; }
 @keyframes flash { 0%, 30% { box-shadow: 0 0 0 3px var(--accent); } 100% { box-shadow: 0 0 0 0 transparent; } }
+.em-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1100px) { .em-grid { grid-template-columns: 1fr; } }
+.qr-menu { z-index: 50; max-height: 420px; overflow: auto; padding: 8px; }
+.qr-menu .tb-mi { display: block; width: 100%; text-align: left; }
+.qr-menu .tb-mi .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
