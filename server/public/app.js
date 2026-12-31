@@ -131,7 +131,7 @@ async function render() {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
     state.routeArg2 = m[4] || null;
-    const pages = { products: productsPage, configpolicies: configPoliciesPage, alertsettings: alertSettingsPage, remotesettings: remoteSettingsPage, admin: adminHomePage, signin: signinPage, ticketsettings: ticketSettingsPage, files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
+    const pages = { customfields: customFieldsPage, ticketforms: ticketFormsPage, products: productsPage, configpolicies: configPoliciesPage, alertsettings: alertSettingsPage, remotesettings: remoteSettingsPage, admin: adminHomePage, signin: signinPage, ticketsettings: ticketSettingsPage, files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -320,7 +320,7 @@ const ROLE_HELP = {
   customer: { owner: 'Manages the organization: contacts, devices and settings', admin: 'Manages the organization: contacts, devices and settings', member: 'Their own devices and tickets' },
 };
 const userTypeLabel = (t) => (state.me.user.sysadmin ? 'System Administrator' : state.me.user.type === 'technician' ? 'Technician' : t ? roleName(t.role, t.isProvider) : '');
-const MAIN_PAGES = new Set(['products', 'configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -763,7 +763,7 @@ async function searchPalette() {
   const pages = [
     ['Dashboard', 'dashboard'], ['Tickets', 'tickets'], ['New ticket', 'newticket'], ['Help Desk', 'helpdesk'], ['Alerts', 'alerts'], ['Customers', 'customers'], ['Devices', 'devices'],
     ['Scripts', 'automation'], ['Patch Management', 'patches'], ['Software', 'software'], ['IT Documentation', 'docs'], ['Knowledge Base', 'kb'], ['Passwords', 'vault'], ['Assets', 'assets'], ['Inventory', 'inventory'], ['Reports', 'reports'],
-    ['Admin (all settings)', 'admin'], ['Products and expenses', 'products'], ['Configuration policies', 'configpolicies'], ['Alert settings', 'alertsettings'], ...(isSysAdmin() ? [['Remote access settings', 'remotesettings']] : []), ['Ticket settings', 'ticketsettings'], ['Quick replies', 'ticketsettings'], ['Auth keys', 'keys'], ['Audit log', 'audit'], ...(isSysAdmin() ? [['Security & sign-in', 'signin'], ['Team', 'users'], ['Billing', 'billing'], ['SLAs & Contracts', 'contracts'], ['Settings', 'settings'], ['Import from Atera', 'atera']] : []),
+    ['Admin (all settings)', 'admin'], ['Custom fields', 'customfields'], ['Ticket forms', 'ticketforms'], ['Products and expenses', 'products'], ['Configuration policies', 'configpolicies'], ['Alert settings', 'alertsettings'], ...(isSysAdmin() ? [['Remote access settings', 'remotesettings']] : []), ['Ticket settings', 'ticketsettings'], ['Quick replies', 'ticketsettings'], ['Auth keys', 'keys'], ['Audit log', 'audit'], ...(isSysAdmin() ? [['Security & sign-in', 'signin'], ['Team', 'users'], ['Billing', 'billing'], ['SLAs & Contracts', 'contracts'], ['Settings', 'settings'], ['Import from Atera', 'atera']] : []),
   ].map(([label, p]) => ({ kind: 'Pages', label, sub: '', href: `#/t/${prov}/${p}` }));
   if (!searchCache || Date.now() - searchCache.at > 60_000) {
     list.replaceChildren(h('div', { class: 'pal-empty' }, 'Loading…'));
@@ -809,7 +809,7 @@ function staffNav(t, tid, page, framed) {
   const sub = (p, label) => h('a', { href: `#/t/${prov}/${p}`, class: page === p && tid === prov ? 'on' : '' }, label);
   const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, sub('admin', 'All admin settings'), sub('automation', 'Automation'), sub('software', 'Software'), isSysAdmin() ? sub('users', 'Team') : null, isSysAdmin() ? sub('billing', 'Billing') : null, isSysAdmin() ? sub('contracts', 'SLAs & Contracts') : null, sub('ticketsettings', 'Ticket settings'), sub('configpolicies', 'Configuration policies'), sub('alertsettings', 'Alert settings'), isSysAdmin() ? sub('remotesettings', 'Remote access') : null, isSysAdmin() ? sub('signin', 'Security & sign-in') : null, sub('keys', 'Auth keys'), sub('audit', 'Audit log'), isSysAdmin() ? sub('settings', 'Settings') : null, isSysAdmin() ? sub('atera', 'Import from Atera') : null);
   if (sectionOf(page) === 'automation' && tid === prov) for (const a of adminSub.querySelectorAll('a')) if (a.getAttribute('href').endsWith('/automation')) a.classList.add('on');
-  const adminHead = h('button', { type: 'button', class: `item grp ${!framed && tid === prov && ['products', 'configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera', 'automation', 'eventscan', 'software'].includes(page) ? 'on' : ''}`, onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
+  const adminHead = h('button', { type: 'button', class: `item grp ${!framed && tid === prov && ['customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera', 'automation', 'eventscan', 'software'].includes(page) ? 'on' : ''}`, onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
     icon('admin'), h('span', { class: 'lbl' }, 'Admin'), icon('chevron', 'ico chev up'));
   document.addEventListener('click', (e) => { if (!adminSub.contains(e.target) && !adminHead.contains(e.target)) { adminSub.style.display = 'none'; adminHead.classList.remove('open'); } });
   return h('nav', { class: 'nav' },
@@ -2872,6 +2872,7 @@ async function customerOverviewPage(main, t, admin) {
       thisBill.lines.length ? h('table', { class: 'mini' }, h('tbody', {}, thisBill.lines.map((l) => h('tr', {}, h('td', {}, l.label), h('td', { class: 'sub' }, `${l.quantity} ${l.unit}${l.quantity === 1 ? '' : 's'} × ${l.price}`), h('td', { style: 'text-align:right' }, l.amount.toFixed(2)))),
         h('tr', {}, h('td', { colspan: 2 }, h('b', {}, 'Total')), h('td', { style: 'text-align:right' }, h('b', {}, `${thisBill.total.toFixed(2)} ${bill.currency}`))))) : h('p', { class: 'muted small' }, 'Nothing billed yet this month.'))
       : list('Recent alerts', (mon.alerts || []).slice(0, 8).map((a) => h('div', { class: 'drow' }, sevChip(a.severity), h('div', { style: 'min-width:0' }, h('div', { class: 'name' }, a.nodeName || a.machine), h('div', { class: 'sub' }, a.message)), h('span', { class: 'sub' }, a.resolvedAt ? 'resolved' : ago(a.openedAt)))), 'No alerts.')));
+  main.append(customFieldsCard('customer', t.id, 'More about this customer'));
   state.timer = setInterval(() => { if (!modal.open) render(); }, 30_000);
 }
 
@@ -4179,6 +4180,22 @@ async function newTicketPage(main, t) {
   // Details
   const title = h('input', { type: 'text', placeholder: 'Add brief ticket summary', maxlength: 200 });
   const editor = richEditor('Enter ticket details here');
+  // Ticket forms: a form's questions come first; the description becomes "anything else".
+  const forms = (await api('GET', '/api/ticket-forms').catch(() => ({ forms: [] }))).forms.filter((f) => f.active);
+  let tform = null, tfields = null;
+  const formSel = forms.length ? h('select', {}, h('option', { value: '' }, 'No form (just describe it)'), forms.map((f) => h('option', { value: f.id }, f.name))) : null;
+  const formBox = h('div');
+  if (formSel) formSel.addEventListener('change', () => {
+    tform = forms.find((f) => f.id === formSel.value) || null;
+    tfields = tform ? ticketFormFields(tform) : null;
+    formBox.replaceChildren(...(tfields ? [tfields.el] : []));
+    if (tfields) for (const el of tfields.inputs) { el.addEventListener('input', check); el.addEventListener('change', check); }
+    title.placeholder = tform ? `Leave empty for "${tform.subject || tform.name}"` : 'Add brief ticket summary';
+    if (tform?.priority) prio.value = tform.priority;
+    if (tech && tform?.type) type.value = tform.type;
+    if (tech && tform?.group) { if (![...group.options].some((o) => o.value === tform.group)) group.append(h('option', { value: tform.group }, tform.group)); group.value = tform.group; }
+    check();
+  });
   const files = filePicker();
 
   // Time & scheduling
@@ -4212,7 +4229,8 @@ async function newTicketPage(main, t) {
     const need = [];
     if (all && !customer.value) need.push(['Customer', customer]);
     if (tech && !contact) need.push(['Contact', contactBox.input]);
-    if (!title.value.trim()) need.push(['Ticket Title', title]);
+    if (!title.value.trim() && !tform) need.push(['Ticket Title', title]);
+    if (tfields) need.push(...tfields.missing());
     missing.replaceChildren(...(need.length ? [h('span', { class: 'nt-x' }, '⊘'), ` ${need.length} required field${need.length > 1 ? 's' : ''} missing: `,
       ...need.flatMap(([l, el], i) => [i ? ', ' : '', h('a', { href: '#', onclick: (e) => { e.preventDefault(); el.focus(); el.scrollIntoView({ block: 'center' }); } }, l)])] : []));
     create.disabled = need.length > 0;
@@ -4235,7 +4253,7 @@ async function newTicketPage(main, t) {
     const work = inWork.checked ? Math.floor((Date.now() - started) / 1000) : 0;
     const k = await api('POST', `/api/t/${t.id}/tickets`, {
       tenantId: all ? customer.value : undefined, contactId: tech ? contact?.id : undefined, nodeId: device.value || null,
-      subject: title.value, body: editor.value(), priority: prio.value,
+      subject: title.value, body: editor.value(), priority: prio.value, ...(tform ? { formId: tform.id, answers: tfields.answers() } : {}),
       ...(tech ? { assigneeId: assignee.value || null, type: type.value, impact: impact.value, group: group.value === '__new' ? '' : group.value, dueAt: dueAt.value ? new Date(dueAt.value).getTime() : null, workSeconds: work } : {}),
     });
     const failed = await uploadFiles(k.id, files.files);
@@ -4253,6 +4271,7 @@ async function newTicketPage(main, t) {
         : h('div', { class: 'grid2' }, field('From', h('input', { type: 'text', value: `${state.me.user.name || ''} <${state.me.user.email}>`, disabled: true })), field('Device', device)),
       tech && addLink, tech && addBox),
     section('ticket', 'Ticket details',
+      formSel ? field('Form', formSel) : null, formBox,
       field('Ticket Title', title, { req: true }),
       field('Description', editor.el),
       files.el),
@@ -4316,6 +4335,7 @@ async function ticketPage(main, t) {
   const loadItems = async () => { if (d.tech) d.items = (await api('GET', `/api/tickets/${id}/items`).catch(() => ({ items: [] }))).items; };
   async function refresh() { d = await api('GET', `/api/tickets/${id}`); await loadItems(); timerGot = Date.now(); draw(); }
   await loadItems();
+  const cfBox = d.tech ? customFieldsCard('ticket', id, 'More details', { compact: true }) : null;
   if (d.tech) { const adopted = await adoptLocalTimer(id); if (adopted) { d.timer = adopted; timerGot = Date.now(); } }
   const timerDo = (act) => action(async () => {
     d.timer = await api('PUT', `/api/tickets/${id}/timer`, { action: act }); timerGot = Date.now(); draw(); refreshTimers();
@@ -4452,6 +4472,7 @@ async function ticketPage(main, t) {
           h('button', { class: 'sm ghost', title: 'Remove', onclick: action(async () => { if (!confirm(`Remove ${x.name}?`)) return; d.items = (await api('DELETE', `/api/tickets/${id}/items/${x.id}`)).items; draw(); }, err) }, '✕')))),
           h('div', { class: 'sub', style: 'margin:4px 0 10px' }, `Billable total ${fmtMoney(d.items.filter((x) => x.billable).reduce((n, x) => n + x.amount, 0))}`)]
           : h('div', { class: 'sub', style: 'margin-bottom:10px' }, 'Parts, services or expenses for this job. Billable ones go on the customer\'s bill.')] : null,
+      cfBox,
       h('div', { class: 'tkp-sub' }, 'Associated device'),
       k.nodeId || k.machine
         ? h('div', { class: 'tkp-dev' }, '🖥 ', k.nodeId ? h('a', { href: `#/t/${k.tenantId}/device/${k.nodeId}` }, k.machine) : k.machine,
@@ -7690,7 +7711,7 @@ function contactModal(t, c, res, tempPwNote) {
     const body = Object.fromEntries(['firstName', 'lastName', 'email', 'phone', 'ext', 'mobile', 'title', 'department', 'location', 'notes'].map((k) => [k, f[k].value]));
     for (const k of ['primary', 'billing', 'vip']) body[k] = f[k].checked;
     if (c?.login) delete body.email;
-    if (c) await api('PATCH', `/api/t/${t.id}/contacts/${c.id}`, body);
+    if (c) { await api('PATCH', `/api/t/${t.id}/contacts/${c.id}`, body); if (cfVals) await api('PUT', `/api/custom-values/contact/${c.id}`, { values: cfVals() }); }
     else {
       const r = await api('POST', `/api/t/${t.id}/contacts`, body);
       if (r.existing) throw new Error('a contact with that email already exists');
@@ -7705,6 +7726,9 @@ function contactModal(t, c, res, tempPwNote) {
     closeModal(); toast(c ? 'Contact saved' : 'Contact added'); await render();
     if (note) document.querySelector('.ct-res')?.replaceChildren(note);
   }, err);
+  const cfWrap = h('div');
+  let cfVals = null;
+  if (c && isStaff()) api('GET', `/api/custom-values/contact/${c.id}`).then((r) => { if (!r.fields.length) return; const x = customFieldInputs(r.fields); cfVals = x.values; cfWrap.replaceChildren(h('h3', { style: 'margin:12px 0 6px' }, 'More'), x.el); }).catch(() => {});
   openModal(c ? `Edit ${c.name || c.email}` : 'Add contact', err,
     h('div', { class: 'grid2' }, field('First name', f.firstName), field('Last name', f.lastName)),
     field('Email', f.email),
@@ -7712,6 +7736,7 @@ function contactModal(t, c, res, tempPwNote) {
     h('div', { class: 'grid2' }, field('Job title', f.title), field('Department', f.department)),
     field('Location / site', f.location),
     field('Notes', f.notes),
+    cfWrap,
     h('div', { class: 'row', style: 'gap:18px;margin-bottom:10px' },
       h('label', { class: 'check', style: 'margin:0' }, f.primary, h('span', {}, 'Primary contact')),
       h('label', { class: 'check', style: 'margin:0' }, f.billing, h('span', {}, 'Billing contact')),
@@ -7971,6 +7996,7 @@ async function devOverview(body, t, n, admin) {
       done.length ? h('details', { style: 'margin-top:10px' }, h('summary', { class: 'sub' }, `Resolved in the last 7 days (${done.length})`), done.map(alertRow)) : null);
   }
   body.append(h('div', { class: 'grid2 dev-grid dev-ov' }, details, alertsCard || h('div')));
+  if (isStaff()) body.append(customFieldsCard('device', n.id, 'More about this device'));
   // Activity log
   if (o.activity) {
     const KIND = { audit: ['Action', ''], run: ['Script', 'accent'], remote: ['Remote', 'accent'], alert: ['Alert', 'warn'], login: ['Sign-in', ''], added: ['Added', 'ok'] };
@@ -9701,7 +9727,7 @@ function adminGroups() {
       ['Email settings', 'Ticket email in and out (Postmark).', sys ? P('settings', 'Ticket email') : null],
       ['Ticket automation rules', 'When a ticket matches, assign it, set priority or status, add a note.', P('automation', null, 'ticketrules')],
       ['Ticket settings', 'Default priority, auto-close, statuses, what customer Members may do.', P('ticketsettings', null, 'general')],
-      ['Ticket forms', 'Custom forms like "New employee setup".', soon('Later')],
+      ['Ticket forms', 'Forms like "New employee setup" for customers and technicians.', P('ticketforms')],
       ['Email templates', 'The wording, logo and signature of ticket emails.', sys ? P('ticketsettings', null, 'email') : null],
       ['Quick Reply templates', 'Saved replies to drop into a ticket.', P('ticketsettings', null, 'quick')],
       ['Calendar integration', 'Scheduled tickets on your Microsoft 365 calendar.', soon('Later')],
@@ -9712,7 +9738,7 @@ function adminGroups() {
       ['White label', 'Your logo and colors on the portal and emails.', soon('Planned')],
     ]],
     ['data', 'Data management', 'box', [
-      ['Custom fields', 'Fields of your own. Assets have them today (Assets → Settings).', P('assets')],
+      ['Custom fields', 'Your own fields on customers, devices, contacts and tickets.', P('customfields')],
       ['Custom assets', 'Asset types and their fields.', P('assets')],
       ['API', 'Keys for other tools to read tickets, customers and devices.', soon('Planned')],
       ['Import data', 'Bring customers, contacts, devices and tickets over from Atera.', sys ? P('atera') : null],
@@ -10049,4 +10075,168 @@ async function productsPage(main) {
       h('td', { class: 'sub' }, p.taxable ? 'Taxable' : '—'),
       h('td', { style: 'text-align:right' }, h('button', { class: 'sm', onclick: () => productModal(p) }, 'Edit'))))))
     : h('div', { class: 'empty' }, 'Nothing yet. Examples: "Onsite visit" (service, $125), "Mileage" (expense, $0.67), "Microsoft 365 Business Standard" (product, $12.50).')));
+}
+
+
+// ---------- Custom fields ----------
+const CF_TYPES = { text: 'Text', textarea: 'Long text', number: 'Number', date: 'Date', select: 'Choice from a list', checkbox: 'Yes / no', url: 'Link' };
+function cfShow(f) {
+  if (f.type === 'checkbox') return f.value ? 'Yes' : 'No';
+  if (f.value === '' || f.value == null) return h('span', { class: 'sub' }, '—');
+  if (f.type === 'url') return h('a', { href: f.value, target: '_blank', rel: 'noopener' }, f.value.replace(/^https?:\/\//, ''));
+  if (f.type === 'date') return fmtDay ? fmtDay(f.value) : f.value;
+  return String(f.value);
+}
+function customFieldInputs(fields) {
+  const els = fields.map((f) => {
+    const el = f.type === 'textarea' ? h('textarea', { rows: 3 }, f.value || '')
+      : f.type === 'select' ? h('select', {}, h('option', { value: '' }, '—'), f.options.map((o) => h('option', { value: o, selected: f.value === o }, o)))
+        : f.type === 'checkbox' ? h('input', { type: 'checkbox', checked: !!f.value })
+          : h('input', { type: f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : f.type === 'url' ? 'url' : 'text', value: f.value || '', placeholder: f.type === 'url' ? 'https://' : '' });
+    return [f, el];
+  });
+  return {
+    el: h('div', {}, els.map(([f, el]) => f.type === 'checkbox' ? h('label', { class: 'check' }, el, h('span', {}, f.label)) : h('div', { class: 'field' }, h('label', {}, f.label, f.required ? h('span', { class: 'req' }, ' *') : null, !f.staffOnly ? h('span', { class: 'sub', style: 'font-weight:normal' }, ' · customer sees it') : null), el))),
+    values: () => Object.fromEntries(els.map(([f, el]) => [f.id, f.type === 'checkbox' ? el.checked : el.value])),
+  };
+}
+// A card showing a record's custom fields, with Edit (technicians). Hidden when there are none.
+function customFieldsCard(entity, id, title, opts = {}) {
+  const box = h('div', { class: opts.compact ? 'cf-box' : 'card cf-card', style: 'display:none' + (opts.compact ? '' : ';margin-top:18px') });
+  const load = async () => {
+    let r;
+    try { r = await api('GET', `/api/custom-values/${entity}/${id}`); } catch { return; }
+    if (!r.fields.length) { box.style.display = 'none'; return; }
+    box.style.display = '';
+    const edit = r.canEdit ? h('button', { class: opts.compact ? 'linkbtn' : 'sm', onclick: () => {
+      const err = h('div'); const x = customFieldInputs(r.fields);
+      openModal(title, err, x.el, h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: closeModal }, 'Cancel'),
+        h('button', { class: 'primary', onclick: action(async () => { await api('PUT', `/api/custom-values/${entity}/${id}`, { values: x.values() }); closeModal(); toast('Saved'); load(); }, err) }, 'Save')));
+    } }, 'Edit') : null;
+    box.replaceChildren(
+      opts.compact ? h('div', { class: 'tkp-sub row', style: 'justify-content:space-between' }, h('span', {}, title), edit) : h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:8px' }, h('h2', { style: 'margin:0' }, title), edit),
+      h('dl', { class: 'dev-dl' }, r.fields.flatMap((f) => [h('dt', {}, f.label), h('dd', {}, cfShow(f))])));
+  };
+  load();
+  return box;
+}
+// Admin → Custom fields
+const cfUI = { entity: 'customer' };
+async function customFieldsPage(main) {
+  const d = await api('GET', '/api/custom-fields');
+  main.append(header('Custom fields', 'Your own fields on customers, devices, contacts and tickets. They show on each record\'s page; technicians fill them in. A field is for SBS only unless you let the customer see it.',
+    d.canEdit ? h('button', { class: 'primary', onclick: () => customFieldModal(null) }, '+ New field') : null));
+  main.append(h('div', { class: 'bk-tabs', style: 'margin-bottom:14px' }, Object.entries(d.entities).map(([k, l]) => h('button', { class: `bk-tab ${cfUI.entity === k ? 'on' : ''}`, onclick: () => { cfUI.entity = k; render(); } },
+    l, ' ', h('span', { class: 'sub' }, String(d.fields.filter((f) => f.entity === k).length))))));
+  const list = d.fields.filter((f) => f.entity === cfUI.entity);
+  const move = (i, dir) => action(async () => { const ids = list.map((f) => f.id); [ids[i], ids[i + dir]] = [ids[i + dir], ids[i]]; await api('POST', '/api/custom-fields/order', { ids }); render(); });
+  const where = { customer: 'the customer\'s Overview', device: 'the device\'s Overview', contact: 'Edit contact', ticket: 'the ticket\'s side panel' }[cfUI.entity];
+  main.append(h('div', { class: 'tablewrap' }, list.length ? h('table', {},
+    h('thead', {}, h('tr', {}, ['Field', 'Type', 'Who sees it', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, list.map((f, i) => h('tr', {},
+      h('td', {}, d.canEdit ? h('button', { class: 'bk-namelink', onclick: () => customFieldModal(f) }, f.label) : f.label, f.required ? h('span', { class: 'sub' }, ' · required') : null),
+      h('td', {}, CF_TYPES[f.type], f.type === 'select' ? h('div', { class: 'sub' }, f.options.join(', ')) : null),
+      h('td', { class: 'sub' }, f.staffOnly ? 'SBS only' : 'SBS and the customer'),
+      h('td', { style: 'text-align:right;white-space:nowrap' }, d.canEdit ? [h('button', { class: 'sm', disabled: i === 0, onclick: move(i, -1) }, '↑'), ' ', h('button', { class: 'sm', disabled: i === list.length - 1, onclick: move(i, 1) }, '↓'), ' ',
+        h('button', { class: 'sm', onclick: () => customFieldModal(f) }, 'Edit')] : null)))))
+    : h('div', { class: 'empty' }, `No custom fields for ${d.entities[cfUI.entity].toLowerCase()} yet. They show on ${where}.`)));
+}
+function customFieldModal(f) {
+  const err = h('div');
+  const label = h('input', { type: 'text', value: f?.label || '', placeholder: 'e.g. Contract #, Location, Internet provider' });
+  const type = h('select', { disabled: !!f }, Object.entries(CF_TYPES).map(([k, l]) => h('option', { value: k, selected: (f?.type || 'text') === k }, l)));
+  const options = h('textarea', { rows: 4, placeholder: 'One choice per line' }, (f?.options || []).join('\n'));
+  const optWrap = h('div', { class: 'field', style: `display:${(f?.type || 'text') === 'select' ? '' : 'none'}` }, h('label', {}, 'Choices'), options);
+  type.addEventListener('change', () => { optWrap.style.display = type.value === 'select' ? '' : 'none'; });
+  const required = h('input', { type: 'checkbox', checked: !!f?.required });
+  const shown = h('input', { type: 'checkbox', checked: f ? !f.staffOnly : false });
+  openModal(f ? `Edit ${f.label}` : `New field on ${({ customer: 'customers', device: 'devices', contact: 'contacts', ticket: 'tickets' })[cfUI.entity]}`, err,
+    h('div', { class: 'field' }, h('label', {}, 'Name'), label),
+    h('div', { class: 'field' }, h('label', {}, 'Type'), type, f ? h('div', { class: 'hint' }, 'The type can\'t change once made.') : null), optWrap,
+    h('label', { class: 'check' }, required, h('span', {}, 'Required when filled in')),
+    h('label', { class: 'check' }, shown, h('span', {}, 'The customer can see it too', h('div', { class: 'hint' }, 'Off: only SBS staff see it.'))),
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-top:10px' },
+      f ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete "${f.label}" and every value filled in for it?`)) return; await api('DELETE', `/api/custom-fields/${f.id}`); closeModal(); toast('Deleted'); render(); }, err) }, 'Delete') : h('span'),
+      h('div', { class: 'row' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: action(async () => {
+        const body = { label: label.value, type: type.value, options: options.value, required: required.checked, staffOnly: !shown.checked };
+        if (f) await api('PATCH', `/api/custom-fields/${f.id}`, body); else await api('POST', '/api/custom-fields', { ...body, entity: cfUI.entity });
+        closeModal(); toast('Saved'); render();
+      }, err) }, f ? 'Save' : 'Add'))));
+  label.focus();
+}
+
+// ---------- Ticket forms ----------
+const TF_TYPES = { text: 'Short answer', textarea: 'Long answer', number: 'Number', date: 'Date', select: 'Choice from a list', checkbox: 'Yes / no', email: 'Email' };
+async function ticketFormsPage(main) {
+  const d = await api('GET', '/api/ticket-forms');
+  main.append(header('Ticket forms', 'Forms with their own questions, like "New employee setup" or "Printer problem". The answers become the ticket\'s description, and a form can set the title, priority, type and group. Customers pick one when they open a ticket in the portal; technicians in New ticket.',
+    d.canEdit ? h('button', { class: 'primary', onclick: () => ticketFormModal(null) }, '+ New form') : null));
+  main.append(h('div', { class: 'tablewrap' }, d.forms.length ? h('table', {},
+    h('thead', {}, h('tr', {}, ['Form', 'Questions', 'Sets', 'Offered to', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.forms.map((f) => h('tr', { style: f.active ? '' : 'opacity:.55' },
+      h('td', {}, d.canEdit ? h('button', { class: 'bk-namelink', onclick: () => ticketFormModal(f) }, f.name) : f.name, f.description ? h('div', { class: 'sub' }, f.description) : null),
+      h('td', { class: 'sub' }, f.fields.map((q) => q.label).join(', ')),
+      h('td', { class: 'sub' }, [f.priority && `${T_PRIO[f.priority]} priority`, f.type && T_TYPE[f.type], f.group && `group ${f.group}`].filter(Boolean).join(' · ') || '—'),
+      h('td', { class: 'sub' }, !f.active ? 'Off' : f.forCustomers ? 'Customers and technicians' : 'Technicians only'),
+      h('td', { style: 'text-align:right' }, d.canEdit ? h('button', { class: 'sm', onclick: () => ticketFormModal(f) }, 'Edit') : null)))))
+    : h('div', { class: 'empty' }, 'No forms yet. Start with "New employee setup": full name, start date, department, needs a laptop?')));
+}
+async function ticketFormModal(f) {
+  const err = h('div');
+  const groups = (await api('GET', '/api/ticket-groups').catch(() => ({ groups: [] }))).groups.map((g) => g.name);
+  const name = h('input', { type: 'text', value: f?.name || '', placeholder: 'e.g. New employee setup' });
+  const desc = h('input', { type: 'text', value: f?.description || '', placeholder: 'Optional: shown under the form name' });
+  const subject = h('input', { type: 'text', value: f?.subject || '', placeholder: 'e.g. New employee: {Full name}' });
+  const prio = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'Default'), Object.entries(T_PRIO).map(([k, l]) => h('option', { value: k, selected: f?.priority === k }, l)));
+  const type = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'Default'), Object.entries(T_TYPE).map(([k, l]) => h('option', { value: k, selected: f?.type === k }, l)));
+  const group = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'None'), groups.map((g) => h('option', { value: g, selected: f?.group === g }, g)));
+  const forCust = h('input', { type: 'checkbox', checked: f ? f.forCustomers : true });
+  const active = h('input', { type: 'checkbox', checked: f ? f.active : true });
+  const qs = (f?.fields || [{ label: '', type: 'text', required: true }]).map((q) => ({ ...q, options: (q.options || []).join('\n') }));
+  const qBox = h('div', { class: 'stack' });
+  const drawQs = () => qBox.replaceChildren(...qs.map((q, i) => {
+    const label = h('input', { type: 'text', value: q.label, placeholder: `Question ${i + 1}`, oninput: (e) => { q.label = e.target.value; } });
+    const t = h('select', { style: 'width:auto', onchange: (e) => { q.type = e.target.value; drawQs(); } }, Object.entries(TF_TYPES).map(([k, l]) => h('option', { value: k, selected: q.type === k }, l)));
+    const req = h('input', { type: 'checkbox', checked: !!q.required, onchange: (e) => { q.required = e.target.checked; } });
+    return h('div', { class: 'tf-q' }, h('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' }, label, t, h('label', { class: 'row', style: 'gap:4px;font-weight:normal;white-space:nowrap' }, req, 'Required'),
+      h('button', { class: 'sm', disabled: i === 0, onclick: () => { [qs[i - 1], qs[i]] = [qs[i], qs[i - 1]]; drawQs(); } }, '↑'),
+      h('button', { class: 'sm', title: 'Remove', onclick: () => { qs.splice(i, 1); drawQs(); } }, '✕')),
+      q.type === 'select' ? h('textarea', { rows: 3, placeholder: 'Choices, one per line', oninput: (e) => { q.options = e.target.value; } }, q.options || '') : null);
+  }));
+  drawQs();
+  modal.classList.add('wide'); modal.addEventListener('close', () => modal.classList.remove('wide'), { once: true });
+  openModal(f ? `Edit form: ${f.name}` : 'New ticket form', err,
+    h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Form name'), name), h('div', { class: 'field' }, h('label', {}, 'Description'), desc)),
+    h('h3', { style: 'margin:12px 0 6px' }, 'Questions'), qBox,
+    h('button', { class: 'sm', style: 'margin-top:6px', onclick: () => { qs.push({ label: '', type: 'text', required: false }); drawQs(); qBox.lastChild?.querySelector('input')?.focus(); } }, '+ Question'),
+    h('h3', { style: 'margin:14px 0 6px' }, 'The ticket it makes'),
+    h('div', { class: 'field' }, h('label', {}, 'Title'), subject, h('div', { class: 'hint' }, 'Put a question\'s name in braces to use the answer: {Full name}. Empty: the form name.')),
+    h('div', { class: 'row', style: 'gap:14px' }, h('div', { class: 'field' }, h('label', {}, 'Priority'), prio), h('div', { class: 'field' }, h('label', {}, 'Type'), type), h('div', { class: 'field' }, h('label', {}, 'Group'), group)),
+    h('label', { class: 'check' }, forCust, h('span', {}, 'Offer it to customers in the portal', h('div', { class: 'hint' }, 'Off: technicians only.'))),
+    h('label', { class: 'check' }, active, h('span', {}, 'Form is on')),
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-top:12px' },
+      f ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete the form "${f.name}"? Tickets made with it stay.`)) return; await api('DELETE', `/api/ticket-forms/${f.id}`); closeModal(); toast('Deleted'); render(); }, err) }, 'Delete') : h('span'),
+      h('div', { class: 'row' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: action(async () => {
+        const body = { name: name.value, description: desc.value, subject: subject.value, priority: prio.value, type: type.value, group: group.value, forCustomers: forCust.checked, active: active.checked,
+          fields: qs.filter((q) => q.label.trim()).map((q) => ({ id: q.id, label: q.label, type: q.type, required: !!q.required, options: q.options || '' })) };
+        if (f) await api('PATCH', `/api/ticket-forms/${f.id}`, body); else await api('POST', '/api/ticket-forms', body);
+        closeModal(); toast('Form saved'); render();
+      }, err) }, f ? 'Save' : 'Add'))));
+  name.focus();
+}
+// The questions of a form, for New ticket.
+function ticketFormFields(form) {
+  const els = form.fields.map((q) => {
+    const el = q.type === 'textarea' ? h('textarea', { rows: 3 }) : q.type === 'select' ? h('select', {}, h('option', { value: '' }, 'Choose…'), q.options.map((o) => h('option', { value: o }, o)))
+      : q.type === 'checkbox' ? h('input', { type: 'checkbox' }) : h('input', { type: q.type === 'number' ? 'number' : q.type === 'date' ? 'date' : q.type === 'email' ? 'email' : 'text' });
+    return [q, el];
+  });
+  return {
+    el: h('div', { class: 'tf-answers' }, form.description ? h('p', { class: 'sub', style: 'margin-top:0' }, form.description) : null,
+      els.map(([q, el]) => q.type === 'checkbox' ? h('label', { class: 'check' }, el, h('span', {}, q.label, q.required ? h('span', { class: 'req' }, ' *') : null))
+        : h('div', { class: 'field' }, h('label', {}, q.label, q.required ? h('span', { class: 'req' }, ' *') : null), el))),
+    answers: () => Object.fromEntries(els.map(([q, el]) => [q.id, q.type === 'checkbox' ? el.checked : el.value])),
+    missing: () => els.filter(([q, el]) => q.required && (q.type === 'checkbox' ? !el.checked : !String(el.value).trim())).map(([q, el]) => [q.label, el]),
+    inputs: els.map(([, el]) => el),
+  };
 }

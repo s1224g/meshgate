@@ -1421,6 +1421,41 @@ CREATE TABLE IF NOT EXISTS customer_tax (
   exempt INTEGER NOT NULL DEFAULT 0,
   rate REAL
 );
+-- Custom fields on customers, devices, contacts and tickets, and their values.
+CREATE TABLE IF NOT EXISTS custom_fields (
+  id TEXT PRIMARY KEY,
+  entity TEXT NOT NULL,
+  label TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT 'text',
+  options TEXT NOT NULL DEFAULT '[]',
+  required INTEGER NOT NULL DEFAULT 0,
+  staff_only INTEGER NOT NULL DEFAULT 1,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS custom_values (
+  field_id TEXT NOT NULL REFERENCES custom_fields(id) ON DELETE CASCADE,
+  record_id TEXT NOT NULL,
+  entity TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY (field_id, record_id)
+);
+-- Ticket forms ("New employee setup"): questions whose answers become the ticket's description.
+CREATE TABLE IF NOT EXISTS ticket_forms (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  fields TEXT NOT NULL DEFAULT '[]',
+  subject TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL DEFAULT '',
+  grp TEXT NOT NULL DEFAULT '',
+  for_customers INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `;
 
 function open(file) {

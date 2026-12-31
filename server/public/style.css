@@ -1429,3 +1429,7 @@ th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 th.sortable:hover { color: var(--accent); }
 table input.inv-qty, .inv-qty { width: 80px; min-width: 0; padding: 5px 8px; font-weight: 600; }
 .inv-qty.out { color: var(--bad); border-color: #fecaca; }
+.tf-q { border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+.tf-q textarea { margin-top: 6px; }
+.tf-answers { border-left: 3px solid var(--accent); padding: 4px 0 4px 12px; margin-bottom: 12px; }
+.cf-box .dev-dl { margin-bottom: 10px; }
