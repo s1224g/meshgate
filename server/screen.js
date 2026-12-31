@@ -21,7 +21,7 @@ const POLL_WAIT_MS = 25_000;
 const MAX_BROWSER_MSG = 64 * 1024;
 
 function install(deps) {
-  const { features, route, db, requireRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, bus, clientIp, U } = deps;
+  const { features, route, db, requireRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, bus, clientIp, U, requireUser, providerRole, isSysAdmin, providerId } = deps;
   const browserTokens = new Map(); // sha256 -> { sessionId, expires }
   const agentTokens = new Map();   // sha256 -> { sessionId, nodeId, expires }
   const jobs = new Map();          // nodeId -> [job]
@@ -29,7 +29,12 @@ function install(deps) {
   const agentSeen = new Map();     // nodeId -> last screen poll (agent supports screen sharing)
 
   const isAdmin = (role) => ROLE_RANK[role] >= ROLE_RANK.admin;
-  const modeOf = (tid) => db.get('SELECT mode FROM screen_settings WHERE tenant_id = ?', tid)?.mode || 'ask';
+  // Ask the person at the computer first, or connect unattended: the device's own choice, else its customer's,
+  // else the default (Admin → Remote access settings).
+  const remoteDefaults = () => { try { return { mode: 'ask', who: 'all', ...JSON.parse(db.get("SELECT value FROM platform_settings WHERE key = 'remote_settings'")?.value || '{}') }; } catch { return { mode: 'ask', who: 'all' }; } };
+  const tenantMode = (tid) => db.get('SELECT mode FROM screen_settings WHERE tenant_id = ?', tid)?.mode || null;
+  const nodeMode = (nid) => (nid ? db.get('SELECT mode FROM screen_node_mode WHERE node_id = ?', nid)?.mode || null : null);
+  const modeOf = (tid, nid) => nodeMode(nid) || tenantMode(tid) || remoteDefaults().mode;
   const capable = (nodeId) => { const t = agentSeen.get(nodeId); return !!t && U.now() - t < AGENT_SEEN_MS; };
 
   function getNode(tid, nid) {
@@ -47,10 +52,10 @@ function install(deps) {
     const role = requireRole(req, p.tid, 'member');
     const nodes = db.all('SELECT id, name, user_id, tags, os, last_seen, disabled, managed FROM nodes WHERE tenant_id = ? AND managed = 1 AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY name', p.tid);
     return {
-      mode: modeOf(p.tid),
+      mode: modeOf(p.tid), followsDefault: !tenantMode(p.tid), defaultMode: remoteDefaults().mode,
       admin: isAdmin(role),
       machines: nodes.filter((n) => canView(req.user, role, n)).map((n) => ({
-        id: n.id, name: n.name, os: n.os, mine: n.user_id === req.user.id, disabled: !!n.disabled,
+        id: n.id, name: n.name, os: n.os, mine: n.user_id === req.user.id, disabled: !!n.disabled, mode: modeOf(p.tid, n.id), ownMode: nodeMode(n.id),
         online: !!n.last_seen && U.now() - n.last_seen < AGENT_SEEN_MS, remote: features(n.id, p.tid).remote,
         available: capable(n.id) && !n.disabled && features(n.id, p.tid).remote,
         accessedAt: db.get('SELECT MAX(COALESCE(connected_at, requested_at)) AS a FROM screen_sessions WHERE node_id = ?', n.id)?.a || null,
@@ -60,11 +65,51 @@ function install(deps) {
 
   route('PUT', '/api/t/:tid/screen/settings', ({ req, p, body }) => {
     requireRole(req, p.tid, 'admin');
+    if (body.mode === 'default' || body.mode === null) {
+      db.run('DELETE FROM screen_settings WHERE tenant_id = ?', p.tid);
+      audit(p.tid, req.user.email, 'screen.settings', '', { mode: 'default' });
+      return { mode: modeOf(p.tid), followsDefault: true };
+    }
     if (!['ask', 'unattended'].includes(body.mode)) throw bad('mode must be "ask" or "unattended"');
     db.run(`INSERT INTO screen_settings (tenant_id, mode, updated_at) VALUES (?,?,?)
       ON CONFLICT (tenant_id) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at`, p.tid, body.mode, U.now());
     audit(p.tid, req.user.email, 'screen.settings', '', { mode: body.mode });
     return { mode: body.mode };
+  });
+
+  // Admin → Remote access settings.
+  const requireSys = (req) => { const u = requireUser(req); if (!isSysAdmin(u)) throw new HttpError(403, 'only a System Administrator can change this'); return u; };
+  route('GET', '/api/remote-settings', ({ req }) => {
+    requireSys(req);
+    const prov = providerId?.() || '';
+    return {
+      settings: remoteDefaults(),
+      customers: db.all('SELECT id, name FROM tenants ORDER BY id = ? DESC, name COLLATE NOCASE', prov).map((t) => ({ id: t.id, name: t.name, provider: t.id === prov, mode: tenantMode(t.id), effective: modeOf(t.id) })),
+      devices: db.all('SELECT m.node_id, m.mode, n.name, n.tenant_id, t.name AS customer FROM screen_node_mode m JOIN nodes n ON n.id = m.node_id JOIN tenants t ON t.id = n.tenant_id ORDER BY t.name, n.name')
+        .map((r) => ({ id: r.node_id, name: r.name, tenantId: r.tenant_id, customer: r.customer, mode: r.mode })),
+    };
+  });
+  route('PUT', '/api/remote-settings', ({ req, body }) => {
+    const u = requireSys(req);
+    const cur = remoteDefaults();
+    const next = { mode: body.mode === undefined ? cur.mode : String(body.mode), who: body.who === undefined ? cur.who : String(body.who) };
+    if (!['ask', 'unattended'].includes(next.mode)) throw bad('mode must be "ask" or "unattended"');
+    if (!['all', 'sysadmin'].includes(next.who)) throw bad('who must be "all" or "sysadmin"');
+    db.run("INSERT INTO platform_settings (key, value) VALUES ('remote_settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(next));
+    audit(providerId?.() || '', u.email, 'remote.settings', '', next);
+    return { settings: next };
+  });
+  // One device's own choice (e.g. servers unattended while the customer's PCs ask first); null = follow the customer.
+  route('PUT', '/api/devices/:nid/remote-mode', ({ req, p, body }) => {
+    const u = requireUser(req);
+    const n = db.get('SELECT id, name, tenant_id FROM nodes WHERE id = ?', p.nid);
+    if (!n) throw new HttpError(404, 'device not found');
+    requireRole(req, n.tenant_id, 'admin');
+    if (body.mode === null || body.mode === 'default') db.run('DELETE FROM screen_node_mode WHERE node_id = ?', n.id);
+    else if (['ask', 'unattended'].includes(body.mode)) db.run('INSERT INTO screen_node_mode (node_id, mode) VALUES (?,?) ON CONFLICT(node_id) DO UPDATE SET mode = excluded.mode', n.id, body.mode);
+    else throw bad('mode must be "ask", "unattended" or null');
+    audit(n.tenant_id, u.email, 'screen.device_mode', n.name, { mode: body.mode || 'follows the customer' });
+    return { mode: modeOf(n.tenant_id, n.id), own: nodeMode(n.id) };
   });
 
   route('GET', '/api/t/:tid/screen/sessions', ({ req, p }) => {
@@ -81,16 +126,17 @@ function install(deps) {
     if (n.disabled) throw new HttpError(409, 'that machine is disabled');
     if (!features(n.id, p.tid).remote) throw new HttpError(409, `Remote is turned off for ${n.name}`);
     if (!capable(n.id)) throw new HttpError(409, `${n.name} is offline, or its agent does not support screen sharing (Windows agent, Node.js 22+)`);
+    if (remoteDefaults().who === 'sysadmin' && providerRole?.(req.user) && !isSysAdmin?.(req.user)) throw new HttpError(403, 'only System Administrators may take control of computers (Admin → Remote access settings)');
     const sessionId = U.id('scr');
     db.run(`INSERT INTO screen_sessions (id, tenant_id, node_id, node_name, user_id, user_email, client_ip, requested_at)
       VALUES (?,?,?,?,?,?,?,?)`, sessionId, p.tid, n.id, n.name, req.user.id, req.user.email, clientIp(req), U.now());
     const token = U.token('scb', 32);
     browserTokens.set(U.sha256(token), {
       sessionId, tid: p.tid, nodeId: n.id, viewer: req.user.name || req.user.email, email: req.user.email,
-      ask: modeOf(p.tid) === 'ask', expires: U.now() + TOKEN_MS,
+      ask: modeOf(p.tid, n.id) === 'ask', expires: U.now() + TOKEN_MS,
     });
-    audit(p.tid, req.user.email, 'screen.request', n.name, { sessionId, mode: modeOf(p.tid) });
-    return { token, sessionId, name: n.name, mode: modeOf(p.tid) };
+    audit(p.tid, req.user.email, 'screen.request', n.name, { sessionId, mode: modeOf(p.tid, n.id) });
+    return { token, sessionId, name: n.name, mode: modeOf(p.tid, n.id) };
   });
 
   // ---------- agent API ----------
@@ -194,7 +240,7 @@ function install(deps) {
   }, 60_000);
   sweeper.unref();
 
-  return { onUpgrade, shutdown: () => { clearInterval(sweeper); for (const s of [...live.values()]) end(s, 'server stopping'); } };
+  return { modeOf, remoteDefaults, tenantMode, nodeMode, onUpgrade, shutdown: () => { clearInterval(sweeper); for (const s of [...live.values()]) end(s, 'server stopping'); } };
 }
 
 module.exports = { install };

@@ -1379,6 +1379,11 @@ CREATE TABLE IF NOT EXISTS node_unmanaged (
   since INTEGER NOT NULL,
   by_email TEXT NOT NULL DEFAULT ''
 );
+-- Remote access: a device's own "ask first" / "unattended" choice, ahead of its customer's and the default.
+CREATE TABLE IF NOT EXISTS screen_node_mode (
+  node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  mode TEXT NOT NULL
+);
 `;
 
 function open(file) {
