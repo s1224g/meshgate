@@ -1376,7 +1376,7 @@ function createApp(opts = {}) {
   hooks.extraAcls = rd.extraAcls;
 
   // ---- screen sharing (agent captures the signed-in user's screen)
-  const screen = require('./screen').install({ features, route, db, requireRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, bus, clientIp, U });
+  const screen = require('./screen').install({ features, route, db, requireRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, bus, clientIp, U, requireUser, providerRole, isSysAdmin, providerId });
   const support = require('./support').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, clientIp, U });
   require('./sessionlog').install({ route, db, requireUser, requireRole, providerId, providerRole, HttpError, U });
   const sessionHash = (req) => { const t = cookies(req).mg_session; return t ? U.sha256(t) : null; };
@@ -1465,7 +1465,8 @@ function createApp(opts = {}) {
   require('./reports').install({ route, db, requireUser, requireRole, providerId, providerRole, HttpError, bad, U, ONLINE_MS, deviceFeatures, patches, backup, billing });
 
   // ---- monitoring (machine health from agent reports, alerts)
-  const monitor = require('./monitoring').install({ route, db, requireRole, HttpError, bad, audit, U, ONLINE_MS });
+  const monitor = require('./monitoring').install({ route, db, requireRole, HttpError, bad, audit, U, ONLINE_MS, requireUser, providerRole, isSysAdmin, providerId });
+  const alertSettings = require('./alertsettings').install({ route, db, requireUser, providerId, providerRole, isSysAdmin, HttpError, bad, audit, U, mailer, tickets, monitor, screen, patches, automation });
   hooks.onPoll = monitor.onPoll;
 
   // ---- device security (location, lost mode, lock, wipe, message)
@@ -1495,7 +1496,7 @@ function createApp(opts = {}) {
   sweeper.unref();
   server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); support.shutdown(); security.shutdown(); backup.shutdown(); network.shutdown(); billing.shutdown(); });
 
-  return { server, db, cfg, sweep, monitor, backup, network, automation, support, eventscan, autoTickets, patches };
+  return { server, db, cfg, sweep, monitor, backup, network, automation, support, eventscan, autoTickets, patches, alertSettings, screen };
 }
 
 module.exports = { createApp };

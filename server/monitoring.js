@@ -85,12 +85,17 @@ function summary(latest) {
 }
 
 function install(deps) {
-  const { route, db, requireRole, HttpError, bad, audit, U, ONLINE_MS } = deps;
+  const { route, db, requireRole, HttpError, bad, audit, U, ONLINE_MS, requireUser, providerRole, isSysAdmin, providerId } = deps;
+  const requireStaffUser = (req) => { const u = requireUser(req); if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'technicians only'); return u; };
+  const requireSysAdmin = (req) => { const u = requireUser(req); if (!isSysAdmin(u)) throw new HttpError(403, 'only a System Administrator can change this'); return u; };
   const breachSince = new Map(); // `${nodeId}|${key}` -> first time the rule was breached
 
+  // Each customer follows the default thresholds (Admin → Configuration policies) unless it has its own.
+  const defaults = () => { try { return normSettings(JSON.parse(db.get("SELECT value FROM platform_settings WHERE key = 'mon_defaults'")?.value || '{}')); } catch { return normSettings(); } };
+  const isCustom = (tid) => !!db.get('SELECT 1 FROM mon_settings WHERE tenant_id = ?', tid);
   const settingsFor = (tid) => {
     const r = db.get('SELECT config FROM mon_settings WHERE tenant_id = ?', tid);
-    return r ? normSettings(JSON.parse(r.config)) : normSettings();
+    return r ? normSettings(JSON.parse(r.config), defaults()) : defaults();
   };
 
   // ---------- alert bookkeeping ----------
@@ -210,7 +215,7 @@ function install(deps) {
       FROM nodes n LEFT JOIN mon_nodes m ON m.node_id = n.id WHERE n.tenant_id = ? AND n.managed = 1 AND n.id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL) ORDER BY n.name`, p.tid);
     const open = db.all('SELECT * FROM mon_alerts WHERE tenant_id = ? AND resolved_at IS NULL ORDER BY opened_at DESC', p.tid);
     return {
-      settings: settingsFor(p.tid),
+      settings: settingsFor(p.tid), custom: isCustom(p.tid), defaults: defaults(),
       machines: rows.map((r) => {
         const mine = open.filter((a) => a.node_id === r.id);
         return {
@@ -265,6 +270,27 @@ function install(deps) {
     return s;
   });
 
+  // Back to the default thresholds.
+  route('DELETE', '/api/t/:tid/monitoring/settings', ({ req, p }) => {
+    requireRole(req, p.tid, 'admin');
+    db.run('DELETE FROM mon_settings WHERE tenant_id = ?', p.tid);
+    audit(p.tid, req.user.email, 'monitoring.settings', '', 'follows the defaults');
+    check();
+    return settingsFor(p.tid);
+  });
+  route('GET', '/api/monitoring/defaults', ({ req }) => {
+    requireStaffUser(req);
+    return { defaults: defaults() };
+  });
+  route('PUT', '/api/monitoring/defaults', ({ req, body }) => {
+    const u = requireSysAdmin(req);
+    const s = normSettings(body, defaults());
+    db.run("INSERT INTO platform_settings (key, value) VALUES ('mon_defaults', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(s));
+    audit(providerId() || '', u.email, 'monitoring.defaults', '', s);
+    check();
+    return { defaults: s };
+  });
+
   route('PATCH', '/api/t/:tid/nodes/:nid/monitoring', ({ req, p, body }) => {
     requireRole(req, p.tid, 'admin');
     const n = db.get('SELECT id, name, tenant_id FROM nodes WHERE id = ? AND tenant_id = ?', p.nid, p.tid);
@@ -292,7 +318,7 @@ function install(deps) {
     return { hours, bucketMs: bucket, points };
   });
 
-  return { onPoll, check, shutdown: () => clearInterval(timer) };
+  return { onPoll, check, settingsFor, isCustom, defaults, shutdown: () => clearInterval(timer) };
 }
 
 module.exports = { install, normSettings, sanitize, DEFAULTS };

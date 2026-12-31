@@ -131,7 +131,7 @@ async function render() {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
     state.routeArg2 = m[4] || null;
-    const pages = { admin: adminHomePage, signin: signinPage, ticketsettings: ticketSettingsPage, files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
+    const pages = { configpolicies: configPoliciesPage, alertsettings: alertSettingsPage, remotesettings: remoteSettingsPage, admin: adminHomePage, signin: signinPage, ticketsettings: ticketSettingsPage, files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -320,7 +320,7 @@ const ROLE_HELP = {
   customer: { owner: 'Manages the organization: contacts, devices and settings', admin: 'Manages the organization: contacts, devices and settings', member: 'Their own devices and tickets' },
 };
 const userTypeLabel = (t) => (state.me.user.sysadmin ? 'System Administrator' : state.me.user.type === 'technician' ? 'Technician' : t ? roleName(t.role, t.isProvider) : '');
-const MAIN_PAGES = new Set(['admin', 'signin', 'ticketsettings', 'eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -763,7 +763,7 @@ async function searchPalette() {
   const pages = [
     ['Dashboard', 'dashboard'], ['Tickets', 'tickets'], ['New ticket', 'newticket'], ['Help Desk', 'helpdesk'], ['Alerts', 'alerts'], ['Customers', 'customers'], ['Devices', 'devices'],
     ['Scripts', 'automation'], ['Patch Management', 'patches'], ['Software', 'software'], ['IT Documentation', 'docs'], ['Knowledge Base', 'kb'], ['Passwords', 'vault'], ['Assets', 'assets'], ['Inventory', 'inventory'], ['Reports', 'reports'],
-    ['Admin (all settings)', 'admin'], ['Ticket settings', 'ticketsettings'], ['Quick replies', 'ticketsettings'], ['Auth keys', 'keys'], ['Audit log', 'audit'], ...(isSysAdmin() ? [['Security & sign-in', 'signin'], ['Team', 'users'], ['Billing', 'billing'], ['SLAs & Contracts', 'contracts'], ['Settings', 'settings'], ['Import from Atera', 'atera']] : []),
+    ['Admin (all settings)', 'admin'], ['Configuration policies', 'configpolicies'], ['Alert settings', 'alertsettings'], ...(isSysAdmin() ? [['Remote access settings', 'remotesettings']] : []), ['Ticket settings', 'ticketsettings'], ['Quick replies', 'ticketsettings'], ['Auth keys', 'keys'], ['Audit log', 'audit'], ...(isSysAdmin() ? [['Security & sign-in', 'signin'], ['Team', 'users'], ['Billing', 'billing'], ['SLAs & Contracts', 'contracts'], ['Settings', 'settings'], ['Import from Atera', 'atera']] : []),
   ].map(([label, p]) => ({ kind: 'Pages', label, sub: '', href: `#/t/${prov}/${p}` }));
   if (!searchCache || Date.now() - searchCache.at > 60_000) {
     list.replaceChildren(h('div', { class: 'pal-empty' }, 'Loading…'));
@@ -807,9 +807,9 @@ function staffNav(t, tid, page, framed) {
   if (t.isProvider) state.navCounts = { tickets: t.stats.tickets, alerts: t.stats.allAlerts };
   const s = state.navCounts || {};
   const sub = (p, label) => h('a', { href: `#/t/${prov}/${p}`, class: page === p && tid === prov ? 'on' : '' }, label);
-  const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, sub('admin', 'All admin settings'), sub('automation', 'Automation'), sub('software', 'Software'), isSysAdmin() ? sub('users', 'Team') : null, isSysAdmin() ? sub('billing', 'Billing') : null, isSysAdmin() ? sub('contracts', 'SLAs & Contracts') : null, sub('ticketsettings', 'Ticket settings'), isSysAdmin() ? sub('signin', 'Security & sign-in') : null, sub('keys', 'Auth keys'), sub('audit', 'Audit log'), isSysAdmin() ? sub('settings', 'Settings') : null, isSysAdmin() ? sub('atera', 'Import from Atera') : null);
+  const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, sub('admin', 'All admin settings'), sub('automation', 'Automation'), sub('software', 'Software'), isSysAdmin() ? sub('users', 'Team') : null, isSysAdmin() ? sub('billing', 'Billing') : null, isSysAdmin() ? sub('contracts', 'SLAs & Contracts') : null, sub('ticketsettings', 'Ticket settings'), sub('configpolicies', 'Configuration policies'), sub('alertsettings', 'Alert settings'), isSysAdmin() ? sub('remotesettings', 'Remote access') : null, isSysAdmin() ? sub('signin', 'Security & sign-in') : null, sub('keys', 'Auth keys'), sub('audit', 'Audit log'), isSysAdmin() ? sub('settings', 'Settings') : null, isSysAdmin() ? sub('atera', 'Import from Atera') : null);
   if (sectionOf(page) === 'automation' && tid === prov) for (const a of adminSub.querySelectorAll('a')) if (a.getAttribute('href').endsWith('/automation')) a.classList.add('on');
-  const adminHead = h('button', { type: 'button', class: `item grp ${!framed && tid === prov && ['admin', 'signin', 'ticketsettings', 'users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera', 'automation', 'eventscan', 'software'].includes(page) ? 'on' : ''}`, onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
+  const adminHead = h('button', { type: 'button', class: `item grp ${!framed && tid === prov && ['configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera', 'automation', 'eventscan', 'software'].includes(page) ? 'on' : ''}`, onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
     icon('admin'), h('span', { class: 'lbl' }, 'Admin'), icon('chevron', 'ico chev up'));
   document.addEventListener('click', (e) => { if (!adminSub.contains(e.target) && !adminHead.contains(e.target)) { adminSub.style.display = 'none'; adminHead.classList.remove('open'); } });
   return h('nav', { class: 'nav' },
@@ -1585,8 +1585,11 @@ async function healthModal(t, m, s, admin) {
   draw();
 }
 
-function monitorSettingsModal(t, s) {
+// Alert rules: a customer's own thresholds (t given), or the defaults every other customer follows (t = null).
+async function monitorSettingsModal(t, s, opts = {}) {
   const err = h('div');
+  let custom = true;
+  if (t && !opts.defaults) { try { const m = await api('GET', `/api/t/${t.id}/monitoring`); custom = m.custom; s = m.settings; } catch { /* use what we have */ } }
   const n = (v, min, max) => h('input', { type: 'number', value: v, min, max, style: 'width:90px' });
   const f = {
     scope: h('select', {}, [['tagged', 'Tagged machines (servers, gateways)'], ['all', 'All machines, including laptops'], ['none', 'Off']].map(([v, l]) => h('option', { value: v, selected: s.offline.scope === v }, l))),
@@ -1596,7 +1599,16 @@ function monitorSettingsModal(t, s) {
     av: h('input', { type: 'checkbox', checked: s.protection.enabled }), sig: n(s.protection.signatureDays, 1, 60), scan: n(s.protection.scanDays, 1, 90),
   };
   const line = (...k) => h('div', { class: 'row', style: 'margin-bottom:12px' }, ...k);
-  openModal('Alert rules', err,
+  const read = () => ({
+    offline: { scope: f.scope.value, minutes: +f.offMin.value }, cpu: { percent: +f.cpu.value, minutes: +f.cpuMin.value },
+    memory: { percent: +f.mem.value, minutes: +f.memMin.value }, disk: { warning: +f.dw.value, critical: +f.dc.value },
+    temperature: { celsius: +f.temp.value }, services: f.svc.checked,
+    protection: { enabled: f.av.checked, signatureDays: +f.sig.value, scanDays: +f.scan.value },
+  });
+  const note = !t ? h('div', { class: 'secret', style: 'margin-bottom:12px' }, 'Every customer without its own alert rules follows these.')
+    : custom ? h('div', { class: 'secret', style: 'margin-bottom:12px' }, `${t.name} has its own alert rules. `, h('a', { href: '#', onclick: action(async (e) => { e.preventDefault(); if (!confirm(`Go back to the default alert rules for ${t.name}?`)) return; await api('DELETE', `/api/t/${t.id}/monitoring/settings`); toast('Following the defaults'); closeModal(); (opts.after || render)(); }, err) }, 'Use the defaults instead'))
+      : h('div', { class: 'okbox', style: 'margin-bottom:12px' }, `${t.name} follows the default alert rules. Saving here gives it its own.`);
+  openModal(t ? `Alert rules: ${t.name}` : 'Default alert rules', err, note,
     h('div', { class: 'field' }, h('label', {}, 'Offline alerts for'), f.scope), line('Alert after', f.offMin, 'minutes without a report'),
     h('h3', {}, 'Thresholds'),
     line('CPU at or above', f.cpu, '% for', f.cpuMin, 'minutes'),
@@ -1609,14 +1621,91 @@ function monitorSettingsModal(t, s) {
     line('Warn when virus definitions are', f.sig, 'days old'),
     line('Warn when no scan has run for', f.scan, 'days'),
     h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'primary', onclick: action(async () => {
-      await api('PUT', `/api/t/${t.id}/monitoring/settings`, {
-        offline: { scope: f.scope.value, minutes: +f.offMin.value }, cpu: { percent: +f.cpu.value, minutes: +f.cpuMin.value },
-        memory: { percent: +f.mem.value, minutes: +f.memMin.value }, disk: { warning: +f.dw.value, critical: +f.dc.value },
-        temperature: { celsius: +f.temp.value }, services: f.svc.checked,
-        protection: { enabled: f.av.checked, signatureDays: +f.sig.value, scanDays: +f.scan.value },
-      });
-      toast('Alert rules saved'); closeModal(); render();
+      if (t) await api('PUT', `/api/t/${t.id}/monitoring/settings`, read());
+      else await api('PUT', '/api/monitoring/defaults', read());
+      toast(t ? 'Alert rules saved' : 'Default alert rules saved'); closeModal(); (opts.after || render)();
     }, err) }, 'Save')));
+}
+
+// ---------- Admin → Configuration policies ----------
+async function configPoliciesPage(main) {
+  const d = await api('GET', '/api/config-policies');
+  const sys = isSysAdmin();
+  const dt = d.defaults;
+  main.append(header('Configuration policies', 'What applies to each customer: alert thresholds, remote access, the patch profile for its Windows computers, and automations.'));
+  main.append(h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('h2', {}, 'Defaults'),
+    h('div', { class: 'row' },
+      sys ? h('button', { onclick: () => monitorSettingsModal(null, dt) }, 'Edit default alert rules') : null,
+      sys ? h('button', { onclick: () => go(`#/t/${state.me.provider.id}/remotesettings`) }, 'Remote access settings') : null)),
+    h('p', { class: 'muted small', style: 'margin:0' },
+      `Alert rules: offline after ${dt.offline.minutes} min (${dt.offline.scope === 'all' ? 'all machines' : dt.offline.scope === 'none' ? 'off' : 'tagged machines'}) · CPU ${dt.cpu.percent}% for ${dt.cpu.minutes} min · memory ${dt.memory.percent}% for ${dt.memory.minutes} min · disk ${dt.disk.warning}% / ${dt.disk.critical}% · ${dt.temperature.celsius}°C · antivirus ${dt.protection.enabled ? 'on' : 'off'}. `,
+      `Remote access: ${d.remoteDefault === 'ask' ? 'ask the user first' : 'unattended'}.`)));
+  const tag = (txt, cls = '') => h('span', { class: `chip ${cls}` }, txt);
+  main.append(h('div', { class: 'tablewrap' }, h('table', {},
+    h('thead', {}, h('tr', {}, ['Customer', 'Devices', 'Alert rules', 'Remote access', 'Patch profile', 'Automations'].map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.customers.map((c) => h('tr', {},
+      h('td', {}, h('a', { class: 'name', href: `#/t/${c.id}/overview` }, c.name), c.provider ? h('div', { class: 'sub' }, 'Your organization') : null),
+      h('td', {}, String(c.devices), c.unmanaged ? h('div', { class: 'sub' }, `${c.unmanaged} not managed`) : null),
+      h('td', {}, h('button', { class: 'linkbtn', title: 'Open its alert rules', onclick: () => monitorSettingsModal({ id: c.id, name: c.name }, dt, { after: render }) }, c.thresholds === 'custom' ? tag('Its own', 'warn') : tag('Default'))),
+      h('td', {}, c.remote.mode === 'ask' ? 'Ask first' : 'Unattended', h('div', { class: 'sub' }, c.remote.own ? 'its own setting' : 'default')),
+      h('td', {}, c.windows ? [c.patch.profiles.map((p) => h('div', {}, p.name, c.patch.profiles.length > 1 ? h('span', { class: 'sub' }, ` (${p.count})`) : null)),
+        c.patch.uncovered ? h('div', { class: 'sub', style: 'color:var(--bad)' }, `${c.patch.uncovered} not covered`) : null] : h('span', { class: 'sub' }, 'No Windows computers')),
+      h('td', {}, c.automations.length ? h('span', { title: c.automations.join('\n') }, `${c.automations.length}: ${c.automations.slice(0, 2).join(', ')}${c.automations.length > 2 ? '…' : ''}`) : h('span', { class: 'sub' }, 'None'))))))));
+}
+
+// ---------- Admin → Alert settings ----------
+async function alertSettingsPage(main) {
+  const d = await api('GET', '/api/alert-settings');
+  const at = isSysAdmin() ? await api('GET', '/api/settings/auto-tickets').catch(() => null) : null;
+  const err = h('div');
+  const s = structuredClone(d.settings);
+  const TICKET = { offline: 'offline', backup: 'backup' };
+  const lv = (k, which) => h('select', { style: 'width:auto', disabled: !d.canEdit, onchange: (e) => { s[k][which] = e.target.value; toEl[k].disabled = s[k].email === 'off'; } },
+    [['off', 'Off'], ['critical', 'Critical only'], ['all', 'Every alert']].map(([v, l]) => h('option', { value: v, selected: s[k][which] === v }, l)));
+  const toEl = {};
+  main.append(header('Alert settings', 'Who hears about a new alert, for each kind. The thresholds that open alerts are under Configuration policies.'));
+  if (!d.emailOn) main.append(h('div', { class: 'secret' }, 'Ticket email isn\'t switched on yet (Admin → Settings → Ticket email), so the email column won\'t send until it is.'));
+  main.append(h('div', { class: 'card' }, err, h('div', { class: 'tablewrap' }, h('table', {},
+    h('thead', {}, h('tr', {}, ['Alert', 'Bell (every technician)', 'Email', 'Email to', 'Automatic ticket'].map((x) => h('th', {}, x)))),
+    h('tbody', {}, Object.entries(d.kinds).map(([k, label]) => {
+      toEl[k] = h('input', { type: 'text', value: s[k].to.join(', '), placeholder: 'Email addresses, comma between', disabled: !d.canEdit || s[k].email === 'off', oninput: (e) => { s[k].to = e.target.value; } });
+      return h('tr', {}, h('td', {}, h('b', {}, label)), h('td', {}, lv(k, 'bell')), h('td', {}, lv(k, 'email')), h('td', { style: 'min-width:220px' }, toEl[k]),
+        h('td', { class: 'sub' }, TICKET[k] ? (at ? (at[TICKET[k]] ? 'On (Beacon)' : 'Off') : '—') : k === 'threat' || k === 'protect' ? 'Use a ticket rule' : '—'));
+    })))),
+    d.canEdit ? h('div', { class: 'row', style: 'justify-content:space-between;margin-top:12px' },
+      h('button', { onclick: () => { sessionStorage.setItem('scrollToCard', 'Automatic tickets'); go(`#/t/${state.me.provider.id}/settings`); } }, 'Automatic tickets…'),
+      h('button', { class: 'primary', onclick: action(async () => { await api('PUT', '/api/alert-settings', { settings: s }); toast('Alert settings saved'); render(); }, err) }, 'Save')) : h('p', { class: 'sub' }, 'Only a System Administrator can change these.')));
+}
+
+// ---------- Admin → Remote access settings ----------
+async function remoteSettingsPage(main) {
+  if (!isSysAdmin()) { main.append(header('Remote access settings'), h('div', { class: 'err' }, 'Only a System Administrator can change this.')); return; }
+  const d = await api('GET', '/api/remote-settings');
+  const err = h('div');
+  const MODE = { ask: 'Ask the user first', unattended: 'Unattended (connect without asking)' };
+  const mode = h('select', { style: 'width:auto' }, Object.entries(MODE).map(([k, l]) => h('option', { value: k, selected: d.settings.mode === k }, l)));
+  const who = h('select', { style: 'width:auto' }, [['all', 'Every technician'], ['sysadmin', 'System Administrators only']].map(([k, l]) => h('option', { value: k, selected: d.settings.who === k }, l)));
+  main.append(header('Remote access settings', 'Taking control of a computer\'s screen: whether the person at it is asked first, and who may do it.'));
+  main.append(h('div', { class: 'card', style: 'max-width:820px' }, h('h2', {}, 'Defaults'), err,
+    h('div', { class: 'field' }, h('label', {}, 'When a technician connects'), mode,
+      h('div', { class: 'hint' }, '"Ask first" shows the person an Allow / Deny box; "unattended" connects straight away (servers, after hours). Either way a red "being shared" bar shows and every session is logged.')),
+    h('div', { class: 'field' }, h('label', {}, 'Who may take control'), who, h('div', { class: 'hint' }, 'Applies to SBS staff. Customer users can still reach their own computers if they\'re allowed to.')),
+    h('button', { class: 'primary', onclick: action(async () => { await api('PUT', '/api/remote-settings', { mode: mode.value, who: who.value }); toast('Saved'); render(); }, err) }, 'Save')));
+  main.append(h('div', { class: 'card' }, h('h2', {}, 'Customers'),
+    h('p', { class: 'muted small' }, 'A customer can have its own choice; the rest follow the default.'),
+    h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Customer', 'When a technician connects'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, d.customers.map((c) => {
+        const sel = h('select', { style: 'width:auto', onchange: action(async (e) => { await api('PUT', `/api/t/${c.id}/screen/settings`, { mode: e.target.value }); toast(`${c.name}: saved`); render(); }) },
+          h('option', { value: 'default', selected: !c.mode }, `Default (${d.settings.mode === 'ask' ? 'ask first' : 'unattended'})`),
+          Object.entries(MODE).map(([k, l]) => h('option', { value: k, selected: c.mode === k }, l)));
+        return h('tr', {}, h('td', {}, c.name, c.provider ? h('div', { class: 'sub' }, 'Your organization') : null), h('td', {}, sel));
+      }))))));
+  main.append(h('div', { class: 'card' }, h('h2', {}, 'Devices with their own setting'),
+    h('p', { class: 'muted small' }, 'Set one on a device: Devices → the device → Actions ▾ → Remote access.'),
+    d.devices.length ? h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Device', 'Customer', 'Setting', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, d.devices.map((x) => h('tr', {}, h('td', {}, h('a', { href: `#/t/${x.tenantId}/device/${x.id}` }, x.name)), h('td', {}, x.customer), h('td', {}, MODE[x.mode]),
+        h('td', { style: 'text-align:right' }, h('button', { class: 'sm', onclick: action(async () => { await api('PUT', `/api/devices/${x.id}/remote-mode`, { mode: null }); toast('Follows its customer'); render(); }) }, 'Follow the customer')))))))
+      : h('div', { class: 'empty' }, 'None: every device follows its customer.')));
 }
 
 // ---------- protect (antivirus) ----------
@@ -4667,9 +4756,17 @@ function deviceActions(x) {
       btn('Shut down…', 'It stays off until someone turns it on', () => powerModal(x, 'shutdown'), 'danger'),
       win ? btn('Restart in Safe Mode with Networking…', 'For the next start only', () => powerModal(x, 'safemode')) : null,
       btn('Cancel pending restart or shutdown', null, () => powerModal(x, 'cancel')),
+      head('Remote access'),
+      btn('Ask the user first', 'Before anyone takes control of this device', () => setRemoteMode(x, 'ask')),
+      btn('Unattended', 'Connect without asking (e.g. a server)', () => setRemoteMode(x, 'unattended')),
+      btn('Follow the customer\'s setting', null, () => setRemoteMode(x, null)),
       head('Management'),
       x.unmanaged ? btn('Manage again', 'Patches, monitoring, alerts and automations start again', () => setManaged(x, true))
         : btn('Stop managing…', 'Keep the agent (remote, VPN, files) but no patches, monitoring or automations', () => setManaged(x, false)))));
+}
+async function setRemoteMode(x, mode) {
+  const r = await api('PUT', `/api/devices/${x.id}/remote-mode`, { mode });
+  toast(`${x.name}: ${r.mode === 'ask' ? 'ask the user first' : 'unattended'}${r.own ? '' : ' (from its customer)'}`);
 }
 async function setManaged(x, on) {
   if (!on && !confirm(`Stop managing ${x.name}?\n\nThe agent stays on, so remote access, the VPN and these tools still work. But it gets no patches, no monitoring or alerts (its open alerts close), and no automations.`)) return;
@@ -9558,14 +9655,14 @@ function adminGroups() {
       ['Patch management', 'Patch profiles: what installs, where and when.', P('patches')],
       ['IT automation', 'Scheduled scripts and "when this alert opens, run that".', P('automation', null, 'policies')],
       ['Scripts', 'Your script library.', P('automation', null, 'scripts')],
-      ['Thresholds', 'CPU, memory, disk, temperature and offline limits. Set per customer: Customers → a customer → Monitoring → Alert rules.', P('customers')],
-      ['Alert settings', 'Which alerts make tickets.', sys ? P('settings', 'Automatic tickets') : null],
-      ['Configuration policies', 'One place for which thresholds and profiles apply to each customer.', soon('Planned')],
+      ['Thresholds', 'CPU, memory, disk, temperature and offline limits: the defaults, and customers with their own.', P('configpolicies')],
+      ['Alert settings', 'Who hears about each kind of alert: the bell, email; and which make tickets.', P('alertsettings')],
+      ['Configuration policies', 'What applies to each customer: alert rules, remote access, patch profile, automations.', P('configpolicies')],
       ['Software management', 'Programs and bundles to install.', P('software')],
       ['Event log scans', 'Search Windows event logs on a schedule.', P('eventscan')],
       ['Network Discovery alerts', 'Who hears about new devices on a network.', soon('Planned')],
       ['SNMP templates', 'Printer, switch and firewall values to watch.', soon('Later')],
-      ['Remote access settings', 'Ask the user first, who may connect.', soon('Planned')],
+      ['Remote access settings', 'Ask the user first or unattended; who may take control.', sys ? P('remotesettings') : null],
       ['Auth keys', 'Keys for installing the agent.', P('keys')],
     ]],
     ['ticketing', 'Support and ticketing', 'tickets', [
