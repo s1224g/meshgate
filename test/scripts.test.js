@@ -209,6 +209,10 @@ test('device page: Hardware, Disks, OS & Security from one script (Linux for rea
   assert.equal(w.os.office.length, 1);
   assert.equal(w.os.antivirus.length, 2);
   assert.equal(w.os.antispyware.length, 1);
+  // Duplicate Security Center entries show once; no anti-spyware reported: the antivirus covers it.
+  const w2 = parseSystem(true, JSON.stringify({ hardware: {}, disks: [], os: { antivirus: [{ name: 'Webroot SecureAnywhere', on: true, current: true }, { name: 'Webroot SecureAnywhere', on: true, current: true }, { name: 'Windows Defender', on: false, current: true }], antispyware: [] } }));
+  assert.deepEqual(w2.os.antivirus.map((x) => x.name), ['Webroot SecureAnywhere', 'Windows Defender']);
+  assert.deepEqual(w2.os.antispyware.map((x) => [x.name, x.viaAntivirus]), [['Webroot SecureAnywhere', true], ['Windows Defender', true]]);
   assert.deepEqual(w.os.firewall.map((x) => x.on), [true, true, false]);
 });
 
