@@ -244,6 +244,11 @@ On a device page (technicians), read from the computer itself (press **Refresh**
   - **Preview** shows which computers it covers and what it would install on each, and what its rules hold back.
 - **History** of installs.`),
 
+  A('software-bundles', 'Software bundles', 'staff', 'software bundle bundles bulk install several programs new workstation', `
+Admin → **Software** → **Bundles**: several programs from the repository installed together, in order (for example, everything a new workstation needs).
+- **+ New bundle**: a name, who can use it (SBS only, one customer, or everyone), then tick programs and put them in order with ↑ ↓. A customer's bundle can hold that customer's programs as well as ones for everyone.
+- **Install…**: choose customers or computers; each Windows computer installs the programs one after another, silently, as SYSTEM. Each program's results show in its install history and in Automation's run history.`),
+
   A('software', 'Software repository', 'staff', 'software repository install deploy package msi exe winget uninstall', `
 Admin → **Software** (global or per customer).
 - **Add software**: upload an installer (.msi, .exe, .msix, .ps1, .zip), give a download link, or use a **winget** package ID. Set install arguments (silent defaults are filled in) and an uninstall command.

@@ -184,6 +184,88 @@ function install(deps) {
       categories: db.all("SELECT DISTINCT category FROM software_packages WHERE category != '' ORDER BY category").map((r) => r.category),
     };
   });
+  // ---------- bundles: several packages installed together, in order ----------
+  const getBundle = (id) => { const b = db.get('SELECT * FROM sw_bundles WHERE id = ?', id); if (!b) throw new HttpError(404, 'bundle not found'); return b; };
+  const bundleItems = (id) => db.all('SELECT p.* FROM sw_bundle_items i JOIN software_packages p ON p.id = i.package_id WHERE i.bundle_id = ? ORDER BY i.position', id);
+  const pubBundle = (b) => {
+    const items = bundleItems(b.id);
+    return { id: b.id, name: b.name, description: b.description, tenantId: b.tenant_id, customer: tenantName(b.tenant_id), useBy: !b.tenant_id ? 'everyone' : b.tenant_id === providerId() ? 'sbs' : 'customer',
+      packages: items.map((p) => ({ id: p.id, name: p.name, version: p.version, ready: ready(p), kind: p.kind, source: p.source })), ready: items.length > 0 && items.every(ready), createdBy: b.created_by, updatedAt: b.updated_at };
+  };
+  function readBundle(body, cur) {
+    const name = str(body.name ?? cur?.name, 120).trim();
+    if (!name) throw bad('give the bundle a name, e.g. New workstation');
+    let tenantId = cur ? cur.tenant_id : null;
+    if (body.useBy !== undefined) tenantId = body.useBy === 'sbs' ? providerId() : body.useBy === 'customer' ? String(body.tenantId || '') : null;
+    if (tenantId && !db.get('SELECT 1 FROM tenants WHERE id = ?', tenantId)) throw bad('choose the customer');
+    const ids = body.packageIds !== undefined ? [...new Set((Array.isArray(body.packageIds) ? body.packageIds : []).map(String))] : bundleItems(cur.id).map((p) => p.id);
+    if (!ids.length) throw bad('add at least one program');
+    if (ids.length > 50) throw bad('up to 50 programs in a bundle');
+    for (const id of ids) {
+      const p = db.get('SELECT tenant_id, name FROM software_packages WHERE id = ?', id);
+      if (!p) throw bad('one of those programs is no longer in the repository');
+      if (p.tenant_id && p.tenant_id !== tenantId) throw bad(`${p.name} is only for ${tenantName(p.tenant_id)}: it can't go in this bundle`);
+    }
+    return { name, description: str(body.description ?? cur?.description ?? '', 300), tenantId, ids };
+  }
+  const saveItems = (id, ids) => { db.run('DELETE FROM sw_bundle_items WHERE bundle_id = ?', id); ids.forEach((pid, i) => db.run('INSERT INTO sw_bundle_items (bundle_id, package_id, position) VALUES (?,?,?)', id, pid, i)); };
+  route('GET', '/api/software/bundles', ({ req, url }) => {
+    requireTech(req);
+    const scope = url.searchParams.get('scope');
+    const rows = scope && scope !== 'all' ? db.all('SELECT * FROM sw_bundles WHERE tenant_id IS NULL OR tenant_id = ? ORDER BY name COLLATE NOCASE', scope) : db.all('SELECT * FROM sw_bundles ORDER BY name COLLATE NOCASE');
+    return { bundles: rows.map(pubBundle) };
+  });
+  route('POST', '/api/software/bundles', ({ req, body }) => {
+    const u = requireTech(req);
+    const v = readBundle(body, null), id = U.id('swb');
+    db.tx(() => {
+      db.run('INSERT INTO sw_bundles (id, name, description, tenant_id, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?)', id, v.name, v.description, v.tenantId, who(u), U.now(), U.now());
+      saveItems(id, v.ids);
+    });
+    audit(v.tenantId || providerId() || null, u.email, 'software.bundle', v.name, `created: ${v.ids.length} programs`);
+    return pubBundle(getBundle(id));
+  });
+  route('PATCH', '/api/software/bundles/:id', ({ req, p, body }) => {
+    const u = requireTech(req);
+    const cur = getBundle(p.id);
+    const v = readBundle(body, cur);
+    db.tx(() => {
+      db.run('UPDATE sw_bundles SET name = ?, description = ?, tenant_id = ?, updated_at = ? WHERE id = ?', v.name, v.description, v.tenantId, U.now(), cur.id);
+      saveItems(cur.id, v.ids);
+    });
+    audit(v.tenantId || providerId() || null, u.email, 'software.bundle', v.name, 'changed');
+    return pubBundle(getBundle(cur.id));
+  });
+  route('DELETE', '/api/software/bundles/:id', ({ req, p }) => {
+    const u = requireTech(req);
+    const cur = getBundle(p.id);
+    db.run('DELETE FROM sw_bundles WHERE id = ?', cur.id);
+    audit(cur.tenant_id || providerId() || null, u.email, 'software.bundle', cur.name, 'deleted');
+    return { ok: true };
+  });
+  // Install every program in the bundle, in order (each device runs them one after another).
+  route('POST', '/api/software/bundles/:id/deploy', ({ req, p, body }) => {
+    const u = requireTech(req);
+    const b = getBundle(p.id);
+    const items = bundleItems(b.id);
+    if (!items.length) throw bad('the bundle is empty');
+    const notReady = items.filter((x) => !ready(x));
+    if (notReady.length) throw bad(`upload the installer first: ${notReady.map((x) => x.name).join(', ')}`);
+    let targets = body.targets;
+    if (b.tenant_id) { // a customer's bundle only goes to that customer's devices
+      const t = automation.readTargets(body.targets);
+      targets = t.all ? { tenantIds: [b.tenant_id] } : { tenantIds: t.tenantIds.filter((x) => x === b.tenant_id), nodeIds: t.nodeIds.filter((n) => db.get('SELECT 1 FROM nodes WHERE id = ? AND tenant_id = ?', n, b.tenant_id)) };
+      if (!targets.tenantIds.length && !targets.nodeIds?.length) throw bad(`this bundle is for ${tenantName(b.tenant_id)} and can only be installed on its devices`);
+    }
+    const done = [], skipped = [];
+    for (const pkg of items) {
+      try { const r = deploy(req, u, pkg, 'install', targets); done.push({ name: pkg.name, runs: r.runs }); } catch (e) { skipped.push({ name: pkg.name, why: e.message }); }
+    }
+    if (!done.length) throw bad(skipped[0]?.why || 'nothing to install');
+    audit(b.tenant_id || providerId() || null, u.email, 'software.bundle_install', b.name, { programs: done.length, devices: Math.max(...done.map((x) => x.runs)) });
+    return { installed: done, skipped, devices: Math.max(...done.map((x) => x.runs)) };
+  });
+
   route('GET', '/api/software/:id', ({ req, p }) => { requireTech(req); return pub(getPkg(p.id)); });
   route('POST', '/api/software', ({ req, body }) => {
     const u = requireTech(req);
@@ -265,13 +347,11 @@ function install(deps) {
   });
 
   // ---------- install / uninstall on devices ----------
-  route('POST', '/api/software/:id/deploy', ({ req, p, body }) => {
-    const u = requireTech(req);
-    const pkg = getPkg(p.id);
-    const action = body.action === 'uninstall' ? 'uninstall' : 'install';
+  route('POST', '/api/software/:id/deploy', ({ req, p, body }) => deploy(req, requireTech(req), getPkg(p.id), body.action === 'uninstall' ? 'uninstall' : 'install', body.targets));
+  function deploy(req, u, pkg, action, targetsIn) {
     if (!ready(pkg)) throw bad('upload the installer file first');
     if (action === 'uninstall' && pkg.source !== 'winget' && !pkg.uninstall_cmd) throw bad('add an uninstall command to this package first');
-    let targets = automation.readTargets(body.targets);
+    let targets = automation.readTargets(targetsIn);
     // A customer's package only goes to that customer's devices.
     if (pkg.tenant_id) {
       if (targets.all) targets = { tenantIds: [pkg.tenant_id], nodeIds: [] };
@@ -293,7 +373,7 @@ function install(deps) {
     db.run('INSERT INTO software_installs (id, package_id, package_name, action, batch_id, requested_by, created_at) VALUES (?,?,?,?,?,?,?)', U.id('swi'), pkg.id, script.name, action, out.batchId, who(u), U.now());
     audit(pkg.tenant_id || providerId() || null, u.email, `software.${action}`, pkg.name, { devices: out.runs });
     return { ...out, devices: devices.length };
-  });
+  }
   // Where a package was installed, newest first, with each device's result.
   route('GET', '/api/software/:id/installs', ({ req, p }) => {
     requireTech(req);

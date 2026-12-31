@@ -777,6 +777,23 @@ CREATE TABLE IF NOT EXISTS webroot_keys (
   updated_at INTEGER NOT NULL
 );
 
+-- Software bundles: several repository packages installed together, in order (software.js).
+CREATE TABLE IF NOT EXISTS sw_bundles (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  tenant_id TEXT REFERENCES tenants(id) ON DELETE CASCADE, -- NULL: every customer; else that customer (or SBS)
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sw_bundle_items (
+  bundle_id TEXT NOT NULL REFERENCES sw_bundles(id) ON DELETE CASCADE,
+  package_id TEXT NOT NULL REFERENCES software_packages(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  PRIMARY KEY (bundle_id, package_id)
+);
+
 -- Inventory: what SBS sells. Each item (a model) is counted by serial number (one row per unit) or by quantity.
 CREATE TABLE IF NOT EXISTS inv_items (
   id TEXT PRIMARY KEY,
