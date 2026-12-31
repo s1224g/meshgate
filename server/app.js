@@ -10,7 +10,6 @@ const U = require('./lib/util');
 
 const ROLE_RANK = { member: 1, admin: 2, owner: 3 };
 const ONLINE_MS = 70_000;
-const SESSION_MS = 7 * 24 * 3600_000;
 const POLL_WAIT_MS = 25_000;
 
 class HttpError extends Error {
@@ -361,8 +360,9 @@ function createApp(opts = {}) {
 
   function startSession(res, userId) {
     const tok = U.token('mgs', 32);
-    db.run('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)', U.sha256(tok), userId, U.now() + SESSION_MS);
-    res.setHeader('set-cookie', `mg_session=${tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}${cfg.secureCookies ? '; Secure' : ''}`);
+    const ms = signin.sessionMs();
+    db.run('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)', U.sha256(tok), userId, U.now() + ms);
+    res.setHeader('set-cookie', `mg_session=${tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(ms / 1000)}${cfg.secureCookies ? '; Secure' : ''}`);
   }
 
   function rateLimit(key) {
@@ -435,15 +435,30 @@ function createApp(opts = {}) {
     });
   });
 
+  // Security and authentication: two-step sign-in, lockout, how long a sign-in lasts.
+  const signin = require('./signin').install({ route, db, cfg, requireUser, providerRole, isSysAdmin, HttpError, bad, audit, providerId, U });
   route('POST', '/api/auth/login', ({ body, req, res }) => {
-    // Only wrong passwords count toward the limit (10 in 15 minutes); a successful sign-in clears it.
-    const key = `${clientIp(req)}|${String(body.email).toLowerCase()}`;
-    if ((loginAttempts.get(key) || []).filter((x) => U.now() - x < 15 * 60_000).length >= 10) throw new HttpError(429, 'too many attempts, try again later');
-    const u = db.get('SELECT * FROM users WHERE email = ?', String(body.email || '').trim());
-    if (!u || !U.verifyPassword(String(body.password || ''), u.password_hash)) { rateLimit(key); throw new HttpError(401, 'wrong email or password'); }
-    loginAttempts.delete(key);
+    // Wrong passwords lock the account for a while (Admin → Security); one address trying many accounts is slowed too.
+    const email = String(body.email || '').trim().toLowerCase();
+    const ipKey = `ip|${clientIp(req)}`;
+    if ((loginAttempts.get(ipKey) || []).filter((x) => U.now() - x < 15 * 60_000).length >= 50) throw new HttpError(429, 'too many attempts, try again later');
+    signin.checkLock(email);
+    const u = db.get('SELECT * FROM users WHERE email = ? COLLATE NOCASE', email);
+    if (!u || !U.verifyPassword(String(body.password || ''), u.password_hash)) {
+      signin.fail(email);
+      const a = (loginAttempts.get(ipKey) || []).filter((x) => U.now() - x < 15 * 60_000); a.push(U.now()); loginAttempts.set(ipKey, a);
+      throw new HttpError(401, 'wrong email or password');
+    }
+    const ticket = signin.afterPassword(u);
+    if (ticket) return { mfa: true, ticket }; // step 2: the code from their phone
+    signin.clear(email);
     startSession(res, u.id);
     return { ok: true };
+  });
+  route('POST', '/api/auth/mfa', ({ body, res }) => {
+    const r = signin.finishCode(body.ticket, body.code);
+    startSession(res, r.user.id);
+    return { ok: true, usedBackup: r.usedBackup, backupLeft: r.backupLeft };
   });
 
   route('POST', '/api/auth/logout', ({ req, res }) => {
@@ -462,7 +477,7 @@ function createApp(opts = {}) {
       .filter((t) => t.role)
       .sort((a, b) => (b.provider - a.provider) || a.name.localeCompare(b.name));
     return {
-      user: { id: u.id, email: u.email, name: u.name, superadmin: !!u.is_superadmin, sysadmin: isSysAdmin(u), type: isSysAdmin(u) ? 'sysadmin' : providerRole(u) ? 'technician' : null, mustChangePassword: !!u.must_change_password },
+      user: { id: u.id, email: u.email, name: u.name, superadmin: !!u.is_superadmin, sysadmin: isSysAdmin(u), type: isSysAdmin(u) ? 'sysadmin' : providerRole(u) ? 'technician' : null, mustChangePassword: !!u.must_change_password, mustSetUpMfa: signin.mustEnroll(u), mfa: signin.enabled(u.id) },
       tenants,
       provider: prov ? { id: prov, name: all.find((t) => t.id === prov)?.name, staff } : null,
       allowCreateOrg: prov ? staff : (cfg.allowSignup || !!u.is_superadmin),
@@ -1316,6 +1331,8 @@ function createApp(opts = {}) {
       req.user = isAgent ? null : sessionUser(req);
       // A temporary password (new account or admin reset): nothing but choosing your own until you do.
       if (req.user?.must_change_password && !TEMP_PW_OK.has(`${req.method} ${url.pathname}`)) throw new HttpError(403, 'choose your own password first');
+      // Required to use two-step sign-in but not set up yet: nothing but setting it up.
+      if (req.user && !req.user.must_change_password && signin.mustEnroll(req.user) && !TEMP_PW_OK.has(`${req.method} ${url.pathname}`) && !url.pathname.startsWith('/api/me/mfa')) throw new HttpError(403, 'set up two-step sign-in first');
       const body = req.method === 'GET' || r.raw ? {} : await readBody(req, r.maxBody);
       const out = await r.handler({ req, res, p, body, url });
       if (out !== undefined && !res.headersSent) send(res, 200, out);

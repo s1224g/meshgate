@@ -104,7 +104,7 @@ window.addEventListener('hashchange', render);
 
 async function loadMe() {
   try { state.me = await api('GET', '/api/me'); } catch { state.me = null; }
-  if (state.me && !state.me.user.mustChangePassword) await Promise.all([loadTicketStatuses(), api('GET', '/api/me/quicklinks').then((r) => { state.quick = r.links; }).catch(() => { state.quick = []; }), isStaff() ? loadNotes() : null]);
+  if (state.me && !state.me.user.mustChangePassword && !state.me.user.mustSetUpMfa) await Promise.all([loadTicketStatuses(), api('GET', '/api/me/quicklinks').then((r) => { state.quick = r.links; }).catch(() => { state.quick = []; }), isStaff() ? loadNotes() : null]);
 }
 
 async function render() {
@@ -119,6 +119,7 @@ async function render() {
     return go(state.config.needsSetup ? '#/signup' : '#/login');
   }
   if (state.me.user.mustChangePassword) return choosePasswordPage(); // a temporary password: choose your own first
+  if (state.me.user.mustSetUpMfa) return mfaRequiredPage(); // required by an administrator: set up two-step sign-in first
   const after = sessionStorage.getItem('after');
   if (after) { sessionStorage.removeItem('after'); if (after !== hash) return go(after); }
   let m;
@@ -128,7 +129,7 @@ async function render() {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
     state.routeArg2 = m[4] || null;
-    const pages = { files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
+    const pages = { admin: adminHomePage, signin: signinPage, files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -144,7 +145,8 @@ function authPage(mode) {
   const form = h('form', {
     onsubmit: action(async () => {
       const f = Object.fromEntries(new FormData(form));
-      await api('POST', signup ? '/api/auth/signup' : '/api/auth/login', f);
+      const r = await api('POST', signup ? '/api/auth/signup' : '/api/auth/login', f);
+      if (r?.mfa) return codeStep(r.ticket);
       state.me = null;
       go('#/');
     }, err),
@@ -167,6 +169,96 @@ function authPage(mode) {
     h('p', { class: 'muted small', style: 'margin-top:16px;text-align:center' },
       signup ? h('a', { href: '#/login' }, 'I already have an account')
         : state.config.allowSignup ? h('a', { href: '#/signup' }, 'Create an account') : 'Ask an administrator for an invite.'))));
+}
+
+// Sign-in, step 2: the 6-digit code from the authenticator app (or a backup code).
+function codeStep(ticket) {
+  const err = h('div');
+  const code = h('input', { type: 'text', name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', required: true, maxlength: 11, placeholder: '123 456', style: 'font-size:20px;letter-spacing:3px;text-align:center' });
+  const form = h('form', { onsubmit: action(async () => {
+    const r = await api('POST', '/api/auth/mfa', { ticket, code: code.value });
+    if (r.usedBackup) sessionStorage.setItem('backupNote', String(r.backupLeft));
+    state.me = null; go('#/');
+  }, err) }, err,
+  h('div', { class: 'field' }, h('label', {}, 'Code from your authenticator app'), code,
+    h('div', { class: 'hint' }, 'Lost your phone? Enter one of your backup codes instead (like 3f9a2-c81d0).')),
+  h('button', { class: 'primary', type: 'submit', style: 'width:100%;justify-content:center' }, 'Verify'));
+  $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' },
+    h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Beacon'),
+    h('h1', { style: 'margin-bottom:4px' }, 'Two-step sign-in'),
+    h('p', { class: 'muted' }, 'Open your authenticator app and enter the code for SBS Beacon.'),
+    form,
+    h('p', { class: 'muted small', style: 'margin-top:16px;text-align:center' }, h('a', { href: '#/login', onclick: () => setTimeout(render, 0) }, 'Start over'), ' · Still stuck? Ask your administrator to reset it.'))));
+  code.focus();
+}
+
+// Two-step sign-in setup: scan the QR code, enter a code, save the backup codes. Used from My account,
+// and as a full page when an administrator requires it.
+async function mfaSetup(box, done) {
+  const err = h('div');
+  const s = await api('POST', '/api/me/mfa/setup');
+  const qr = h('div', { style: 'background:#fff;display:inline-block;padding:4px;border-radius:8px;border:1px solid var(--line)' });
+  try { qr.innerHTML = qrSvg(s.uri, 4); } catch { qr.textContent = 'QR code unavailable: type the key below.'; }
+  const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 7, placeholder: '123456', style: 'max-width:160px;font-size:18px;letter-spacing:2px' });
+  box.replaceChildren(err,
+    h('ol', { style: 'padding-left:18px;margin:0 0 12px;line-height:1.6' },
+      h('li', {}, 'Install an authenticator app on your phone if you don\'t have one: Microsoft Authenticator, Google Authenticator or similar.'),
+      h('li', {}, 'In the app, add an account and scan this code:'),
+    ),
+    h('div', { class: 'row', style: 'gap:18px;align-items:center;flex-wrap:wrap;margin-bottom:12px' }, qr,
+      h('div', { class: 'sub', style: 'max-width:300px' }, 'Can\'t scan? Choose "enter a setup key" in the app and type:', h('div', { class: 'mono', style: 'margin-top:6px;font-size:14px;user-select:all' }, s.secret))),
+    h('div', { class: 'field' }, h('label', {}, '3. Enter the 6-digit code the app shows'), code),
+    h('button', { class: 'primary', onclick: action(async () => {
+      const r = await api('POST', '/api/me/mfa/enable', { code: code.value });
+      showBackupCodes(box, r.backupCodes, done);
+    }, err) }, 'Turn on two-step sign-in'));
+  code.focus();
+}
+function showBackupCodes(box, codes, done) {
+  const text = codes.join('\n');
+  box.replaceChildren(
+    h('div', { class: 'okbox', style: 'margin-bottom:10px' }, 'Two-step sign-in is on.'),
+    h('p', {}, h('b', {}, 'Save these backup codes now.'), ' Each one signs you in once if you lose your phone. They won\'t be shown again.'),
+    h('div', { class: 'mono', style: 'display:grid;grid-template-columns:repeat(2,max-content);gap:6px 28px;padding:12px 16px;border:1px dashed var(--line);border-radius:8px;margin-bottom:12px;user-select:all' }, codes.map((c) => h('span', {}, c))),
+    h('div', { class: 'row' },
+      h('button', { onclick: () => { navigator.clipboard.writeText(text); toast('Copied'); } }, 'Copy'),
+      h('button', { onclick: () => { const a = h('a', { href: URL.createObjectURL(new Blob([`SBS Beacon backup codes for ${state.me.user.email}\n\n${text}\n`], { type: 'text/plain' })), download: 'sbs-beacon-backup-codes.txt' }); a.click(); } }, 'Download'),
+      h('button', { class: 'primary', onclick: done }, 'I saved them')));
+}
+// An administrator requires two-step sign-in and this person hasn't set it up: nothing else until they do.
+function mfaRequiredPage() {
+  const box = h('div', {}, h('div', { class: 'sub' }, 'Loading…'));
+  $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card', style: 'max-width:560px' },
+    h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Beacon'),
+    h('h1', { style: 'margin-bottom:4px' }, 'Set up two-step sign-in'),
+    h('p', { class: 'muted' }, `Your administrator requires a code from your phone when you sign in. Set it up to continue (${state.me.user.email}).`),
+    box,
+    h('p', { class: 'muted small', style: 'margin-top:16px;text-align:center' }, h('a', { href: '#', onclick: action(async (e) => { e.preventDefault(); await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }) }, 'Sign out')))));
+  mfaSetup(box, () => { state.me = null; render(); }).catch((e) => box.replaceChildren(h('div', { class: 'err' }, e.message)));
+}
+// My account → Two-step sign-in.
+async function mfaModal() {
+  const st = await api('GET', '/api/me/mfa');
+  const box = h('div');
+  const err = h('div');
+  if (!st.enabled) {
+    openModal('Two-step sign-in', box);
+    await mfaSetup(box, () => { closeModal(); toast('Two-step sign-in is on'); loadMe().then(render); });
+    return;
+  }
+  const pw = h('input', { type: 'password', autocomplete: 'current-password' });
+  const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 11, placeholder: '123456', style: 'max-width:160px' });
+  openModal('Two-step sign-in', err,
+    h('div', { class: 'okbox', style: 'margin-bottom:12px' }, `On since ${new Date(st.enabledAt).toLocaleDateString()}. ${st.backupLeft} backup code${st.backupLeft === 1 ? '' : 's'} left.`),
+    st.backupLeft <= 3 ? h('div', { class: 'secret' }, 'You\'re running low on backup codes: make new ones.') : null,
+    h('div', { class: 'field' }, h('label', {}, 'Code from your app'), code, h('div', { class: 'hint' }, 'Needed for either button below.')),
+    h('div', { class: 'row', style: 'margin-bottom:14px' }, h('button', { onclick: action(async () => {
+      const r = await api('POST', '/api/me/mfa/backup-codes', { code: code.value });
+      openModal('New backup codes', box); showBackupCodes(box, r.backupCodes, closeModal);
+    }, err) }, 'Make new backup codes')),
+    st.required ? h('p', { class: 'sub' }, 'Your organization requires two-step sign-in, so it can\'t be switched off. To move it to a new phone, ask a System Administrator to reset it, then set it up again.')
+      : [h('div', { class: 'field' }, h('label', {}, 'Your password (to switch it off)'), pw),
+        h('button', { class: 'danger', onclick: action(async () => { await api('POST', '/api/me/mfa/disable', { password: pw.value, code: code.value }); closeModal(); toast('Two-step sign-in is off'); await loadMe(); render(); }, err) }, 'Switch off two-step sign-in')]);
 }
 
 // Signed in with a temporary password (new account or an admin reset): choose your own before anything else.
@@ -226,7 +318,7 @@ const ROLE_HELP = {
   customer: { owner: 'Manages the organization: contacts, devices and settings', admin: 'Manages the organization: contacts, devices and settings', member: 'Their own devices and tickets' },
 };
 const userTypeLabel = (t) => (state.me.user.sysadmin ? 'System Administrator' : state.me.user.type === 'technician' ? 'Technician' : t ? roleName(t.role, t.isProvider) : '');
-const MAIN_PAGES = new Set(['eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['admin', 'signin', 'eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -286,12 +378,20 @@ async function shell(tid, page, fn) {
       section ? h('nav', { class: 'sec-tabs' }, section.map(([p, label]) => h('a', { href: `#/t/${prov}/${p}`, class: sectionPage(page) === p ? 'on' : '' }, label))) : null,
       main)));
   if (staff) refreshTimers();
+  const bn = sessionStorage.getItem('backupNote');
+  if (bn !== null) { sessionStorage.removeItem('backupNote'); main.append(h('div', { class: 'secret' }, `You signed in with a backup code; ${bn} left. `, h('a', { href: '#', onclick: (e) => { e.preventDefault(); mfaModal(); } }, 'Make new ones'), ' or set the app up on your new phone.')); }
   if (state.me.user.mustChangePassword) {
     main.append(h('div', { class: 'secret' }, 'You are using a temporary password. ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); passwordModal(); } }, 'Set your own password'), '.'));
   }
   let body = main;
   if (framed) body = await customerFrame(main, t, page, admin);
   try { await fn(body, t, admin); } catch (e) { if (e.message !== 'signed out') body.append(h('div', { class: 'err' }, e.message)); }
+  const card = sessionStorage.getItem('scrollToCard');
+  if (card) {
+    sessionStorage.removeItem('scrollToCard');
+    const el = [...body.querySelectorAll('h2, h3')].find((x) => x.textContent.trim().startsWith(card));
+    if (el) { const c = el.closest('.card') || el; c.scrollIntoView({ block: 'start', behavior: 'smooth' }); c.classList.add('flash'); setTimeout(() => c.classList.remove('flash'), 2200); }
+  }
 }
 
 // A customer's tabs: the everyday ones in a row, the rest under More ▾ (the one you are on stays visible).
@@ -370,6 +470,7 @@ function topBar(t, tid, staff) {
   const acct = menu(h('button', { class: 'tb-acct', title: name }, h('span', { class: 'tb-av', style: `background:${avatarColor(name)}` }, initials(name))), [
     h('div', { class: 'tb-who' }, h('b', {}, name), h('div', { class: 'sub' }, u.email), h('span', { class: 'chip' }, userTypeLabel(t) || 'Signed in')),
     mi('Change password', '', () => passwordModal()),
+    mi('Two-step sign-in', state.me.user.mfa ? 'On' : 'Off', action(mfaModal)),
     mi('Sign out', '', action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }))]);
   return h('header', { class: 'topbar' },
     staff ? h('button', { class: 'tb-search', onclick: () => searchPalette() }, icon('search'), h('span', {}, 'Search customers, devices, tickets…'), h('kbd', {}, navigator.platform?.includes('Mac') ? '⌘K' : 'Ctrl K')) : h('div', { class: 'tb-title' }, t?.name || ''),
@@ -660,7 +761,7 @@ async function searchPalette() {
   const pages = [
     ['Dashboard', 'dashboard'], ['Tickets', 'tickets'], ['New ticket', 'newticket'], ['Help Desk', 'helpdesk'], ['Alerts', 'alerts'], ['Customers', 'customers'], ['Devices', 'devices'],
     ['Scripts', 'automation'], ['Patch Management', 'patches'], ['Software', 'software'], ['IT Documentation', 'docs'], ['Knowledge Base', 'kb'], ['Passwords', 'vault'], ['Assets', 'assets'], ['Inventory', 'inventory'], ['Reports', 'reports'],
-    ['Auth keys', 'keys'], ['Audit log', 'audit'], ...(isSysAdmin() ? [['Team', 'users'], ['Billing', 'billing'], ['SLAs & Contracts', 'contracts'], ['Settings', 'settings'], ['Import from Atera', 'atera']] : []),
+    ['Admin (all settings)', 'admin'], ['Auth keys', 'keys'], ['Audit log', 'audit'], ...(isSysAdmin() ? [['Security & sign-in', 'signin'], ['Team', 'users'], ['Billing', 'billing'], ['SLAs & Contracts', 'contracts'], ['Settings', 'settings'], ['Import from Atera', 'atera']] : []),
   ].map(([label, p]) => ({ kind: 'Pages', label, sub: '', href: `#/t/${prov}/${p}` }));
   if (!searchCache || Date.now() - searchCache.at > 60_000) {
     list.replaceChildren(h('div', { class: 'pal-empty' }, 'Loading…'));
@@ -704,9 +805,9 @@ function staffNav(t, tid, page, framed) {
   if (t.isProvider) state.navCounts = { tickets: t.stats.tickets, alerts: t.stats.allAlerts };
   const s = state.navCounts || {};
   const sub = (p, label) => h('a', { href: `#/t/${prov}/${p}`, class: page === p && tid === prov ? 'on' : '' }, label);
-  const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, sub('automation', 'Automation'), sub('software', 'Software'), isSysAdmin() ? sub('users', 'Team') : null, isSysAdmin() ? sub('billing', 'Billing') : null, isSysAdmin() ? sub('contracts', 'SLAs & Contracts') : null, sub('keys', 'Auth keys'), sub('audit', 'Audit log'), isSysAdmin() ? sub('settings', 'Settings') : null, isSysAdmin() ? sub('atera', 'Import from Atera') : null);
+  const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, sub('admin', 'All admin settings'), sub('automation', 'Automation'), sub('software', 'Software'), isSysAdmin() ? sub('users', 'Team') : null, isSysAdmin() ? sub('billing', 'Billing') : null, isSysAdmin() ? sub('contracts', 'SLAs & Contracts') : null, isSysAdmin() ? sub('signin', 'Security & sign-in') : null, sub('keys', 'Auth keys'), sub('audit', 'Audit log'), isSysAdmin() ? sub('settings', 'Settings') : null, isSysAdmin() ? sub('atera', 'Import from Atera') : null);
   if (sectionOf(page) === 'automation' && tid === prov) for (const a of adminSub.querySelectorAll('a')) if (a.getAttribute('href').endsWith('/automation')) a.classList.add('on');
-  const adminHead = h('button', { type: 'button', class: `item grp ${!framed && tid === prov && ['users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera', 'automation', 'eventscan', 'software'].includes(page) ? 'on' : ''}`, onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
+  const adminHead = h('button', { type: 'button', class: `item grp ${!framed && tid === prov && ['admin', 'signin', 'users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera', 'automation', 'eventscan', 'software'].includes(page) ? 'on' : ''}`, onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
     icon('admin'), h('span', { class: 'lbl' }, 'Admin'), icon('chevron', 'ico chev up'));
   document.addEventListener('click', (e) => { if (!adminSub.contains(e.target) && !adminHead.contains(e.target)) { adminSub.style.display = 'none'; adminHead.classList.remove('open'); } });
   return h('nav', { class: 'nav' },
@@ -9264,4 +9365,144 @@ function ticketRuleModal(c, r) {
       r ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete the rule "${r.name}"?`)) return; await api('DELETE', `/api/ticket-rules/${r.id}`); closeModal(); toast('Rule deleted'); render(); }) }, 'Delete') : h('span'),
       h('div', { class: 'row' }, h('button', { onclick: closeModal }, 'Cancel'),
         h('button', { class: 'primary', onclick: action(async () => { await api(r ? 'PATCH' : 'POST', r ? `/api/ticket-rules/${r.id}` : '/api/ticket-rules', body()); closeModal(); toast(r ? 'Rule saved' : 'Rule added'); render(); }) }, r ? 'Save' : 'Add rule')))));
+}
+
+
+// ---------- Admin: every setting in one place, grouped like Atera's Admin ----------
+// Each item opens the Beacon screen that does it; items not built yet say so.
+const adminUI = { q: '', group: '' };
+function adminGroups() {
+  const prov = state.me.provider.id;
+  const sys = isSysAdmin();
+  const P = (page, card, tab) => ({ page, card, tab });
+  const soon = (note) => ({ soon: note || 'Coming soon' });
+  return [
+    ['account', 'My account', 'user', [
+      ['Change password', 'Your sign-in password.', { fn: () => passwordModal() }],
+      ['Two-step sign-in', 'A code from your phone after your password.', { fn: action(mfaModal) }],
+    ]],
+    ['users', 'Users and security', 'lock', [
+      ['Technicians', 'SBS staff: add, remove, set their role.', sys ? P('users') : null],
+      ['Technician groups', 'Groups with members, for assigning tickets to a team.', soon()],
+      ['Access roles', 'Your own roles, like "Tier 1: tickets and remote, no scripts".', soon('Planned')],
+      ['Security and authentication', 'Two-step sign-in, lockout after wrong passwords, how long a sign-in lasts.', sys ? P('signin') : null],
+      ['Audit log', 'Who did what, and when.', P('audit')],
+    ]],
+    ['monitoring', 'Monitoring and automation', 'patch', [
+      ['Patch management', 'Patch profiles: what installs, where and when.', P('patches')],
+      ['IT automation', 'Scheduled scripts and "when this alert opens, run that".', P('automation', null, 'policies')],
+      ['Scripts', 'Your script library.', P('automation', null, 'scripts')],
+      ['Thresholds', 'CPU, memory, disk, temperature and offline limits. Set per customer: Customers → a customer → Monitoring → Alert rules.', P('customers')],
+      ['Alert settings', 'Which alerts make tickets.', sys ? P('settings', 'Automatic tickets') : null],
+      ['Configuration policies', 'One place for which thresholds and profiles apply to each customer.', soon('Planned')],
+      ['Software management', 'Programs and bundles to install.', P('software')],
+      ['Event log scans', 'Search Windows event logs on a schedule.', P('eventscan')],
+      ['Network Discovery alerts', 'Who hears about new devices on a network.', soon('Planned')],
+      ['SNMP templates', 'Printer, switch and firewall values to watch.', soon('Later')],
+      ['Remote access settings', 'Ask the user first, who may connect.', soon('Planned')],
+      ['Auth keys', 'Keys for installing the agent.', P('keys')],
+    ]],
+    ['ticketing', 'Support and ticketing', 'tickets', [
+      ['Email settings', 'Ticket email in and out (Postmark).', sys ? P('settings', 'Ticket email') : null],
+      ['Ticket automation rules', 'When a ticket matches, assign it, set priority or status, add a note.', P('automation', null, 'ticketrules')],
+      ['Ticket settings', 'Statuses and what customer Members may do.', sys ? P('settings', 'Ticket statuses') : null],
+      ['Ticket forms', 'Custom forms like "New employee setup".', soon('Later')],
+      ['Email templates', 'The wording, logo and signature of ticket emails.', soon()],
+      ['Quick Reply templates', 'Saved replies to drop into a ticket.', soon()],
+      ['Calendar integration', 'Scheduled tickets on your Microsoft 365 calendar.', soon('Later')],
+      ['WhatsApp settings', 'Tickets by WhatsApp.', soon('Later')],
+    ]],
+    ['customers', 'Customer service', 'customers', [
+      ['Customer portal', 'What customers see when they sign in: welcome, phone, email, hours.', sys ? P('settings', 'Customer portal') : null],
+      ['White label', 'Your logo and colors on the portal and emails.', soon('Planned')],
+    ]],
+    ['data', 'Data management', 'box', [
+      ['Custom fields', 'Fields of your own. Assets have them today (Assets → Settings).', P('assets')],
+      ['Custom assets', 'Asset types and their fields.', P('assets')],
+      ['API', 'Keys for other tools to read tickets, customers and devices.', soon('Planned')],
+      ['Import data', 'Bring customers, contacts, devices and tickets over from Atera.', sys ? P('atera') : null],
+      ['Integrations', 'Backup storage (Backblaze), AI assistant, Webroot.', sys ? P('settings', 'Backup storage') : null],
+    ]],
+    ['business', 'Business administration', 'reports', [
+      ['Contracts', 'Customer contracts and what they include.', sys ? P('contracts') : null],
+      ['Service Level Agreements', 'Response and fix times.', sys ? P('contracts') : null],
+      ['Business hours', 'Set in each SLA.', sys ? P('contracts') : null],
+      ['Accounting', 'Monthly billing per customer.', sys ? P('billing') : null],
+      ['Products and expenses', 'Computers and parts you sell.', P('inventory')],
+      ['Contract rates', 'Labor rates and service prices.', sys ? P('billing') : null],
+      ['Contract expiration', 'Reminders before a contract ends.', sys ? P('contracts') : null],
+      ['Taxes', 'Sales tax on items and invoices.', soon('Planned')],
+    ]],
+  ].map(([key, label, ic, items]) => ({ key, label, ic, items: items.map(([name, desc, to]) => ({ name, desc, to })).filter((x) => x.to) }));
+}
+function adminOpen(it) {
+  const to = it.to;
+  if (to.soon) return;
+  if (to.fn) return to.fn();
+  if (to.tab && to.page === 'automation') autoUI.tab = to.tab;
+  if (to.card) sessionStorage.setItem('scrollToCard', to.card);
+  go(`#/t/${state.me.provider.id}/${to.page}`);
+}
+async function adminHomePage(main) {
+  const groups = adminGroups();
+  main.append(header('Admin', 'Every setting in one place. Items marked "Coming soon" or "Planned" aren\'t built yet.'));
+  const q = h('input', { type: 'search', placeholder: 'Search settings', value: adminUI.q, style: 'margin-bottom:10px' });
+  const left = h('div', { class: 'adm-menu' });
+  const right = h('div', { class: 'adm-body' });
+  const draw = () => {
+    const words = adminUI.q.toLowerCase().split(/\s+/).filter(Boolean);
+    const hit = (it, g) => words.every((w) => `${it.name} ${it.desc} ${g.label}`.toLowerCase().includes(w));
+    const shown = groups.map((g) => ({ ...g, items: g.items.filter((it) => hit(it, g)) })).filter((g) => g.items.length && (words.length || !adminUI.group || adminUI.group === g.key));
+    left.replaceChildren(...groups.map((g) => h('button', { type: 'button', class: `adm-grp ${adminUI.group === g.key && !words.length ? 'on' : ''}`, onclick: () => { adminUI.group = adminUI.group === g.key ? '' : g.key; adminUI.q = ''; q.value = ''; draw(); } },
+      icon(g.ic), h('span', {}, g.label), h('span', { class: 'sub' }, String(g.items.filter((x) => !x.to.soon).length)))));
+    right.replaceChildren(...(shown.length ? shown.map((g) => h('div', { class: 'card adm-card' }, h('h2', {}, g.label),
+      h('div', { class: 'adm-items' }, g.items.map((it) => h(it.to.soon ? 'div' : 'button', { type: 'button', class: `adm-item ${it.to.soon ? 'soon' : ''}`, onclick: it.to.soon ? null : () => adminOpen(it) },
+        h('div', { class: 'adm-name' }, it.name, it.to.soon ? h('span', { class: 'chip' }, it.to.soon) : null),
+        h('div', { class: 'sub' }, it.desc)))))) : [h('div', { class: 'empty' }, 'No settings match.')]));
+  };
+  q.addEventListener('input', () => { adminUI.q = q.value; draw(); });
+  draw();
+  main.append(h('div', { class: 'adm-wrap' }, h('div', {}, q, left), right));
+  q.focus();
+}
+
+// ---------- Admin → Security and authentication ----------
+async function signinPage(main) {
+  if (!isSysAdmin()) { main.append(header('Security and authentication'), h('div', { class: 'err' }, 'Only a System Administrator can change this.')); return; }
+  const d = await api('GET', '/api/platform/security');
+  const me = await api('GET', '/api/me/mfa');
+  const s = d.settings;
+  const err = h('div');
+  main.append(header('Security and authentication', 'How people sign in to SBS Beacon: two-step sign-in, lockout after wrong passwords, and how long a sign-in lasts.'));
+  if (!me.enabled) main.append(h('div', { class: 'secret' }, 'Your own account doesn\'t use two-step sign-in yet. ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); mfaModal(); } }, 'Set it up now'), ' (you need it on before you can require it).'));
+  const req = h('select', {}, [['off', 'Not required (anyone may turn it on for themselves)'], ['staff', 'Required for SBS staff (technicians and administrators)'], ['everyone', 'Required for everyone, customers too']].map(([k, l]) => h('option', { value: k, selected: s.require === k }, l)));
+  const num = (v, min, max) => h('input', { type: 'number', value: v, min, max, style: 'width:90px' });
+  const attempts = num(s.attempts, 3, 50), lock = num(s.lockMinutes, 1, 1440);
+  const hours = h('select', { style: 'width:auto' }, [[8, '8 hours (a work day)'], [12, '12 hours'], [24, '1 day'], [72, '3 days'], [168, '7 days'], [336, '14 days'], [720, '30 days']].map(([v, l]) => h('option', { value: v, selected: s.sessionHours === v }, l)),
+    ![8, 12, 24, 72, 168, 336, 720].includes(s.sessionHours) ? h('option', { value: s.sessionHours, selected: true }, `${s.sessionHours} hours`) : null);
+  main.append(h('div', { class: 'card', style: 'max-width:820px' }, h('h2', {}, 'Settings'), err,
+    h('div', { class: 'field' }, h('label', {}, 'Two-step sign-in'), req,
+      h('div', { class: 'hint' }, 'People it applies to are asked to set it up the next time they use Beacon, and can do nothing else until they do. Each person sets it up from the menu under their initials → Two-step sign-in.')),
+    h('div', { class: 'field' }, h('label', {}, 'Lockout'), h('div', { class: 'row' }, 'After', attempts, 'wrong passwords or codes, the account waits', lock, 'minutes.'),
+      h('div', { class: 'hint' }, 'Even the right password is refused while an account is locked. You can unlock someone below.')),
+    h('div', { class: 'field' }, h('label', {}, 'A sign-in lasts'), hours, h('div', { class: 'hint' }, 'Then Beacon asks for the password (and code) again. Applies to new sign-ins.')),
+    h('button', { class: 'primary', onclick: action(async () => {
+      await api('PUT', '/api/platform/security', { require: req.value, attempts: +attempts.value, lockMinutes: +lock.value, sessionHours: +hours.value });
+      toast('Security settings saved'); await loadMe(); render();
+    }, err) }, 'Save')));
+  const staffN = d.people.filter((p) => p.staff), on = (l) => l.filter((p) => p.mfa).length;
+  main.append(h('div', { class: 'card' }, h('h2', {}, 'People'),
+    h('p', { class: 'muted small' }, `Two-step sign-in: ${on(staffN)} of ${staffN.length} SBS staff, ${on(d.people) - on(staffN)} of ${d.people.length - staffN.length} customer logins.`),
+    h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Person', 'Type', 'Two-step sign-in', 'Locked', ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, [...d.people].sort((a, b) => (b.staff - a.staff) || a.email.localeCompare(b.email)).map((p) => h('tr', {},
+        h('td', {}, p.name || p.email, p.name ? h('div', { class: 'sub' }, p.email) : null),
+        h('td', { class: 'sub' }, p.staff ? 'SBS staff' : 'Customer'),
+        h('td', {}, p.mfa ? h('span', { class: 'chip ok' }, 'On') : h('span', { class: `chip ${(s.require === 'everyone' || (s.require === 'staff' && p.staff)) ? 'warn' : ''}` }, (s.require === 'everyone' || (s.require === 'staff' && p.staff)) ? 'Not set up yet' : 'Off')),
+        h('td', { class: 'sub' }, p.lockedMinutes ? `${p.lockedMinutes} min` : '—'),
+        h('td', { style: 'text-align:right;white-space:nowrap' },
+          p.lockedMinutes ? h('button', { class: 'sm', onclick: action(async () => { await api('POST', `/api/platform/security/${p.id}/unlock`); toast(`${p.email} unlocked`); render(); }) }, 'Unlock') : null, ' ',
+          p.mfa && p.id !== state.me.user.id ? h('button', { class: 'sm', title: 'For a lost phone: switches it off and signs them out; they set it up again', onclick: action(async () => {
+            if (!confirm(`Reset two-step sign-in for ${p.email}? They'll be signed out and must set it up again${s.require !== 'off' ? ' next time' : ' if they want it'}.`)) return;
+            await api('POST', `/api/platform/security/${p.id}/reset-mfa`); toast('Reset'); render();
+          }) }, 'Reset') : null))))))));
 }
