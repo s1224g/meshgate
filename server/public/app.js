@@ -124,7 +124,8 @@ async function render() {
   if (after) { sessionStorage.removeItem('after'); if (after !== hash) return go(after); }
   let m;
   if ((m = /^#\/authorize\/([\w-]+)/.exec(hash))) return authorizePage(m[1]);
-  if (hash === '#/new-org') return shell(null, 'new-org', newOrgPage);
+  // New customer: inside SBS's own frame, so the left menu stays (a first organization has none yet).
+  if (hash === '#/new-org') return state.me.provider && isStaff() ? shell(state.me.provider.id, 'customers', newOrgPage) : shell(null, 'new-org', newOrgPage);
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)(?:\/([\w-]+))?(?:\/([\w-]+))?/.exec(hash))) {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
@@ -3757,7 +3758,8 @@ async function ticketsPage(main, t) {
   const bulk = h('div', { class: 'tk-bulk' });
   const wrap = h('div', { class: 'tk-tablewrap' });
   main.append(bulk, wrap);
-  const patch = (x, body, msg) => action(async () => { await api('PATCH', `/api/tickets/${x.id}`, body); toast(msg); render(); });
+  // body and msg are read when the change happens (a dropdown's new value), not when the row is drawn.
+  const patch = (x, body, msg) => action(async () => { await api('PATCH', `/api/tickets/${x.id}`, typeof body === 'function' ? body() : body); toast(typeof msg === 'function' ? msg() : msg); render(); });
   const pickModal = (title, options, apply) => {
     const err = h('div'); const s2 = h('select', {}, options.map(([v, l]) => h('option', { value: v }, l)));
     openModal(title, err, s2, h('button', { class: 'primary', style: 'margin-top:12px', onclick: action(async () => { await apply(s2.value); closeModal(); render(); }, err) }, 'Apply'));
@@ -3788,14 +3790,14 @@ async function ticketsPage(main, t) {
         const box = h('input', { type: 'checkbox', checked: tkUI.sel.has(x.id), onclick: stop });
         box.addEventListener('change', () => { box.checked ? tkUI.sel.add(x.id) : tkUI.sel.delete(x.id); draw(); });
         const techSel = h('select', { class: 'tk-inline', onclick: stop }, h('option', { value: '' }, 'Assign technician'), d.technicians.map((u) => h('option', { value: u.id, selected: u.id === x.assigneeId }, u.name || u.email)));
-        techSel.addEventListener('change', patch(x, { assigneeId: techSel.value || null }, techSel.value ? `#${x.number} assigned` : `#${x.number} unassigned`));
+        techSel.addEventListener('change', patch(x, () => ({ assigneeId: techSel.value || null }), () => (techSel.value ? `#${x.number} assigned` : `#${x.number} unassigned`)));
         const prioSel = h('select', { class: 'tk-inline', onclick: stop, disabled: !tech }, ['urgent', 'high', 'normal', 'low'].map((k) => h('option', { value: k, selected: k === x.priority }, T_PRIO[k])));
-        prioSel.addEventListener('change', patch(x, { priority: prioSel.value }, `#${x.number}: priority ${T_PRIO[prioSel.value]}`));
+        prioSel.addEventListener('change', patch(x, () => ({ priority: prioSel.value }), () => `#${x.number}: priority ${T_PRIO[prioSel.value]}`));
         const readSel = h('select', { class: `tk-inline tk-read ${x.unread ? 'unread' : ''}`, onclick: stop }, h('option', { value: 'read', selected: !x.unread }, '● Read'), h('option', { value: 'unread', selected: !!x.unread }, '● Unread'));
         readSel.addEventListener('change', action(async () => { await api('POST', `/api/tickets/${x.id}/read`, { read: readSel.value === 'read' }); x.unread = readSel.value === 'unread'; draw(); }));
         const stSel = h('select', { class: `tk-status ${stClass(x.status)}`, onclick: stop, disabled: !tech && (!d.canSetStatus || !['resolved', 'closed', 'open'].includes(x.status)) },
           Object.entries(T_STATUS).filter(([k]) => tech || ['open', 'resolved', 'closed', x.status].includes(k)).map(([k, l]) => h('option', { value: k, selected: k === x.status }, l)));
-        stSel.addEventListener('change', patch(x, { status: stSel.value }, `#${x.number}: ${T_STATUS[stSel.value]}`));
+        stSel.addEventListener('change', patch(x, () => ({ status: stSel.value }), () => `#${x.number}: ${T_STATUS[stSel.value]}`));
         const who = x.requester?.name || x.requester?.email || '';
         return h('tr', { class: `tk-row ${x.unread ? 'is-unread' : ''} ${tkUI.sel.has(x.id) ? 'sel' : ''}`, onclick: () => { x.unread = false; ticketModal(x.id); } },
           tech ? h('td', { class: 'tk-cb' }, box) : null,
@@ -5667,20 +5669,44 @@ async function settingsPage(main, t, admin) {
 
 async function newOrgPage(main) {
   const err = h('div');
-  const name = h('input', { type: 'text', required: true, placeholder: 'Customer name' });
-  const cidr = h('input', { type: 'text', value: '100.64.0.0/10' });
   const asCustomer = !!state.me.provider;
+  const name = h('input', { type: 'text', required: true, placeholder: asCustomer ? 'e.g. Trinity Steel Erection' : 'Organization name', maxlength: 100 });
+  const cidr = h('input', { type: 'text', value: '100.64.0.0/10' });
+  const prof = {}, contact = {};
+  const field = (store, k, label, opts = {}) => {
+    store[k] = h(k === 'notes' ? 'textarea' : 'input', { type: opts.type || 'text', rows: 4, placeholder: opts.ph || '' });
+    return h('div', { class: 'field', style: opts.wide ? 'grid-column:1/-1' : '' }, h('label', {}, label), store[k]);
+  };
+  const grid = (...kids) => h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:0 14px' }, ...kids);
   main.append(header(asCustomer ? 'New customer' : 'New organization', asCustomer
-    ? `A new customer of ${state.me.provider.name}: its own private network, machines, users and rules. ${state.me.provider.name} admins manage it automatically.`
+    ? `A new customer of ${state.me.provider.name}: its own devices, users, tickets and network. Everything but the name can be filled in later (customer page → photo → company profile).`
     : 'A separate private network — use one per company or customer.'));
-  main.append(h('div', { class: 'card', style: 'max-width:520px' }, err,
+  const advanced = h('details', { style: 'margin:6px 0 14px' }, h('summary', { class: 'sub', style: 'cursor:pointer' }, 'Network address range (advanced)'),
+    h('div', { class: 'field', style: 'margin-top:8px' }, cidr, h('div', { class: 'hint' }, 'Choose a range that doesn’t clash with the LANs this organization will connect. Can’t be changed later.')));
+  main.append(h('div', { class: 'card', style: 'max-width:760px' }, err,
     h('form', { onsubmit: action(async () => {
       const t = await api('POST', '/api/tenants', { name: name.value, cidr: cidr.value });
-      await loadMe(); go(`#/t/${t.id}/machines`);
+      const val = (o) => Object.fromEntries(Object.entries(o).map(([k, el]) => [k, el.value.trim()]));
+      const p = val(prof), c = val(contact);
+      const notes = [];
+      if (Object.values(p).some(Boolean)) await api('PUT', `/api/t/${t.id}/profile`, p).catch((e) => notes.push(`company details: ${e.message}`));
+      if (c.name || c.email) await api('POST', `/api/t/${t.id}/contacts`, { ...c, name: c.name || c.email, primary: true }).catch((e) => notes.push(`main contact: ${e.message}`));
+      await loadMe();
+      toast(notes.length ? `${t.name} created, but couldn't save the ${notes.join('; ')}` : `${t.name} created`);
+      go(asCustomer ? `#/t/${t.id}/overview` : `#/t/${t.id}/machines`);
     }, err) },
-    h('div', { class: 'field' }, h('label', {}, 'Name'), name),
-    h('div', { class: 'field' }, h('label', {}, 'Address range'), cidr, h('div', { class: 'hint' }, 'Choose a range that doesn’t clash with the LANs this organization will connect. Can’t be changed later.')),
-    h('button', { class: 'primary', type: 'submit' }, asCustomer ? 'Create customer' : 'Create organization'))));
+    h('div', { class: 'field' }, h('label', {}, asCustomer ? 'Customer name' : 'Name'), name),
+    asCustomer ? h('div', {},
+      h('h3', { style: 'margin:18px 0 8px' }, 'Company details'),
+      grid(field(prof, 'address', 'Address', { wide: true }), field(prof, 'city', 'City'), field(prof, 'state', 'State'), field(prof, 'zip', 'ZIP'), field(prof, 'country', 'Country', { ph: 'USA' }),
+        field(prof, 'phone', 'Phone', { type: 'tel' }), field(prof, 'fax', 'Fax', { type: 'tel' }), field(prof, 'website', 'Website', { ph: 'example.com' }), field(prof, 'domain', 'Email domain', { ph: 'example.com' }),
+        field(prof, 'businessNumber', 'Business number'), h('div'), field(prof, 'notes', 'Notes', { wide: true })),
+      h('h3', { style: 'margin:18px 0 8px' }, 'Main contact'),
+      grid(field(contact, 'name', 'Name'), field(contact, 'title', 'Title', { ph: 'e.g. Office manager' }), field(contact, 'email', 'Email', { type: 'email' }), field(contact, 'phone', 'Phone', { type: 'tel' }), field(contact, 'mobile', 'Mobile', { type: 'tel' })),
+      h('div', { class: 'hint' }, 'Saved as the customer’s primary contact (no sign-in is made; invite users from the customer’s Users tab).')) : null,
+    advanced,
+    h('div', { class: 'row' }, h('button', { class: 'primary', type: 'submit' }, asCustomer ? 'Create customer' : 'Create organization'), asCustomer ? h('button', { type: 'button', onclick: () => history.back() }, 'Cancel') : null))));
+  name.focus();
 }
 
 // ---------- the three kinds (knowledge base articles, software) ----------
