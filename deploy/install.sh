@@ -154,8 +154,9 @@ else
 fi
 
 say "Configuring HTTPS (Caddy) for $DOMAIN"
-{
-  if [ -n "$EMAIL" ]; then printf '{\n\temail %s\n}\n\n' "$EMAIL"; fi
+# The main address, plus the customer portal's address (Admin -> Settings -> Customer portal): Caddy gets its
+# certificate on the first visit, after asking SBS Beacon that the name is the portal's.
+caddy_main() {
   cat <<EOF
 $DOMAIN {
 	encode gzip
@@ -163,7 +164,35 @@ $DOMAIN {
 	reverse_proxy 127.0.0.1:8080
 }
 EOF
-} > /etc/caddy/Caddyfile
+}
+{
+  printf '{\n'
+  if [ -n "$EMAIL" ]; then printf '\temail %s\n' "$EMAIL"; fi
+  printf '\ton_demand_tls {\n\t\task http://127.0.0.1:8080/api/tls-ask\n\t}\n}\n\n'
+  caddy_main
+  cat <<'EOF'
+
+https:// {
+	tls {
+		on_demand
+	}
+	encode gzip
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy 127.0.0.1:8080
+}
+
+http:// {
+	redir https://{host}{uri} permanent
+}
+EOF
+} > /etc/caddy/Caddyfile.new
+if caddy validate --config /etc/caddy/Caddyfile.new --adapter caddyfile >/dev/null 2>&1; then
+  mv /etc/caddy/Caddyfile.new /etc/caddy/Caddyfile
+else
+  warn "This Caddy version can't serve the customer portal address; serving $DOMAIN only"
+  rm -f /etc/caddy/Caddyfile.new
+  { if [ -n "$EMAIL" ]; then printf '{\n\temail %s\n}\n\n' "$EMAIL"; fi; caddy_main; } > /etc/caddy/Caddyfile
+fi
 systemctl enable -q caddy
 systemctl reload caddy 2>/dev/null || systemctl restart caddy
 

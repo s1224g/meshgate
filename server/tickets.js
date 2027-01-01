@@ -300,7 +300,7 @@ function install(deps) {
       logos: Object.fromEntries(db.all(`SELECT tenant_id, updated_at FROM tenant_logos WHERE tenant_id IN (${scope.map(() => '?').join(',') || "''"})`, ...scope).map((r) => [r.tenant_id, r.updated_at])),
       machines,
       counts: tech ? {
-        mine: db.get(`SELECT COUNT(*) AS c FROM tickets WHERE assignee_id = ? AND status IN ${ACTIVE} AND tenant_id IN (${scope.map(() => '?').join(',')})`, req.user.id, ...scope).c,
+        mine: db.get(`SELECT COUNT(*) AS c FROM tickets t LEFT JOIN ticket_props pr ON pr.ticket_id = t.id WHERE (t.assignee_id = ? OR (t.assignee_id IS NULL AND pr.grp IN (SELECT grp FROM ticket_group_members WHERE user_id = ?))) AND t.status IN ${ACTIVE} AND t.tenant_id IN (${scope.map(() => '?').join(',')})`, req.user.id, req.user.id, ...scope).c,
         unassigned: db.get(`SELECT COUNT(*) AS c FROM tickets WHERE assignee_id IS NULL AND status IN ${ACTIVE} AND tenant_id IN (${scope.map(() => '?').join(',')})`, ...scope).c,
       } : null,
     };

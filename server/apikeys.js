@@ -154,8 +154,8 @@ function install(deps) {
     if (!feed) throw new HttpError(404, 'calendar not found');
     const rows = db.all(`SELECT t.*, n.name AS customer, pr.due_at, COALESCE(NULLIF(u.name, ''), u.email) AS assignee FROM tickets t JOIN tenants n ON n.id = t.tenant_id
       JOIN ticket_props pr ON pr.ticket_id = t.id LEFT JOIN users u ON u.id = t.assignee_id
-      WHERE pr.due_at IS NOT NULL AND t.status NOT IN ('closed') AND pr.due_at > ? ${feed.scope === 'all' ? '' : 'AND t.assignee_id = ?'} ORDER BY pr.due_at LIMIT 1000`,
-      U.now() - 60 * 86400_000, ...(feed.scope === 'all' ? [] : [feed.user_id]));
+      WHERE pr.due_at IS NOT NULL AND t.status NOT IN ('closed') AND pr.due_at > ? ${feed.scope === 'all' ? '' : 'AND (t.assignee_id = ? OR (t.assignee_id IS NULL AND pr.grp IN (SELECT grp FROM ticket_group_members WHERE user_id = ?)))'} ORDER BY pr.due_at LIMIT 1000`,
+      U.now() - 60 * 86400_000, ...(feed.scope === 'all' ? [] : [feed.user_id, feed.user_id]));
     const base = deps.cfg.publicUrl || '';
     const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//SBS Beacon//Tickets//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
       `X-WR-CALNAME:${ics(feed.scope === 'all' ? 'SBS Beacon: all tickets' : `SBS Beacon: ${feed.name || feed.email}`)}`, 'X-PUBLISHED-TTL:PT1H', 'REFRESH-INTERVAL;VALUE=DURATION:PT1H'];

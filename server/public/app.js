@@ -121,6 +121,7 @@ async function render() {
   }
   if (state.me.user.mustChangePassword) return choosePasswordPage(); // a temporary password: choose your own first
   if (state.me.user.mustSetUpMfa) return mfaRequiredPage(); // required by an administrator: set up two-step sign-in first
+  if (state.config.portal && isStaff()) return portalStaffPage(); // the customer portal is for customers; the team works at the main address
   const after = sessionStorage.getItem('after');
   if (after) { sessionStorage.removeItem('after'); if (after !== hash) return go(after); }
   let m;
@@ -164,9 +165,9 @@ function authPage(mode) {
     h('div', { class: 'hint' }, 'Each organization is a separate private network with its own machines, users and rules.')),
   h('button', { class: 'primary', type: 'submit', style: 'width:100%;justify-content:center' }, signup ? 'Create account' : 'Sign in'));
   $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' },
-    h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), 'SBS Beacon'),
+    h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), state.config.portal ? `${state.config.portal.name} Support` : 'SBS Beacon'),
     h('h1', { style: 'margin-bottom:4px' }, signup ? (state.config.needsSetup ? 'Set up SBS Beacon' : 'Create your network') : 'Sign in'),
-    h('p', { class: 'muted' }, signup && state.config.needsSetup ? 'The first account becomes the platform administrator.' : 'Private networks for devices and sites.'),
+    h('p', { class: 'muted' }, signup && state.config.needsSetup ? 'The first account becomes the platform administrator.' : state.config.portal ? 'Open a ticket, check on one, or find help articles.' : 'Private networks for devices and sites.'),
     form,
     h('p', { class: 'muted small', style: 'margin-top:16px;text-align:center' },
       signup ? h('a', { href: '#/login' }, 'I already have an account')
@@ -713,6 +714,16 @@ async function noticesTab(body) {
       h('button', { onclick: action(async () => { const r = await api('POST', '/api/notices/check'); await loadNotes(); render(); toast(r.sla || r.contracts ? `Sent ${r.sla} SLA warning${r.sla === 1 ? '' : 's'} and ${r.contracts} contract reminder${r.contracts === 1 ? '' : 's'}` : 'Nothing new to send'); }, err) }, 'Check now')) : null));
 }
 
+function portalStaffPage() {
+  const main = state.config.portal.mainUrl || '/';
+  $app.replaceChildren(h('div', { class: 'auth' }, h('div', { class: 'card' },
+    h('div', { class: 'brand' }, h('img', { src: '/logo-64.png', alt: '' }), `${state.config.portal.name} Support`),
+    h('h1', { style: 'margin-bottom:4px' }, 'This is the customer portal'),
+    h('p', { class: 'muted' }, `You're signed in as ${state.me.user.email}, a member of the ${state.config.portal.name} team. The team works in SBS Beacon at its own address.`),
+    h('button', { class: 'primary', style: 'width:100%;justify-content:center', onclick: () => { location.href = main; } }, `Open SBS Beacon (${main.replace(/^https?:\/\//, '')})`),
+    h('p', { class: 'muted small', style: 'margin-top:16px;text-align:center' }, h('a', { href: '#', onclick: action(async (e) => { e.preventDefault(); await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }) }, 'Sign out')))));
+}
+
 // Admin → Settings: how customers reach you (shown on their portal home page).
 async function portalCard(main) {
   const d = await api('GET', '/api/platform/portal').catch(() => null);
@@ -721,13 +732,17 @@ async function portalCard(main) {
   const inp = (k, ph) => h('input', { type: 'text', value: d.saved[k] || '', placeholder: ph || '' });
   const f = { phone: inp('phone', d.shown.phone || '804-555-0100'), email: inp('email', d.shown.email || 'support@sbsva.com'), hours: inp('hours', 'Mon–Fri 8am–5pm ET') };
   const welcome = h('textarea', { rows: 2, placeholder: 'e.g. Need something? Open a ticket below or call us. For anything urgent, please call.' }, d.saved.welcome || '');
+  const host = h('input', { type: 'text', value: d.saved.host || '', placeholder: 'e.g. support.sbsva.com', spellcheck: false });
   main.append(h('div', { class: 'card' }, h('h2', {}, 'Customer portal'), err,
     h('p', { class: 'muted small' }, 'What your customers see on their home page when they sign in. Leave phone or email empty to use your organization\'s phone and the ticket email address.'),
     h('div', { class: 'field' }, h('label', {}, 'Welcome message'), welcome),
     h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Support phone'), f.phone), h('div', { class: 'field' }, h('label', {}, 'Support email'), f.email)),
     h('div', { class: 'field', style: 'max-width:420px' }, h('label', {}, 'Support hours'), f.hours),
+    h('div', { class: 'field', style: 'max-width:420px' }, h('label', {}, 'Portal address'), host,
+      h('div', { class: 'hint' }, `Optional. Customers sign in here, and links in their emails point here; your team keeps using ${d.mainHost || 'the main address'}. First add a DNS A record for it pointing to this server. HTTPS is set up by itself on the first visit.`)),
+    d.saved.host ? h('p', { class: 'small' }, 'Portal: ', h('a', { href: `https://${d.saved.host}`, target: '_blank', rel: 'noopener' }, `https://${d.saved.host}`)) : null,
     h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => {
-      await api('PUT', '/api/platform/portal', { welcome: welcome.value, phone: f.phone.value, email: f.email.value, hours: f.hours.value }); toast('Saved');
+      await api('PUT', '/api/platform/portal', { welcome: welcome.value, phone: f.phone.value, email: f.email.value, hours: f.hours.value, host: host.value }); toast('Saved'); render();
     }, err) }, 'Save'))));
 }
 document.addEventListener('keydown', (e) => {
@@ -2790,7 +2805,7 @@ async function dashboardPage(main, t, admin) {
   const online = t.stats.online + (prov ? prov.customers.reduce((n, c) => n + c.online, 0) : 0);
   const critical = alerts.filter((a) => a.severity === 'critical').length;
   const me = state.me.user.id;
-  const mine = tk.tickets.filter((x) => x.assigneeId === me), unassigned = tk.tickets.filter((x) => !x.assigneeId);
+  const mine = tk.tickets.filter((x) => x.assigneeId === me || (!x.assigneeId && !!x.group && (tk.myGroups || []).includes(x.group))), unassigned = tk.tickets.filter((x) => !x.assigneeId && !x.group); // a ticket given to a group is someone's
   main.append(header('Dashboard', staff ? `Everything you manage, at a glance: ${t.name} and ${prov?.customers.length || 0} customer${prov?.customers.length === 1 ? '' : 's'}.` : t.name));
   const stat = (label, n, cls, href) => h('a', { class: `stat ${cls || ''}`, href, style: 'text-decoration:none;color:inherit' }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, label));
   main.append(h('div', { class: 'stats' },
@@ -3712,16 +3727,7 @@ async function loadTicketStatuses() {
   T_VIEWS.splice(0, T_VIEWS.length,
     ['active', 'All Active Tickets', { statuses: ACTIVE_ST }],
     ['mine', 'My Tickets', { statuses: ACTIVE_ST, techs: ['me'] }],
-    ['unassigned', 'Unassigned', { statuses: ACTIVE_ST, techs: ['none'] }],
-  ['mygroups', 'My Groups', { statuses: ACTIVE_ST, groups: ['@mine'] }],
-    ['unread', 'Unread', { statuses: ACTIVE_ST, read: 'unread' }],
-    ['waiting', T_STATUS.waiting || 'Waiting on Customer', { statuses: ['waiting'] }],
-    ...d.statuses.filter((x) => !x.builtin && ['open', 'in_progress', 'waiting'].includes(x.base)).map((x) => [x.key, x.label, { statuses: [x.key] }]),
-    ['overdue', 'Overdue', { statuses: ACTIVE_ST, overdue: true }],
-    ['sla_risk', 'SLA at risk', { statuses: ACTIVE_ST, sla: 'risk' }],
-    ['sla_breached', 'SLA breached', { statuses: ACTIVE_ST, sla: 'breached' }],
-    ['done', `${T_STATUS.resolved || 'Resolved'} & ${T_STATUS.closed || 'Closed'}`, { statuses: of(['resolved', 'closed']) }],
-    ['all', 'All Tickets', {}]);
+  );
   if (!T_VIEWS.some(([k]) => k === tkUI.view)) tkUI.view = 'active';
 }
 const statusChip = (s) => h('span', { class: `chip ${ST_CHIP[T_META[s]?.color] ?? ''}` }, T_STATUS[s] || s);
@@ -3760,16 +3766,6 @@ const ACTIVE_ST = ['open', 'in_progress', 'scheduled', 'waiting', 'on_hold'];
 const T_VIEWS = [
   ['active', 'All Active Tickets', { statuses: ACTIVE_ST }],
   ['mine', 'My Tickets', { statuses: ACTIVE_ST, techs: ['me'] }],
-  ['unassigned', 'Unassigned', { statuses: ACTIVE_ST, techs: ['none'] }],
-  ['unread', 'Unread', { statuses: ACTIVE_ST, read: 'unread' }],
-  ['waiting', 'Waiting on Customer', { statuses: ['waiting'] }],
-  ['scheduled', 'Scheduled', { statuses: ['scheduled'] }],
-  ['on_hold', 'On Hold', { statuses: ['on_hold'] }],
-  ['overdue', 'Overdue', { statuses: ACTIVE_ST, overdue: true }],
-  ['sla_risk', 'SLA at risk', { statuses: ACTIVE_ST, sla: 'risk' }],
-  ['sla_breached', 'SLA breached', { statuses: ACTIVE_ST, sla: 'breached' }],
-  ['done', 'Resolved & Closed', { statuses: ['resolved', 'closed'] }],
-  ['all', 'All Tickets', {}],
 ];
 const tkUI = { view: 'active', filters: null, q: '', sel: new Set(), showFilters: false };
 const savedViews = () => { try { return JSON.parse(localStorage.getItem('ticketViews') || '[]'); } catch { return []; } };
@@ -3880,7 +3876,7 @@ async function ticketsPage(main, t) {
     if (f.customers?.length && !f.customers.includes(x.tenantId)) return false;
     if (f.types?.length && !f.types.includes(x.type)) return false;
     if (f.groups?.length && !f.groups.some((g) => (g === '@mine' ? (d.myGroups || []).includes(x.group) : g === x.group))) return false;
-    if (f.techs?.length && !f.techs.some((k) => (k === 'me' ? x.assigneeId === me : k === 'none' ? !x.assigneeId : x.assigneeId === k))) return false;
+    if (f.techs?.length && !f.techs.some((k) => (k === 'me' ? x.assigneeId === me || (!x.assigneeId && !!x.group && (d.myGroups || []).includes(x.group)) : k === 'none' ? !x.assigneeId : x.assigneeId === k))) return false;
     if (f.read === 'unread' && !x.unread) return false;
     if (f.read === 'read' && x.unread) return false;
     if (f.overdue && !(x.dueAt && x.dueAt < Date.now() && !['resolved', 'closed'].includes(x.status))) return false;

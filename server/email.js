@@ -32,7 +32,7 @@ function install(deps) {
   if (!get(S.secret)) put(S.secret, U.token('mgi', 24).slice(4));
   const token = () => { try { return get(S.token) ? secrets.open(get(S.token)) : ''; } catch { return ''; } };
   const configured = () => !!(token() && get(S.from));
-  const base = () => cfg.publicUrl || '';
+  const base = () => cfg.portalUrl?.() || cfg.publicUrl || ''; // links customers follow: the customer portal's address when there is one
   const isEmail = (e) => /^[^\s@<>]{1,64}@[^\s@<>]{1,190}\.[^\s@<>]{2,}$/.test(String(e || ''));
   const sig = (n) => crypto.createHmac('sha256', get(S.secret)).update(`ticket:${n}`).digest('hex').slice(0, 10);
 
@@ -66,7 +66,7 @@ function install(deps) {
       return false;
     }
   }
-  const footer = (t) => `\n\n---\nTicket #${t.number}: ${t.subject}\nReply to this email to add to the ticket.${base() ? `\nOr open it: ${base()}/#/t/${t.tenant_id}/tickets` : ''}`;
+  const footer = (t, tech) => { const b = tech ? cfg.publicUrl || '' : base(); return `\n\n---\nTicket #${t.number}: ${t.subject}\nReply to this email to add to the ticket.${b ? `\nOr open it: ${b}/#/t/${t.tenant_id}/tickets` : ''}`; };
 
   // ---------- email templates (Admin → Ticket settings → Email templates) ----------
   // The wording of each ticket email, a signature, and your logo at the top. "[#{number}]" always stays in
@@ -104,7 +104,7 @@ function install(deps) {
     const toCustomer = kind !== 'toTech';
     const main = fill(x.body, vars).trim();
     const sigText = toCustomer && tpl.signature ? `\n\n${fill(tpl.signature, vars).trim()}` : '';
-    const foot = t ? footer(t) : '';
+    const foot = t ? footer(t, !toCustomer) : '';
     const text = `${main}${sigText}${foot}`;
     if (!tpl.logo) return { subject, text };
     const logo = logoFile();
@@ -231,7 +231,7 @@ ${foot ? `<div style="margin-top:22px;padding-top:12px;border-top:1px solid #e5e
     if (!canManage(user)) throw new HttpError(403, 'provider admins only');
     return {
       configured: configured(), tokenSet: !!token(), from: get(S.from), inboundAddress: get(S.inbound),
-      inboundUrl: `${base() || ''}/api/email/inbound/${get(S.secret)}`, lastError: get(S.lastError) || null, contactsOnly: contactsOnly(),
+      inboundUrl: `${cfg.publicUrl || ''}/api/email/inbound/${get(S.secret)}`, lastError: get(S.lastError) || null, contactsOnly: contactsOnly(),
     };
   });
   route('PUT', '/api/platform/email', ({ req, body }) => {
