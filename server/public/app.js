@@ -373,6 +373,7 @@ async function shell(tid, page, fn) {
     'aria-label': 'Organization',
     onchange: (e) => (e.target.value === '__new' ? go('#/new-org') : go(`#/t/${e.target.value}/${landing()}`)),
   }, state.me.tenants.map((x) => h('option', { value: x.id, selected: x.id === tid }, x.name)), !tid && h('option', { value: '', selected: true }, 'Choose…'));
+  portalTheme(!staff && t ? state.tenantColors?.[t.id] : null);
   const main = h('main');
   const section = staff && !framed && tid === prov ? SECTIONS[sectionOf(page)] : null;
   $app.replaceChildren(h('div', { class: 'shell' },
@@ -473,7 +474,7 @@ function topBar(t, tid, staff) {
       mi('Document', 'IT Documentation', () => go(`#/t/${prov}/docs`)),
       mi('Script', 'Automation', () => go(`#/t/${prov}/automation`)),
       isSysAdmin() ? mi('Contract', 'SLAs & Contracts', () => { slaPageUI.tab = 'contracts'; go(`#/t/${prov}/contracts`); }) : null])
-    : tid ? h('button', { class: 'primary tb-new', onclick: () => go(`#/t/${tid}/newticket`) }, '+ New ticket') : null;
+    : tid ? h('button', { class: 'primary tb-new', onclick: () => go(`#/t/${tid}/newticket`) }, 'Request Support') : null;
   const name = u.name || u.email;
   const acct = menu(h('button', { class: 'tb-acct', title: name }, h('span', { class: 'tb-av', style: `background:${avatarColor(name)}` }, initials(name))), [
     h('div', { class: 'tb-who' }, h('b', {}, name), h('div', { class: 'sub' }, u.email), h('span', { class: 'chip' }, userTypeLabel(t) || 'Signed in')),
@@ -483,7 +484,7 @@ function topBar(t, tid, staff) {
     mi('Sign out', '', action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }))]);
   return h('header', { class: 'topbar' },
     staff ? h('button', { class: 'tb-search', onclick: () => searchPalette() }, icon('search'), h('span', {}, 'Search customers, devices, tickets…'), h('kbd', {}, navigator.platform?.includes('Mac') ? '⌘K' : 'Ctrl K')) : h('div', { class: 'tb-title' }, t?.name || ''),
-    h('button', { class: 'tb-ask', title: 'Ask Beacon (Ctrl+J)', onclick: () => commander(true) }, h('span', { class: 'tb-spark' }, '✦'), h('span', {}, 'Ask Beacon')),
+    staff ? h('button', { class: 'tb-ask', title: 'Ask Beacon (Ctrl+J)', onclick: () => commander(true) }, h('span', { class: 'tb-spark' }, '✦'), h('span', {}, 'Ask Beacon')) : null,
     h('div', { class: 'tb-right' }, staff ? bell() : null, h('a', { class: 'tb-help', title: 'Help', href: `#/t/${(staff ? prov : tid) || prov}/help` }, '?'), newBtn, acct));
 }
 document.addEventListener('click', () => { for (const m of document.querySelectorAll('.tb-menu')) m.style.display = 'none'; });
@@ -752,7 +753,7 @@ async function portalCard(main) {
 }
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && state.me && isStaff()) { e.preventDefault(); searchPalette(); }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j' && state.me) { e.preventDefault(); commander(true); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j' && state.me && isStaff()) { e.preventDefault(); commander(true); }
 });
 
 function passwordModal() {
@@ -854,20 +855,14 @@ function customerNav(t, tid, page, admin) {
   const tabs = customerTabs(t, admin), main = PORTAL_MAIN(admin);
   const item = ([p, label, ic, subs, , count]) => {
     const active = p === page || subs?.includes(page);
-    const name = { overview: 'Home', machines: admin ? 'Devices' : 'My devices', tickets: admin ? 'Tickets' : 'My tickets', knowledge: 'Help articles' }[p] || label;
+    const name = { overview: 'Home', machines: admin ? 'Devices' : 'My devices', tickets: admin ? 'Tickets' : 'My tickets', knowledge: 'Knowledge Base' }[p] || label;
     return [h('a', { href: `#/t/${tid}/${p}`, class: `item ${active ? 'on' : ''}` }, icon(p === 'overview' ? 'home' : ic), h('span', { class: 'lbl' }, name), count ? h('span', { class: 'count' }, count) : null),
       active && SUBTABS[p] ? h('div', { class: 'subnav' }, SUBTABS[p].filter((x) => x[2] !== 'admin' || admin).map(([sp, sl]) => h('a', { href: `#/t/${tid}/${sp}`, class: page === sp ? 'on' : '' }, sl))) : null];
   };
-  const more = tabs.filter(([p]) => !main.includes(p));
-  const inMore = more.some(([p, , , subs]) => p === page || subs?.includes(page));
-  let open = inMore || localStorage.getItem('portalMore') === '1';
-  const moreBox = h('div', { class: 'nav-more', style: open ? '' : 'display:none' }, more.map(item));
-  const toggle = h('button', { type: 'button', class: 'item nav-more-btn', onclick: () => { open = !open; localStorage.setItem('portalMore', open ? '1' : '0'); moreBox.style.display = open ? '' : 'none'; toggle.lastChild.textContent = open ? '▴' : '▾'; } },
-    icon('more'), h('span', { class: 'lbl' }, 'More'), h('span', { class: 'sub', style: 'margin-left:auto' }, open ? '▴' : '▾'));
+  // Just the everyday pages: the rest (users, settings, VPN…) is SBS's to manage.
   return h('nav', { class: 'nav' }, h('div', { class: 'navmain' },
-    h('button', { class: 'primary nav-help', onclick: () => go(`#/t/${tid}/newticket`) }, '+ Get help'),
-    tabs.filter(([p]) => main.includes(p)).sort((a, b) => main.indexOf(a[0]) - main.indexOf(b[0])).map(item),
-    more.length ? [toggle, moreBox] : null, quickAccess()));
+    h('button', { class: 'primary nav-help', onclick: () => go(`#/t/${tid}/newticket`) }, 'Request Support'),
+    tabs.filter(([p]) => main.includes(p)).sort((a, b) => main.indexOf(a[0]) - main.indexOf(b[0])).map(item), quickAccess()));
 }
 
 // ---------- Quick access: each person's own links in the left menu ----------
@@ -1045,9 +1040,11 @@ async function machinesPage(main, t, admin) {
     if (state.openNode) { const id = state.openNode; state.openNode = null; return go(`#/t/${t.id}/device/${id}`); }
     return allDevicesPage(main, t, { t, admin });
   }
+  const openTk = ((await api('GET', `/api/t/${t.id}/tickets?status=all`).catch(() => null))?.tickets || []).filter((x) => !['resolved', 'closed'].includes(x.baseStatus || x.status)).length;
   const stats = h('div', { class: 'stats' },
-    [['Machines', t.stats.nodes], ['Online', t.stats.online], ...(t.stats.pendingRoutes ? [['Routes awaiting approval', t.stats.pendingRoutes, 'warn']] : []), ['Users', t.stats.members]]
-      .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l))));
+    [['Machines', t.stats.nodes], ['Online', t.stats.online], ['Open tickets', openTk, '', `#/t/${t.id}/tickets`]]
+      .map(([l, n, c, href]) => h(href ? 'a' : 'div', { class: `stat ${c || ''}`, href, style: href ? 'text-decoration:none;color:inherit' : null }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l))),
+    h('button', { class: 'stat stat-action', onclick: () => go(`#/t/${t.id}/newticket`) }, h('div', { class: 'n' }, '✚'), h('div', { class: 'l' }, 'Request Support')));
   const filter = h('input', { type: 'text', placeholder: 'Filter by name, IP, tag or owner…', style: 'max-width:320px' });
   const wrap = h('div', { class: 'tablewrap' });
   main.append(header('All devices', `${t.name}: every computer and device, and which services each one has.`, filter, h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/add`) }, '+ Add device')), stats,
@@ -2895,10 +2892,9 @@ async function customerOverviewPage(main, t, admin) {
 
 // ---------- A customer's home page (their own sign-in) ----------
 async function customerHome(main, t, admin) {
-  const [tk, nodes, kb, mon] = await Promise.all([
+  const [tk, nodes, mon] = await Promise.all([
     api('GET', `/api/t/${t.id}/tickets?status=all`).catch(() => ({ tickets: [] })),
     api('GET', `/api/t/${t.id}/nodes`).catch(() => []),
-    api('GET', `/api/kb?scope=${t.id}&include=global`).catch(() => ({ articles: [] })),
     admin ? api('GET', `/api/t/${t.id}/monitoring`).catch(() => ({ alerts: [] })) : null,
   ]);
   const sup = t.support || {}, provName = sup.name || t.managedBy || 'your IT team';
@@ -2918,10 +2914,10 @@ async function customerHome(main, t, admin) {
       h('h1', {}, hello),
       h('p', {}, sup.welcome || `Need a hand? ${provName} is here to help. Tell us what is going on and we will take it from there.`)),
     h('div', { class: 'ph-ways' },
-      h('button', { class: 'ph-way primary', onclick: () => go(`#/t/${t.id}/newticket`) }, h('span', { class: 'ph-way-ic' }, '✚'), h('span', {}, h('b', {}, 'Get help'), h('small', {}, 'Open a ticket'))),
+      h('button', { class: 'ph-way primary ph-way-wide', onclick: () => go(`#/t/${t.id}/newticket`) }, h('span', { class: 'ph-way-ic' }, '✚'), h('span', {}, h('b', {}, 'Request Support'), h('small', {}, 'Tell us what\'s going on'))),
       sup.phone ? h('a', { class: 'ph-way', href: `tel:${sup.phone.replace(/[^+\d]/g, '')}` }, h('span', { class: 'ph-way-ic' }, '☎'), h('span', {}, h('b', {}, sup.phone), h('small', {}, 'Call us'))) : null,
       sup.email ? h('a', { class: 'ph-way', href: `mailto:${sup.email}` }, h('span', { class: 'ph-way-ic' }, '✉'), h('span', {}, h('b', {}, 'Email us'), h('small', {}, sup.email))) : null,
-      h('a', { class: 'ph-way', href: `#/t/${t.id}/remote` }, h('span', { class: 'ph-way-ic' }, '🖥'), h('span', {}, h('b', {}, 'Remote help'), h('small', {}, 'Let us connect to your PC'))))));
+    )));
 
   // At a glance (administrators): how things are going across the organization.
   if (admin) {
@@ -2956,31 +2952,8 @@ async function customerHome(main, t, admin) {
       sorted.length > 6 ? h('a', { class: 'small', href: `#/t/${t.id}/machines` }, `+ ${sorted.length - 6} more`) : null)
       : h('div', { class: 'ph-empty' }, h('div', { class: 'ph-empty-ic' }, '🖥'), h('div', {}, h('b', {}, 'No devices yet'), h('div', { class: 'sub' }, `${provName} will add your computers.`))));
 
-  // Help articles: search plus the newest.
-  const q = h('input', { type: 'search', placeholder: 'Search help articles…', class: 'ph-search' });
-  const found = h('div', { class: 'ph-list' });
-  const showArticles = (list) => found.replaceChildren(...(list.length ? list.slice(0, 5).map((a) => h('a', { class: 'ph-row', href: `#/t/${t.id}/knowledge/${a.id}` },
-    h('span', { class: 'ph-art' }, '📘'), h('div', { style: 'min-width:0;flex:1' }, h('div', { class: 'name' }, a.title), h('div', { class: 'sub' }, a.category || 'Article'))))
-    : [h('div', { class: 'muted small', style: 'padding:8px 2px' }, q.value ? 'No articles match. Try other words, or open a ticket.' : 'No articles yet.')]));
-  showArticles(kb.articles);
-  let timer;
-  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(async () => {
-    const r = q.value.trim() ? await api('GET', `/api/kb?scope=${t.id}&include=global&q=${encodeURIComponent(q.value.trim())}`).catch(() => ({ articles: [] })) : kb;
-    showArticles(r.articles);
-  }, 250); });
-  const help = card('Help articles', h('a', { class: 'small', href: `#/t/${t.id}/knowledge` }, 'Browse all'), q, found);
-
-  // Contact card.
-  const contact = card(`Contact ${provName}`, null, h('div', { class: 'ph-contact' },
-    sup.phone ? h('div', {}, h('span', { class: 'ph-ci' }, '☎'), h('a', { href: `tel:${sup.phone.replace(/[^+\d]/g, '')}` }, sup.phone)) : null,
-    sup.email ? h('div', {}, h('span', { class: 'ph-ci' }, '✉'), h('a', { href: `mailto:${sup.email}` }, sup.email)) : null,
-    sup.hours ? h('div', {}, h('span', { class: 'ph-ci' }, '🕘'), sup.hours) : null,
-    sup.website ? h('div', {}, h('span', { class: 'ph-ci' }, '🌐'), h('a', { href: /^https?:/.test(sup.website) ? sup.website : `https://${sup.website}`, target: '_blank', rel: 'noopener noreferrer' }, sup.website.replace(/^https?:\/\//, ''))) : null,
-    !sup.phone && !sup.email ? h('div', { class: 'muted small' }, 'Open a ticket and we will get back to you.') : null),
-    h('button', { class: 'primary', style: 'margin-top:12px;width:100%', onclick: () => go(`#/t/${t.id}/newticket`) }, 'Open a ticket'));
-
-  main.append(h('div', { class: 'ph-grid' }, h('div', { class: 'ph-col' }, tickets, devices), h('div', { class: 'ph-col' }, help, contact)));
-  state.timer = setInterval(() => { if (!modal.open && document.activeElement !== q) render(); }, 60_000);
+  main.append(h('div', { class: 'ph-col' }, tickets, devices));
+  state.timer = setInterval(() => { if (!modal.open) render(); }, 60_000);
 }
 
 // ---------- every customer's devices (provider staff) ----------
@@ -9693,6 +9666,23 @@ function ticketRuleModal(c, r) {
         h('button', { class: 'primary', onclick: action(async () => { await api(r ? 'PATCH' : 'POST', r ? `/api/ticket-rules/${r.id}` : '/api/ticket-rules', body()); closeModal(); toast(r ? 'Rule saved' : 'Rule added'); render(); }) }, r ? 'Save' : 'Add rule')))));
 }
 
+
+// A customer's own sign-in takes that customer's color (Customers → Edit → Color): buttons, links, the banner and the menu.
+function portalTheme(hex) {
+  const root = document.documentElement.style;
+  const keys = ['--accent', '--accent-soft', '--portal-dark', '--side'];
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+  if (!m) { for (const k of keys) root.removeProperty(k); return; }
+  const rgb = [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16));
+  const mix = (c, w, t) => `#${c.map((x, i) => Math.round(x * (1 - t) + w[i] * t).toString(16).padStart(2, '0')).join('')}`;
+  const lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+  const accent = lum > 0.55 ? mix(rgb, [0, 0, 0], 0.45) : lum > 0.42 ? mix(rgb, [0, 0, 0], 0.25) : mix(rgb, [0, 0, 0], 0); // dark enough for white text
+  const a = [1, 3, 5].map((i) => parseInt(accent.slice(i, i + 2), 16));
+  root.setProperty('--accent', accent);
+  root.setProperty('--accent-soft', mix(a, [255, 255, 255], 0.88));
+  root.setProperty('--portal-dark', mix(a, [10, 18, 32], 0.55));
+  root.setProperty('--side', mix(a, [10, 18, 32], 0.78));
+}
 
 // ---------- Admin: every setting in one place, grouped like Atera's Admin ----------
 // Each item opens the Beacon screen that does it; items not built yet say so.
