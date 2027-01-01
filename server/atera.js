@@ -433,7 +433,7 @@ function install(deps) {
     return Object.fromEntries(db.all("SELECT tenant_id, color FROM customer_profile_extra WHERE color != ''").map((r) => [r.tenant_id, r.color]));
   });
   route('PUT', '/api/t/:tid/profile', ({ req, p, body }) => {
-    deps.requireRole(req, p.tid, 'admin');
+    (deps.requireCustomerEdit || ((r, t) => deps.requireRole(r, t, 'admin')))(req, p.tid);
     const f = (k, n) => text(body[k], n);
     db.run(`INSERT INTO customer_profiles (tenant_id, address, city, state, zip, country, phone, fax, website, domain, business_number, notes, updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id) DO UPDATE SET address = excluded.address, city = excluded.city, state = excluded.state, zip = excluded.zip,

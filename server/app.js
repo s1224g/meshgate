@@ -579,7 +579,7 @@ function createApp(opts = {}) {
       : b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP' ? 'image/webp'
         : b.toString('latin1', 0, 4) === 'GIF8' ? 'image/gif' : null);
   const logoVersion = (tid) => db.get('SELECT updated_at FROM tenant_logos WHERE tenant_id = ?', tid)?.updated_at || null;
-  const canManageLogo = (user, tid) => !!user.is_superadmin || ROLE_RANK[providerRole(user)] >= ROLE_RANK.admin || ROLE_RANK[roleIn(user, tid)] >= ROLE_RANK.admin;
+  const canManageLogo = (user, tid) => !!user.is_superadmin || (providerRole(user) ? isSysAdmin(user) || tid === providerId() || !!directRole(user, tid) : ROLE_RANK[roleIn(user, tid)] >= ROLE_RANK.admin);
   route('GET', '/api/t/:tid/logo', ({ req, res, p }) => {
     requireRole(req, p.tid, 'member');
     const l = db.get('SELECT type, data FROM tenant_logos WHERE tenant_id = ?', p.tid);
@@ -706,7 +706,7 @@ function createApp(opts = {}) {
     const nodes = db.all('SELECT last_seen, advertised_routes, approved_routes FROM nodes WHERE tenant_id = ? AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL)', p.tid);
     const pendingRoutes = nodes.reduce((a, n) => a + JSON.parse(n.advertised_routes).filter((r) => !JSON.parse(n.approved_routes).includes(r)).length, 0);
     return {
-      ...t, role, isProvider: p.tid === prov, logo: logoVersion(p.tid), canManageLogo: canManageLogo(req.user, p.tid), managedBy: prov && p.tid !== prov ? db.get('SELECT name FROM tenants WHERE id = ?', prov)?.name : null,
+      ...t, role, isProvider: p.tid === prov, logo: logoVersion(p.tid), canManageLogo: canManageLogo(req.user, p.tid), canEdit: canManageLogo(req.user, p.tid), managedBy: prov && p.tid !== prov ? db.get('SELECT name FROM tenants WHERE id = ?', prov)?.name : null,
       support: prov && p.tid !== prov ? portalInfo() : null,
       inherited: !directRole(req.user, p.tid) && !req.user.is_superadmin,
       deviceSecurity: canSecure(req.user, p.tid),
@@ -726,8 +726,16 @@ function createApp(opts = {}) {
     };
   });
 
+  // Technicians (provider admins) run customers but don't change a customer's details: System Administrators do,
+  // and so do the customer's own administrators for their organization.
+  function requireCustomerEdit(req, tid) {
+    requireRole(req, tid, 'admin');
+    const u = req.user;
+    if (!u.is_superadmin && providerRole(u) && !isSysAdmin(u) && tid !== providerId() && !directRole(u, tid)) throw new HttpError(403, 'only a System Administrator can change a customer\'s details');
+    return u;
+  }
   route('PATCH', '/api/t/:tid', ({ req, p, body }) => {
-    requireRole(req, p.tid, 'admin');
+    requireCustomerEdit(req, p.tid);
     if (p.tid === providerId() && !isSysAdmin(req.user)) throw new HttpError(403, 'only a System Administrator can rename the provider organization');
     const name = String(body.name || '').trim();
     if (!name) throw bad('name is required');
@@ -1413,11 +1421,11 @@ function createApp(opts = {}) {
 
   // ---- helpdesk tickets
   const sla = require('./sla').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U });
-  const tickets = require('./tickets').install({ route, db, requireRole, requireUser, roleIn, providerId, providerRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, U, bus, sla });
+  const tickets = require('./tickets').install({ route, db, requireRole, requireUser, roleIn, providerId, providerRole, isSysAdmin, ROLE_RANK, HttpError, bad, audit, nodeAuth, U, bus, sla });
 
   require('./ticketrules').install({ route, db, requireUser, providerId, providerRole, isSysAdmin, HttpError, bad, audit, U, tickets, sla });
   const autoTickets = require('./autotickets').install({ route, db, requireUser, providerId, HttpError, audit, U, tickets });
-  const inventory = require('./inventory').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, assets, tickets });
+  const inventory = require('./inventory').install({ route, db, requireUser, providerId, providerRole, isSysAdmin, HttpError, bad, audit, U, assets, tickets });
 
   // ---- ticket email (Postmark)
   mailer = require('./email').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, bus, tickets });
@@ -1490,7 +1498,7 @@ function createApp(opts = {}) {
 
   // ---- device security (location, lost mode, lock, wipe, message)
   // ---- import from Atera (customers, contacts, devices, tickets)
-  require('./atera').install({ route, db, cfg, requireUser, requireRole, providerId, providerRole, HttpError, bad, audit, U, createTenant, bus });
+  require('./atera').install({ route, db, cfg, requireUser, requireRole, requireCustomerEdit, providerId, providerRole, HttpError, bad, audit, U, createTenant, bus });
 
   // ---- built-in relays (the server's machine relays for every customer)
   require('./relays').install({ route, db, cfg, HttpError, bad, createNode, bump, audit, U, bus });

@@ -1434,3 +1434,20 @@ table input.inv-qty, .inv-qty { width: 80px; min-width: 0; padding: 5px 8px; fon
 .tf-answers { border-left: 3px solid var(--accent); padding: 4px 0 4px 12px; margin-bottom: 12px; }
 .cf-box .dev-dl { margin-bottom: 10px; }
 .api-ref { white-space: pre; overflow-x: auto; background: #0f172a; color: #e2e8f0; padding: 14px 16px; border-radius: 8px; font-size: 12.5px; line-height: 1.6; }
+
+/* Admin menu bar (top of every Admin page) */
+.admbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0; padding: 6px 24px; border-bottom: 1px solid var(--line); background: #fff; position: relative; z-index: 20; }
+.admbar-home { display: inline-flex; align-items: center; font-weight: 700; font-size: 13.5px; color: var(--ink); text-decoration: none; padding: 7px 10px; border-radius: 8px; margin-right: 4px; }
+.admbar-home:hover, .admbar-home.on { background: var(--accent-soft); color: var(--accent); }
+.admbar-grp { position: relative; }
+.admbar-btn { background: none; border: 0; padding: 7px 8px; border-radius: 8px; font-size: 13px; white-space: nowrap; color: var(--ink); display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.admbar-btn:hover, .admbar-btn.open { background: var(--soft); }
+.admbar-btn.on { color: var(--accent); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); border-radius: 8px 8px 0 0; }
+.admbar-caret { font-size: 10px; opacity: .6; }
+.admbar-menu { position: absolute; top: calc(100% + 4px); left: 0; min-width: 240px; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 28px rgba(15, 23, 42, .14); padding: 6px; z-index: 30; }
+.admbar-item { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px; background: none; border: 0; text-align: left; padding: 8px 10px; border-radius: 7px; font-size: 13.5px; color: var(--ink); cursor: pointer; }
+.admbar-item:hover { background: var(--soft); }
+.admbar-item.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.admbar-item.soon { color: var(--muted); cursor: default; }
+.admbar-item.soon:hover { background: none; }
+@media (max-width: 900px) { .admbar { padding-left: 16px; padding-right: 16px; } }

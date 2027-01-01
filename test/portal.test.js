@@ -67,3 +67,14 @@ test('a ticket given to a group counts as "mine" for its members', async () => {
   await owner.patch(`/api/tickets/${t.id}`, { assigneeId: (await owner.get('/api/me')).data.user.id });
   assert.equal((await tech.get(`/api/t/${acme}/tickets`)).data.counts.mine, 0);
 });
+
+test('technicians: no changing a customer\'s details or the inventory; System Administrators can', async () => {
+  assert.equal((await tech.put(`/api/t/${acme}/profile`, { phone: '804-555-0100' })).status, 403);
+  assert.equal((await tech.patch(`/api/t/${acme}`, { name: 'Acme 2' })).status, 403);
+  assert.equal((await tech.get(`/api/t/${acme}`)).data.canEdit, false);
+  assert.equal((await owner.put(`/api/t/${acme}/profile`, { phone: '804-555-0100' })).status, 200);
+  assert.equal((await owner.get(`/api/t/${acme}`)).data.canEdit, true);
+  assert.equal((await tech.get('/api/inventory')).status, 200, 'technicians can look');
+  assert.equal((await tech.post('/api/inventory/items', { name: 'Dell Latitude', tracking: 'quantity', type: 'Computer' })).status, 403);
+  assert.equal((await owner.post('/api/inventory/items', { name: 'Dell Latitude', tracking: 'quantity', type: 'Computer' })).status, 200);
+});

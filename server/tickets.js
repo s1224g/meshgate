@@ -35,7 +35,7 @@ const MAX_FILE = 10 * 1024 * 1024;  // per attachment
 const MAX_FILES = 20;               // per ticket
 
 function install(deps) {
-  const { route, db, requireRole, requireUser, roleIn, providerId, providerRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, U, bus, sla } = deps;
+  const { route, db, requireRole, requireUser, roleIn, providerId, providerRole, isSysAdmin = () => true, ROLE_RANK, HttpError, bad, audit, nodeAuth, U, bus, sla } = deps;
 
   const str = (v, n) => String(v ?? '').replace(/\r\n/g, '\n').trim().slice(0, n);
   const nextNumber = () => (db.get('SELECT MAX(number) AS n FROM tickets').n || 1000) + 1;
@@ -541,7 +541,7 @@ function install(deps) {
   route('DELETE', '/api/tickets/:id', ({ req, p }) => {
     const user = requireUser(req);
     const t = getTicket(user, p.id);
-    if (!isTech(user, t.tenant_id) || !canAdmin(user, t.tenant_id)) throw new HttpError(403, 'only admins delete tickets');
+    if (!isTech(user, t.tenant_id) || !canAdmin(user, t.tenant_id) || (providerRole(user) && !isSysAdmin(user))) throw new HttpError(403, 'only a System Administrator can delete tickets');
     db.run('DELETE FROM tickets WHERE id = ?', t.id);
     audit(t.tenant_id, user.email, 'ticket.delete', `#${t.number} ${t.subject}`, '');
     changed(t.tenant_id);
