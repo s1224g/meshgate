@@ -3461,15 +3461,206 @@ async function patchDeviceModal(x) {
 }
 
 // ---------- Reports ----------
-const rpUI = { tab: 'inventory', tenant: '', from: '', to: '', month: '', problems: false };
+const rpUI = { tab: 'inventory', tenant: '', from: '', to: '', month: '', problems: false, rfrom: '', rto: '', ranges: null };
+// ---------- Reports: a catalog of ready-made reports by category (like Atera's), each with PDF and CSV ----------
+// [key, name, description, renderer]. Renderers: a built-in page, a preset of the report writer, or its own page.
+const RP_DS = (dataset, extra) => ({ ...rbNew(dataset), ...extra });
+const RP_CATS = () => [
+  ['general', 'General', 'dashboard', [
+    ['ticket_metrics', 'General Ticket Metrics', 'Tickets opened and resolved, first response and resolution times, by priority, source and customer.', { own: 'ticketMetrics' }],
+    ['processes', 'Recent Processes', 'What Beacon did on computers (scripts, installs, uninstalls, cleanups) and how each went.', { spec: RP_DS('scripts', { range: { preset: 'last30' }, columns: ['created', 'customer', 'device', 'script', 'status', 'requested_by', 'message'], sort: [{ column: 'created', dir: 'desc' }] }) }],
+  ]],
+  ['monitoring', 'Monitoring', 'alerts', [
+    ['glance', 'System at a Glance', 'Everything in numbers: devices online, alerts, tickets, patches, backups, agent versions.', { own: 'glance' }],
+    ['health', 'Customer Health', 'Each computer\'s missing updates, restart needed and last backup.', { legacy: 'health' }],
+    ['agents', 'Agent Health Report', 'Every agent: online or not, last seen, version, open alerts.', { spec: RP_DS('devices', { columns: ['customer', 'name', 'online', 'last_seen', 'agent', 'open_alerts', 'disabled'], sort: [{ column: 'last_seen', dir: 'asc' }] }) }],
+    ['auditor', 'Auditor Report', 'Who changed what, and when (the audit log).', { spec: RP_DS('audit', { range: { preset: 'last30' }, columns: ['when', 'customer', 'actor', 'action', 'target'], sort: [{ column: 'when', dir: 'desc' }] }) }],
+    ['mslicensing', 'Microsoft Licensing Report', 'Windows edition and activation, Office products and keys on each Windows computer.', { own: 'msLicensing' }],
+    ['software', 'Software Inventory', 'Every program, on how many computers, which versions.', { own: 'software' }],
+  ]],
+  ['technicians', 'Technicians', 'customers', [
+    ['tech_compare', 'Technician Comparison', 'Technicians side by side: tickets, resolution time, replies, hours and billing.', { own: 'techCompare' }],
+    ['tech_performance', 'Technician Performance', 'Hours logged by each technician, month by month.', { spec: RP_DS('time', { mode: 'group', range: { preset: 'this_year' }, groupBy: [{ column: 'technician' }, { column: 'started', bucket: 'month' }], aggregates: [{ fn: 'sum', column: 'hours' }, { fn: 'sum', column: 'amount' }, { fn: 'count' }] }) }],
+  ]],
+  ['profitability', 'Profitability', 'reports', [
+    ['timesheet', 'Timesheet', 'Every time entry: who, when, which ticket, billable and amount.', { spec: RP_DS('time', { range: { preset: 'this_month' }, columns: ['started', 'technician', 'customer', 'ticket', 'note', 'hours', 'billable', 'amount'], sort: [{ column: 'started', dir: 'asc' }] }) }],
+    ['periodic', 'Customer Periodic', 'A month for one customer: devices, alerts, tickets, time and backups, to send them.', { legacy: 'summary' }],
+  ]],
+  ['presets', 'Presets', 'box', [
+    ['cust_tickets', 'Customer Tickets Overview', 'Each customer\'s tickets: how many, how long they took, time spent.', { spec: RP_DS('tickets', { mode: 'group', range: { preset: 'last90' }, groupBy: [{ column: 'customer' }], aggregates: [{ fn: 'count' }, { fn: 'avg', column: 'hours_to_resolve' }, { fn: 'sum', column: 'time' }], sort: [{ column: 'count', dir: 'desc' }], chart: 'bar' }) }],
+    ['ticketing_summary', 'Ticketing Summary', 'Tickets and time for a date range, with totals.', { legacy: 'tickets' }],
+    ['hardware', 'Hardware Inventory', 'Vendor, model, serial #, BIOS, processor and memory of each computer.', { own: 'hardware' }],
+    ['tech_overview', 'Technician Overview', 'Each technician\'s tickets: how many, how long they took, time spent.', { spec: RP_DS('tickets', { mode: 'group', range: { preset: 'last90' }, groupBy: [{ column: 'technician' }], aggregates: [{ fn: 'count' }, { fn: 'avg', column: 'hours_to_resolve' }, { fn: 'sum', column: 'time' }], sort: [{ column: 'count', dir: 'desc' }], chart: 'bar' }) }],
+    ['agents_hw', 'Agents HW Info', 'Each computer\'s processor cores, memory, disk space and uptime.', { legacy: 'inventory' }],
+    ['assets', 'Assets Management', 'Assets with status, serial #, cost and warranty.', { spec: RP_DS('assets', { columns: ['customer', 'number', 'name', 'type', 'status', 'serial', 'total_cost', 'warranty'], sort: [{ column: 'customer', dir: 'asc' }] }) }],
+  ]],
+  ['other', 'More', 'doc', [
+    ['sales', 'Sales', 'Computers and parts sold from Inventory.', { legacy: 'sales' }],
+    ['custom', 'Custom reports', 'Build your own report from any data, save it and share it.', { legacy: 'custom' }],
+  ]],
+];
+const rpFind = (key) => { for (const [, , , items] of RP_CATS()) { const x = items.find((i) => i[0] === key); if (x) return x; } return null; };
+
 async function reportsPage(main, t) {
+  if (!isStaff()) return legacyReport(main, t, rpUI.tab, null);
+  if (state.routeArg) {
+    const it = rpFind(state.routeArg);
+    if (!it) return go(`#/t/${t.id}/reports`);
+    const [key, name, desc, how] = it;
+    main.append(h('div', { class: 'no-print rp-head' }, h('a', { href: `#/t/${t.id}/reports`, class: 'asset-back', title: 'All reports' }, '←'),
+      h('div', {}, h('h1', {}, name), h('div', { class: 'sub' }, desc)), h('span', { style: 'flex:1' }), await rpStar(key)));
+    if (how.legacy) return legacyReport(main, t, how.legacy, name);
+    if (how.spec) return presetReport(main, t, name, how.spec);
+    return RP_OWN[how.own](main, t, name);
+  }
+  main.append(header('Reports', 'Ready-made reports by category. Each one opens with its own filters and exports to PDF (and CSV). ☆ adds a report to Favorites.'));
+  const fav = await rpFavorites();
+  const card = (key, name, desc) => h('a', { class: 'rp-item', href: `#/t/${t.id}/reports/${key}` }, h('div', { class: 'rp-item-name' }, name,
+    h('button', { class: `rp-star ${fav.includes(key) ? 'on' : ''}`, title: fav.includes(key) ? 'Remove from Favorites' : 'Add to Favorites', onclick: action(async (e) => { e.preventDefault(); e.stopPropagation(); await rpToggle(key); render(); }) }, fav.includes(key) ? '★' : '☆')),
+    h('div', { class: 'sub' }, desc));
+  const cats = RP_CATS();
+  const favItems = fav.map(rpFind).filter(Boolean);
+  main.append(h('div', { class: 'rp-cats' },
+    h('div', { class: 'card rp-cat' }, h('h2', {}, '★ Favorites'), favItems.length ? h('div', { class: 'rp-items' }, favItems.map(([k, n, d]) => card(k, n, d))) : h('p', { class: 'muted small' }, 'Click ☆ on a report to keep it here.')),
+    cats.map(([, label, , items]) => h('div', { class: 'card rp-cat' }, h('h2', {}, label), h('div', { class: 'rp-items' }, items.map(([k, n, d]) => card(k, n, d)))))));
+}
+let rpFavCache = null;
+async function rpFavorites() { if (!rpFavCache) rpFavCache = (await api('GET', '/api/me/report-favorites').catch(() => ({ favorites: [] }))).favorites; return rpFavCache; }
+async function rpToggle(key) { const f = await rpFavorites(); rpFavCache = (await api('PUT', '/api/me/report-favorites', { favorites: f.includes(key) ? f.filter((x) => x !== key) : [...f, key] })).favorites; }
+async function rpStar(key) { const f = await rpFavorites(); return h('button', { class: 'no-print', onclick: action(async () => { await rpToggle(key); render(); }) }, f.includes(key) ? '★ In Favorites' : '☆ Add to Favorites'); }
+
+// The customer picker and the date range most reports share.
+async function rpBar(t, opts = {}) {
+  const orgs = (await api('GET', '/api/provider/customers').catch(() => ({ customers: [] }))).customers;
+  const all = [{ id: t.id, name: `${t.name} (your organization)` }, ...orgs];
+  const cust = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'All customers'), all.map((c) => h('option', { value: c.id, selected: c.id === rpUI.tenant }, c.name)));
+  cust.addEventListener('change', () => { rpUI.tenant = cust.value; render(); });
+  const today = new Date(), iso = (x) => x.toISOString().slice(0, 10);
+  if (!rpUI.rfrom) { rpUI.rfrom = iso(new Date(today.getTime() - 29 * 86400_000)); rpUI.rto = iso(today); }
+  const from = h('input', { type: 'date', value: rpUI.rfrom, style: 'width:auto', onchange: (e) => { rpUI.rfrom = e.target.value; render(); } });
+  const to = h('input', { type: 'date', value: rpUI.rto, style: 'width:auto', onchange: (e) => { rpUI.rto = e.target.value; render(); } });
+  const bar = h('div', { class: 'row no-print', style: 'gap:8px;margin-bottom:12px;flex-wrap:wrap' }, cust, opts.dates ? [from, h('span', { class: 'sub' }, 'to'), to] : null);
+  const custName = () => (rpUI.tenant ? all.find((c) => c.id === rpUI.tenant)?.name : 'All customers');
+  const q = (extra = {}) => new URLSearchParams(Object.fromEntries(Object.entries({ tenant: rpUI.tenant, ...(opts.dates ? { from: rpUI.rfrom, to: rpUI.rto } : {}), ...extra }).filter(([, v]) => v !== '' && v != null))).toString();
+  return { bar, q, custName, all, range: opts.dates ? rangeText(rpUI.rfrom, rpUI.rto) : '' };
+}
+const rpTable = (head, rows, numCols = []) => h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, head.map((x, i) => h('th', { class: numCols.includes(i) ? 'num' : '' }, x)))),
+  h('tbody', {}, rows.map((r) => h('tr', {}, r.map((v, i) => h('td', { class: numCols.includes(i) ? 'num' : '' }, v === '' || v == null ? h('span', { class: 'sub' }, '—') : v)))))));
+const rpStat = (n, l, cls) => h('div', { class: `stat ${cls || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l));
+
+// A preset of the report writer, with the customer and date range to change, and "Customize" to open it in Custom reports.
+async function presetReport(main, t, name, spec0) {
+  if (!rbUI.meta) rbUI.meta = await api('GET', '/api/report-builder/datasets');
+  const b = await rpBar(t);
+  const spec = { ...rbCopy(spec0), tenantId: rpUI.tenant || '' };
+  const RANGES = [['all', 'All time'], ['today', 'Today'], ['last7', 'Last 7 days'], ['last30', 'Last 30 days'], ['last90', 'Last 90 days'], ['this_month', 'This month'], ['last_month', 'Last month'], ['this_quarter', 'This quarter'], ['last_quarter', 'Last quarter'], ['this_year', 'This year'], ['last_year', 'Last year']];
+  rpUI.ranges = rpUI.ranges || {};
+  if (rpUI.ranges[name]) spec.range = { preset: rpUI.ranges[name] };
+  const rangeSel = h('select', { style: 'width:auto', onchange: (e) => { rpUI.ranges[name] = e.target.value; render(); } }, RANGES.map(([k, l]) => h('option', { value: k, selected: (spec.range?.preset || 'all') === k }, l)));
+  const out = h('div');
+  const run = { ...spec }; if (run.mode !== 'group') run.groupBy = []; else delete run.columns;
+  const r = await api('POST', '/api/report-builder/run', { spec: run, tz: rbTz() });
+  const csvBtn = h('button', { onclick: action(async () => {
+    const res = await fetch('/api/report-builder/csv', { method: 'POST', headers: { 'content-type': 'application/json', 'x-meshgate': '1' }, body: JSON.stringify({ spec: run, tz: rbTz(), name }) });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'export failed');
+    const url = URL.createObjectURL(await res.blob());
+    const a = h('a', { href: url, download: `${name}.csv` }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }) }, '⬇ Export CSV');
+  const customize = h('button', { title: 'Open this report in Custom reports to change columns, filters or grouping', onclick: () => { Object.assign(rbUI, { current: null, spec: rbCopy(spec), name, result: null }); go(`#/t/${t.id}/reports/custom`); } }, 'Customize…');
+  b.bar.append(rangeSel, h('span', { class: 'sub' }, `${r.rows.length.toLocaleString()} row${r.rows.length === 1 ? '' : 's'}`), h('span', { style: 'flex:1' }), customize, csvBtn,
+    reportPdfButton(out, name, [b.custName(), RANGES.find(([k]) => k === (spec.range?.preset || 'all'))?.[1]].join(' · ')));
+  main.append(b.bar, out);
+  const numIdx = r.columns.map((c, i) => [c, i]).filter(([c, i]) => i > 0 && ['number', 'money', 'percent', 'duration', 'bytes'].includes(c.type));
+  if (spec.mode === 'group' && spec.chart && r.rows.length && numIdx.length) out.append(h('div', { class: 'card' }, rbChart(r, numIdx[0][1], spec.chart)));
+  const num = (c) => ['number', 'money', 'percent', 'duration', 'bytes'].includes(c.type);
+  out.append(r.rows.length ? rpTable(r.columns.map((c) => c.label), r.rows.map((row) => row.map((v, i) => {
+    const c = r.columns[i];
+    return c.type === 'text' && v && /^[a-z]+(_[a-z]+)*$/.test(v) && /status|priority|kind|source|severity|type/i.test(c.key) ? titleCase(v) : rbFormat(v, c.type);
+  })), r.columns.map((c, i) => (num(c) ? i : -1)).filter((i) => i >= 0)) : h('div', { class: 'card empty' }, 'Nothing for these filters.'));
+  if (r.truncated) out.append(h('p', { class: 'sub' }, 'Only the first rows are shown: pick one customer or a shorter date range.'));
+}
+
+// Reports with their own page.
+const RP_OWN = {
+  async glance(main, t, name) {
+    const b = await rpBar(t);
+    const d = await api('GET', `/api/reports/glance?${b.q()}`);
+    const out = h('div');
+    b.bar.append(h('span', { style: 'flex:1' }), reportPdfButton(out, name, b.custName()));
+    main.append(b.bar, out);
+    out.append(h('h3', {}, 'Devices'), h('div', { class: 'stats' }, rpStat(d.customers, 'Customers'), rpStat(d.devices, 'Managed devices'), rpStat(d.online, 'Online', 'ok'), rpStat(d.offline, 'Offline', d.offline ? 'warn' : ''), rpStat(d.windows, 'Windows')),
+      h('h3', {}, 'Alerts and tickets'), h('div', { class: 'stats' }, rpStat(d.alerts.critical, 'Critical alerts', d.alerts.critical ? 'bad' : ''), rpStat(d.alerts.warning, 'Warnings', d.alerts.warning ? 'warn' : ''), rpStat(d.tickets.open, 'Open tickets'), rpStat(d.tickets.unassigned, 'Unassigned', d.tickets.unassigned ? 'warn' : ''), rpStat(`${d.tickets.new7} / ${d.tickets.resolved7}`, 'Opened / resolved, last 7 days')),
+      h('h3', {}, 'Patches and backups'), h('div', { class: 'stats' }, rpStat(d.patches.devicesMissing, 'Devices missing updates', d.patches.devicesMissing ? 'warn' : ''), rpStat(d.patches.devicesMissingSecurity, 'Missing security updates', d.patches.devicesMissingSecurity ? 'bad' : ''), rpStat(d.patches.rebootPending, 'Restart pending'), rpStat(d.backups.ok, 'Backups OK', 'ok'), rpStat(d.backups.failed, 'Backups failing', d.backups.failed ? 'bad' : '')),
+      h('h3', {}, 'Agent versions'), rpTable(['Version', 'Devices'], d.agents.map((a) => [a.v || 'unknown', String(a.c)]), [1]));
+  },
+  async ticketMetrics(main, t, name) {
+    const b = await rpBar(t, { dates: true });
+    const d = await api('GET', `/api/reports/ticket-metrics?${b.q()}`);
+    const out = h('div');
+    b.bar.append(h('span', { style: 'flex:1' }), reportPdfButton(out, name, [b.custName(), b.range].join(' · ')));
+    main.append(b.bar, out);
+    const hrs = (x) => (x == null ? '—' : x < 1 ? `${Math.round(x * 60)} min` : x < 48 ? `${x} h` : `${Math.round(x / 24 * 10) / 10} days`);
+    out.append(h('div', { class: 'stats' }, rpStat(d.created, 'Opened'), rpStat(d.resolved, 'Resolved', 'ok'), rpStat(d.stillOpen, 'Opened and still open', d.stillOpen ? 'warn' : ''), rpStat(d.backlog, 'Open now (all)'),
+      rpStat(hrs(d.firstResponse.avg), `Average first response (${d.firstResponse.answered} answered)`), rpStat(hrs(d.firstResponse.median), 'Median first response'), rpStat(hrs(d.resolution.avg), 'Average time to resolve'), rpStat(hrs(d.resolution.median), 'Median time to resolve')));
+    const days = Object.entries(d.byDay).sort();
+    if (days.length > 1) out.append(h('div', { class: 'card' }, h('h3', { style: 'margin-top:0' }, 'Tickets opened per day'), rbChart({ columns: [{ key: 'day', label: 'Day', type: 'day' }, { key: 'n', label: 'Tickets', type: 'number' }], rows: days }, 1, 'line')));
+    const list = (title, rows) => h('div', { class: 'card' }, h('h3', { style: 'margin-top:0' }, title), rows.length ? rpTable(['', 'Tickets'], rows.map(([k, n]) => [titleCase(k), String(n)]), [1]) : h('p', { class: 'muted small' }, 'None.'));
+    out.append(h('div', { class: 'grid2' }, list('By priority', d.byPriority), list('By source', d.bySource), list('By type', d.byType), list('By customer (top 15)', d.byCustomer)));
+  },
+  async techCompare(main, t, name) {
+    const b = await rpBar(t, { dates: true });
+    const d = await api('GET', `/api/reports/technicians?${b.q()}`);
+    const out = h('div');
+    b.bar.append(h('span', { style: 'flex:1' }), reportPdfButton(out, name, [b.custName(), b.range].join(' · ')));
+    main.append(b.bar, out);
+    out.append(rpTable(['Technician', 'Open now', 'Assigned (new)', 'Resolved', 'Avg hours to resolve', 'Replies', 'Hours logged', 'Billable hours', 'Billed'],
+      d.technicians.map((x) => [h('div', {}, h('b', {}, x.name), h('div', { class: 'sub' }, x.email)), String(x.open), String(x.assigned), String(x.resolved), x.avgResolveHours == null ? '' : String(x.avgResolveHours), String(x.replies), x.hours.toFixed(2), x.billableHours.toFixed(2), fmtMoney(x.billed)]),
+      [1, 2, 3, 4, 5, 6, 7, 8]));
+  },
+  async hardware(main, t, name) { return rpScanned(main, t, name, 'hardware', 'system', ['Customer', 'Device', 'Operating system', 'Vendor', 'Model', 'Serial #', 'BIOS', 'Processor', 'Memory', 'Disks', 'Details from'],
+    (r) => [r.customer, h('a', { href: `#/t/${r.tenantId}/device/${r.id}` }, r.name), r.os, r.vendor, r.model, r.serial ? h('span', { class: 'mono' }, r.serial) : '', r.bios, r.cpu, r.memGB ? `${r.memGB} GB` : '', r.disks, r.scannedAt ? ago(r.scannedAt) : h('span', { class: 'chip warn' }, 'not read yet')]); },
+  async msLicensing(main, t, name) { return rpScanned(main, t, name, 'mslicensing', 'system', ['Customer', 'Device', 'Windows', 'Edition', 'Activated', 'Channel', 'Windows key', 'Office', 'Office keys', 'Details from'],
+    (r) => [r.customer, h('a', { href: `#/t/${r.tenantId}/device/${r.id}` }, r.name), r.windows, r.edition, r.activated == null ? '' : r.activated ? h('span', { class: 'chip ok' }, 'Yes') : h('span', { class: 'chip bad' }, 'No'), r.channel, r.windowsKey ? h('span', { class: 'mono' }, r.windowsKey) : '', r.office, r.officeKeys, r.scannedAt ? ago(r.scannedAt) : h('span', { class: 'chip warn' }, 'not read yet')],
+    'Keys show their last 5 characters only.'); },
+  async software(main, t, name) {
+    const b = await rpBar(t);
+    const d = await api('GET', `/api/reports/software?${b.q()}`);
+    const out = h('div');
+    const q = h('input', { type: 'search', placeholder: 'Search programs', style: 'max-width:240px' });
+    b.bar.append(q, h('span', { class: 'sub' }, `${d.rows.length} programs · read on ${d.scanned} of ${d.total} computers`), h('span', { style: 'flex:1' }), rpScanBtn('software', b),
+      h('a', { class: 'btn', href: `/api/reports/software?${b.q({ format: 'csv' })}` }, '⬇ Export CSV'), reportPdfButton(out, name, b.custName()));
+    main.append(b.bar, out);
+    const draw = () => { const w = q.value.trim().toLowerCase(); out.replaceChildren(rpTable(['Program', 'Publisher', 'Computers', 'Versions', 'Customers'],
+      d.rows.filter((x) => !w || `${x.name} ${x.publisher}`.toLowerCase().includes(w)).slice(0, 1000).map((x) => [h('b', {}, x.name), x.publisher, String(x.devices), x.versions.join(', '), x.customers.join(', ')]), [2])); };
+    q.addEventListener('input', draw); draw();
+  },
+};
+function rpScanBtn(kind, b) {
+  return h('button', { title: 'Reads it again on every online computer (takes a minute or two)', onclick: action(async () => {
+    const r = await api('POST', '/api/reports/scan', { kind, tenantId: rpUI.tenant || undefined });
+    toast(`Reading ${kind === 'software' ? 'software' : 'system details'} on ${r.queued} computer${r.queued === 1 ? '' : 's'}: reload this report in a minute or two`);
+  }) }, '↻ Refresh from computers');
+}
+async function rpScanned(main, t, name, path, kind, head, row, note) {
+  const b = await rpBar(t);
+  const d = await api('GET', `/api/reports/${path}?${b.q()}`);
+  const out = h('div');
+  const missing = d.rows.filter((r) => !r.scannedAt).length;
+  b.bar.append(h('span', { class: 'sub' }, `${d.rows.length} computers${missing ? ` · ${missing} not read yet` : ''}`), h('span', { style: 'flex:1' }), rpScanBtn(kind, b),
+    h('a', { class: 'btn', href: `/api/reports/${path}?${b.q({ format: 'csv' })}` }, '⬇ Export CSV'), reportPdfButton(out, name, b.custName()));
+  main.append(b.bar, out);
+  if (note || missing) out.append(h('p', { class: 'muted small no-print' }, [note, missing ? 'Computers "not read yet" fill in after "Refresh from computers" (online ones), or when someone opens their Hardware tab.' : ''].filter(Boolean).join(' ')));
+  out.append(d.rows.length ? rpTable(head, d.rows.map(row)) : h('div', { class: 'card empty' }, 'No computers.'));
+}
+
+// The reports that were tabs before: same pages, one per report.
+async function legacyReport(main, t, tab, title) {
+  rpUI.tab = tab || 'inventory';
   const orgs = (await api('GET', '/api/provider/customers').catch(() => ({ customers: [] }))).customers;
   const all = [{ id: t.id, name: `${t.name} (your organization)` }, ...orgs];
   const today = new Date(), iso = (x) => x.toISOString().slice(0, 10);
   if (!rpUI.from) { rpUI.from = iso(new Date(today.getFullYear(), today.getMonth(), 1)); rpUI.to = iso(today); rpUI.month = iso(today).slice(0, 7); }
-  main.append(h('div', { class: 'no-print' }, header('Reports', 'Device inventory, patch and backup status, tickets and time, and a monthly summary to send to a customer.')));
-  const TABS = [['inventory', 'Device inventory'], ['health', 'Patch & backup status'], ['tickets', 'Tickets & time'], ['summary', 'Customer summary'], ...(isStaff() ? [['sales', 'Sales'], ['custom', 'Custom reports']] : [])];
-  main.append(h('div', { class: 'bk-tabs no-print', style: 'margin-bottom:14px' }, TABS.map(([k, l]) => h('button', { class: `bk-tab ${rpUI.tab === k ? 'on' : ''}`, onclick: () => { rpUI.tab = k; render(); } }, l))));
+  if (!title) main.append(h('div', { class: 'no-print' }, header('Reports', 'Device inventory, patch and backup status, tickets and time, and a monthly summary.')));
   if (rpUI.tab === 'custom') return customReportsTab(main, all);
   const cust = h('select', { style: 'width:auto' }, rpUI.tab !== 'summary' ? h('option', { value: '' }, 'All customers') : null, all.map((c) => h('option', { value: c.id, selected: c.id === rpUI.tenant }, c.name)));
   if (rpUI.tab === 'summary' && !rpUI.tenant) rpUI.tenant = orgs[0]?.id || t.id;
@@ -8857,7 +9048,7 @@ async function inventoryPage(main, t) {
   }
   const d = await api('GET', '/api/inventory');
   main.append(header('Inventory', 'Computers and parts you sell. Computers are kept one by one by serial number; parts and accessories by quantity.',
-    h('button', { onclick: () => { rpUI.tab = 'sales'; go(`#/t/${t.id}/reports`); } }, 'Sales report'),
+    h('button', { onclick: () => go(`#/t/${t.id}/reports/sales`) }, 'Sales report'),
     ro ? null : h('button', { class: 'primary', onclick: () => invItemModal(d) }, '+ New item')));
   if (ro) main.append(h('p', { class: 'muted small' }, 'You can look up what\'s in stock. A System Administrator adds stock, changes items and sells.'));
   const tot = d.totals;

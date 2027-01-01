@@ -159,6 +159,174 @@ function install(deps) {
       bill,
     };
   });
+
+  // ---------- catalog reports (Reports landing: General, Monitoring, Technicians, Profitability, Presets) ----------
+  const live = require('./devicelive');
+  const isWin = (os) => /windows/i.test(os || '');
+  // The last System details / Software inventory a computer sent (from its device page, or "Refresh" on the report).
+  function lastScan(n, kind) {
+    const r = db.get("SELECT output, finished_at FROM script_runs WHERE node_id = ? AND script_name = ? AND status = 'success' ORDER BY finished_at DESC LIMIT 1", n.id, kind === 'system' ? 'System details' : 'Software inventory');
+    if (!r) return null;
+    try { const data = live.parse(kind, isWin(n.os), r.output); return data ? { data, at: r.finished_at } : null; } catch { return null; }
+  }
+  const staffOnly = (req) => { const u = requireUser(req); if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'technicians only'); return u; };
+  // Each technician's favorite reports (the ☆ on the Reports page).
+  route('GET', '/api/me/report-favorites', ({ req }) => {
+    const u = staffOnly(req);
+    const v = db.get('SELECT value FROM platform_settings WHERE key = ?', `report_fav:${u.id}`)?.value;
+    try { return { favorites: v ? JSON.parse(v) : ['ticketing_summary'] }; } catch { return { favorites: [] }; }
+  });
+  route('PUT', '/api/me/report-favorites', ({ req, body }) => {
+    const u = staffOnly(req);
+    const list = [...new Set((Array.isArray(body?.favorites) ? body.favorites : []).map((x) => String(x).replace(/[^\w-]/g, '').slice(0, 40)).filter(Boolean))].slice(0, 40);
+    db.run('INSERT INTO platform_settings (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', `report_fav:${u.id}`, JSON.stringify(list));
+    return { favorites: list };
+  });
+
+  const dateRange = (url) => {
+    const f = url.searchParams.get('from'), t = url.searchParams.get('to');
+    const from = f ? Date.parse(`${f}T00:00:00`) : U.now() - 30 * 86400_000, to = t ? Date.parse(`${t}T00:00:00`) + 86400_000 : U.now() + 1;
+    if (!Number.isFinite(from) || !Number.isFinite(to)) throw bad('dates look like 2026-12-31');
+    return [from, to];
+  };
+  const inList = (tenants) => `(${tenants.map(() => '?').join(',') || "''"})`;
+
+  // System at a glance: the whole picture in numbers.
+  route('GET', '/api/reports/glance', ({ req, url }) => {
+    staffOnly(req);
+    const ts = scope(req, url), ids = ts.map((t) => t.id), IN = inList(ts);
+    const devices = db.all(`SELECT id, last_seen, os FROM nodes WHERE tenant_id IN ${IN} AND managed = 1 AND id NOT IN (SELECT node_id FROM builtin_relays WHERE node_id IS NOT NULL)`, ...ids);
+    const online = devices.filter((n) => n.last_seen && U.now() - n.last_seen < ONLINE_MS).length;
+    const alerts = db.all(`SELECT severity, COUNT(*) AS c FROM mon_alerts WHERE tenant_id IN ${IN} AND resolved_at IS NULL GROUP BY severity`, ...ids);
+    const a = Object.fromEntries(alerts.map((x) => [x.severity, x.c]));
+    const tk = db.get(`SELECT SUM(status NOT IN ('resolved','closed')) AS open, SUM(status NOT IN ('resolved','closed') AND assignee_id IS NULL) AS unassigned,
+      SUM(created_at > ?) AS new7, SUM(resolved_at > ?) AS resolved7 FROM tickets WHERE tenant_id IN ${IN}`, U.now() - 7 * 86400_000, U.now() - 7 * 86400_000, ...ids) || {};
+    let missing = 0, security = 0, reboot = 0;
+    try {
+      const pi = db.get(`SELECT COUNT(DISTINCT node_id) AS n, COUNT(DISTINCT CASE WHEN category IN ('security','critical') THEN node_id END) AS s FROM patch_items WHERE kind = 'os' AND node_id IN (SELECT id FROM nodes WHERE tenant_id IN ${IN})`, ...ids);
+      missing = pi?.n || 0; security = pi?.s || 0;
+      reboot = db.get(`SELECT COUNT(*) AS c FROM patch_state WHERE reboot_pending = 1 AND node_id IN (SELECT id FROM nodes WHERE tenant_id IN ${IN})`, ...ids)?.c || 0;
+    } catch { /* patching not set up */ }
+    let backupFailed = 0, backupOk = 0;
+    try {
+      const rows = db.all(`SELECT node_id, status FROM backup_runs b WHERE kind = 'backup' AND tenant_id IN ${IN} AND finished_at = (SELECT MAX(finished_at) FROM backup_runs b2 WHERE b2.node_id = b.node_id AND b2.kind = 'backup')`, ...ids);
+      backupFailed = rows.filter((r) => !['success', 'warning'].includes(r.status)).length; backupOk = rows.length - backupFailed;
+    } catch { /* no backups */ }
+    const agents = db.all(`SELECT agent_version AS v, COUNT(*) AS c FROM nodes WHERE tenant_id IN ${IN} AND managed = 1 GROUP BY agent_version ORDER BY c DESC`, ...ids);
+    return {
+      customers: ts.filter((t) => t.id !== providerId()).length, devices: devices.length, online, offline: devices.length - online,
+      windows: devices.filter((n) => isWin(n.os)).length, alerts: { critical: a.critical || 0, warning: a.warning || 0 },
+      tickets: { open: tk.open || 0, unassigned: tk.unassigned || 0, new7: tk.new7 || 0, resolved7: tk.resolved7 || 0 },
+      patches: { devicesMissing: missing, devicesMissingSecurity: security, rebootPending: reboot }, backups: { ok: backupOk, failed: backupFailed }, agents,
+    };
+  });
+
+  // General ticket metrics for a date range.
+  route('GET', '/api/reports/ticket-metrics', ({ req, url }) => {
+    staffOnly(req);
+    const ts = scope(req, url), ids = ts.map((t) => t.id), IN = inList(ts);
+    const [from, to] = dateRange(url);
+    const made = db.all(`SELECT k.*, n.name AS customer, COALESCE(tp.type, 'incident') AS type FROM tickets k JOIN tenants n ON n.id = k.tenant_id LEFT JOIN ticket_props tp ON tp.ticket_id = k.id
+      WHERE k.tenant_id IN ${IN} AND k.created_at >= ? AND k.created_at < ? AND k.id NOT IN (SELECT ticket_id FROM auto_tickets)`, ...ids, from, to);
+    const resolved = db.all(`SELECT created_at, resolved_at FROM tickets WHERE tenant_id IN ${IN} AND resolved_at >= ? AND resolved_at < ?`, ...ids, from, to);
+    const firstReply = (k) => db.get(`SELECT MIN(c.created_at) AS at FROM ticket_comments c WHERE c.ticket_id = ? AND c.internal = 0 AND c.via != 'event' AND c.author_id IS NOT NULL AND c.author_id != COALESCE(?, '')
+      AND c.author_id IN (SELECT user_id FROM memberships WHERE tenant_id = ?)`, k.id, k.requester_user_id, providerId() || '')?.at;
+    const responses = made.map((k) => { const at = firstReply(k); return at ? (at - k.created_at) / 3600_000 : null; }).filter((x) => x != null);
+    const avg = (xs) => (xs.length ? Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 10) / 10 : null);
+    const median = (xs) => { if (!xs.length) return null; const v = [...xs].sort((a, b) => a - b); const m = Math.floor(v.length / 2); return Math.round((v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2) * 10) / 10; };
+    const count = (key) => Object.entries(made.reduce((m, k) => { const v = k[key] || '—'; m[v] = (m[v] || 0) + 1; return m; }, {})).sort((a, b) => b[1] - a[1]);
+    const res = resolved.map((r) => (r.resolved_at - r.created_at) / 3600_000);
+    const byDay = {};
+    for (const k of made) { const d = new Date(k.created_at).toISOString().slice(0, 10); byDay[d] = (byDay[d] || 0) + 1; }
+    return {
+      from, to, created: made.length, resolved: resolved.length,
+      stillOpen: made.filter((k) => !['resolved', 'closed'].includes(k.status)).length,
+      backlog: db.get(`SELECT COUNT(*) AS c FROM tickets WHERE tenant_id IN ${IN} AND status NOT IN ('resolved','closed')`, ...ids).c,
+      firstResponse: { avg: avg(responses), median: median(responses), answered: responses.length },
+      resolution: { avg: avg(res), median: median(res) },
+      byPriority: count('priority'), bySource: count('source'), byType: count('type'), byCustomer: count('customer').slice(0, 15), byDay,
+    };
+  });
+
+  // Technicians side by side for a date range.
+  route('GET', '/api/reports/technicians', ({ req, url }) => {
+    staffOnly(req);
+    const ts = scope(req, url), ids = ts.map((t) => t.id), IN = inList(ts);
+    const [from, to] = dateRange(url);
+    const prov = providerId();
+    const techs = db.all(`SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email) AS name, u.email FROM users u JOIN memberships m ON m.user_id = u.id WHERE m.tenant_id = ? AND m.role IN ('owner','admin') ORDER BY name`, prov || '');
+    const rows = techs.map((u) => {
+      const open = db.get(`SELECT COUNT(*) AS c FROM tickets WHERE assignee_id = ? AND status NOT IN ('resolved','closed') AND tenant_id IN ${IN}`, u.id, ...ids).c;
+      const res = db.all(`SELECT created_at, resolved_at FROM tickets WHERE assignee_id = ? AND resolved_at >= ? AND resolved_at < ? AND tenant_id IN ${IN}`, u.id, from, to, ...ids);
+      const assigned = db.get(`SELECT COUNT(*) AS c FROM tickets WHERE assignee_id = ? AND created_at >= ? AND created_at < ? AND tenant_id IN ${IN}`, u.id, from, to, ...ids).c;
+      const time = db.get(`SELECT COALESCE(SUM(e.seconds), 0) AS s, COALESCE(SUM(CASE WHEN e.billable = 1 THEN e.seconds ELSE 0 END), 0) AS b,
+        COALESCE(SUM(CASE WHEN e.billable = 1 THEN e.seconds / 3600.0 * COALESCE(e.rate_price, 0) ELSE 0 END), 0) AS amt
+        FROM ticket_time e JOIN tickets k ON k.id = e.ticket_id WHERE e.user_id = ? AND e.started_at >= ? AND e.started_at < ? AND k.tenant_id IN ${IN}`, u.id, from, to, ...ids);
+      const replies = db.get(`SELECT COUNT(*) AS c FROM ticket_comments c JOIN tickets k ON k.id = c.ticket_id WHERE c.author_id = ? AND c.via != 'event' AND c.created_at >= ? AND c.created_at < ? AND k.tenant_id IN ${IN}`, u.id, from, to, ...ids).c;
+      const hrs = res.map((r) => (r.resolved_at - r.created_at) / 3600_000);
+      return { id: u.id, name: u.name, email: u.email, open, assigned, resolved: res.length, avgResolveHours: hrs.length ? Math.round((hrs.reduce((a, b) => a + b, 0) / hrs.length) * 10) / 10 : null,
+        replies, hours: Math.round(time.s / 36) / 100, billableHours: Math.round(time.b / 36) / 100, billed: Math.round(time.amt * 100) / 100 };
+    });
+    return { from, to, technicians: rows };
+  });
+
+  // Hardware inventory: vendor, model, serial, BIOS, CPU, memory (from each computer's System details).
+  route('GET', '/api/reports/hardware', ({ req, res, url }) => {
+    staffOnly(req);
+    const rows = scope(req, url).flatMap((t) => devicesOf(t.id).filter((n) => n.managed).map((n) => {
+      const sc = lastScan(n, 'system'), hw = sc?.data?.hardware || {}, os = sc?.data?.os || {};
+      const disks = sc?.data?.disks || [];
+      return { customer: t.name, tenantId: t.id, id: n.id, name: n.name, os: os.caption || n.os || '', vendor: hw.vendor || '', model: hw.model || '', serial: hw.serial || '', bios: hw.bios || '', cpu: hw.cpu || '',
+        cores: hw.cores || null, memGB: hw.memory ? Math.round(hw.memory / 1e9) : null, disks: disks.map((d) => `${d.type || ''} ${gb(d.size)} GB`.trim()).join(', '),
+        mac: (hw.nics || []).map((x) => x.mac).filter(Boolean).slice(0, 2).join(', '), scannedAt: sc?.at || null, online: !!n.last_seen && U.now() - n.last_seen < ONLINE_MS };
+    }));
+    if (url.searchParams.get('format') === 'csv') return csv(res, 'hardware-inventory', ['Customer', 'Device', 'Operating system', 'Vendor', 'Model', 'Serial #', 'BIOS', 'Processor', 'Cores', 'Memory (GB)', 'Disks', 'MAC address', 'Details from'],
+      rows.map((r) => [r.customer, r.name, r.os, r.vendor, r.model, r.serial, r.bios, r.cpu, r.cores, r.memGB, r.disks, r.mac, iso(r.scannedAt)]));
+    return { rows };
+  });
+
+  // Microsoft licensing: Windows edition and activation, Office products (partial keys only: the last 5 characters).
+  route('GET', '/api/reports/mslicensing', ({ req, res, url }) => {
+    staffOnly(req);
+    const rows = scope(req, url).flatMap((t) => devicesOf(t.id).filter((n) => n.managed && isWin(n.os)).map((n) => {
+      const sc = lastScan(n, 'system'), os = sc?.data?.os || {};
+      const channel = /RETAIL/i.test(os.licenseDesc) ? 'Retail' : /OEM/i.test(os.licenseDesc) ? 'OEM' : /VOLUME_KMS/i.test(os.licenseDesc) ? 'Volume (KMS)' : /VOLUME_MAK/i.test(os.licenseDesc) ? 'Volume (MAK)' : os.licenseDesc ? os.licenseDesc.replace(/^Windows\(R\),?\s*/i, '') : '';
+      const office = [...(os.office || []).map((o) => `${o.name}${o.version ? ` ${o.version}` : ''}`), ...(!(os.office || []).length && os.officeC2R?.products ? [`${os.officeC2R.products} ${os.officeC2R.version || ''}`.trim()] : [])];
+      return { customer: t.name, tenantId: t.id, id: n.id, name: n.name, windows: os.caption || n.os || '', edition: os.edition || '', version: [os.release, os.build && `build ${os.build}`].filter(Boolean).join(', '),
+        activated: sc ? !!os.activated : null, channel, windowsKey: os.partialKey ? `…${os.partialKey}` : '', oemKey: !!os.oemKey,
+        office: office.join('; '), officeKeys: (os.officeKeys || []).map((k) => `${String(k.name || '').replace(/^Office\s*/i, '').split(',')[0]} …${k.partial}${k.status === 1 ? '' : ' (not activated)'}`).join('; '),
+        scannedAt: sc?.at || null };
+    }));
+    if (url.searchParams.get('format') === 'csv') return csv(res, 'microsoft-licensing', ['Customer', 'Device', 'Windows', 'Edition', 'Version', 'Activated', 'License channel', 'Windows key (last 5)', 'Key in firmware', 'Office', 'Office keys (last 5)', 'Details from'],
+      rows.map((r) => [r.customer, r.name, r.windows, r.edition, r.version, r.activated == null ? '' : r.activated ? 'yes' : 'no', r.channel, r.windowsKey, r.oemKey ? 'yes' : 'no', r.office, r.officeKeys, iso(r.scannedAt)]));
+    return { rows };
+  });
+
+  // Software inventory: each program, on how many computers, which versions (from each computer's Software inventory).
+  route('GET', '/api/reports/software', ({ req, res, url }) => {
+    staffOnly(req);
+    const apps = new Map(); let scanned = 0, total = 0;
+    const per = [];
+    for (const t of scope(req, url)) for (const n of devicesOf(t.id).filter((x) => x.managed)) {
+      total++;
+      const sc = lastScan(n, 'software');
+      if (!sc) continue;
+      scanned++;
+      for (const a of sc.data || []) {
+        if (!a?.name) continue;
+        const k = a.name.trim();
+        const x = apps.get(k) || { name: k, publisher: a.publisher || '', devices: new Set(), versions: new Set(), customers: new Set() };
+        x.devices.add(n.id); if (a.version) x.versions.add(a.version); x.customers.add(t.name);
+        apps.set(k, x);
+        per.push([t.name, n.name, k, a.version || '', a.publisher || '', a.installed || '']);
+      }
+    }
+    const rows = [...apps.values()].map((x) => ({ name: x.name, publisher: x.publisher, devices: x.devices.size, versions: [...x.versions].sort().slice(-5), customers: [...x.customers].sort() }))
+      .sort((a, b) => b.devices - a.devices || a.name.localeCompare(b.name));
+    if (url.searchParams.get('format') === 'csv') return csv(res, 'software-inventory', ['Customer', 'Device', 'Program', 'Version', 'Publisher', 'Installed'], per);
+    return { rows, scanned, total };
+  });
+
 }
 
 module.exports = { install };

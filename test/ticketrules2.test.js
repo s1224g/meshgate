@@ -110,3 +110,18 @@ test('time-based rules act once per ticket, after the hours pass', async () => {
   assert.equal(app.ticketRules.sweepTime(), 1);
   assert.equal(app.ticketRules.sweepTime(), 0, 'once');
 });
+
+test('reports: glance, ticket metrics, technicians, hardware, licensing, software, favorites', async () => {
+  const g = (await owner.get('/api/reports/glance')).data;
+  assert.ok(g.tickets.open >= 1 && 'patches' in g && 'backups' in g);
+  const m = (await owner.get('/api/reports/ticket-metrics')).data;
+  assert.ok(m.created >= 1 && 'firstResponse' in m && Array.isArray(m.byPriority));
+  const tc = (await owner.get('/api/reports/technicians')).data;
+  assert.ok(tc.technicians.some((x) => x.email === 'tech@sbsva.com'));
+  for (const p of ['hardware', 'mslicensing', 'software']) assert.equal((await owner.get(`/api/reports/${p}`)).status, 200, p);
+  const csv = await fetch(`${base}/api/reports/hardware?format=csv`);
+  assert.equal(csv.status, 401, 'needs sign-in');
+  assert.deepEqual((await tech.get('/api/me/report-favorites')).data.favorites, ['ticketing_summary']);
+  assert.deepEqual((await tech.put('/api/me/report-favorites', { favorites: ['glance', 'glance', 'software'] })).data.favorites, ['glance', 'software']);
+  assert.equal((await tech.post('/api/reports/scan', { kind: 'system' })).data.queued, 0);
+});
