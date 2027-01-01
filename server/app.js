@@ -404,8 +404,9 @@ function createApp(opts = {}) {
   // ---- public / auth
   // Public sign-up: always for the very first account; afterwards only if allowed and no provider runs this server.
   const signupOpen = () => !db.get("SELECT 1 FROM users WHERE id != 'usr_automation' LIMIT 1") || (cfg.allowSignup && !providerId());
-  route('GET', '/api/config', () => ({
-    allowSignup: signupOpen(),
+  route('GET', '/api/config', ({ req }) => ({
+    ...(isPortal(req) ? { portal: { name: portalInfo().name || 'Support', mainUrl: cfg.publicUrl } } : {}),
+    allowSignup: isPortal(req) ? false : signupOpen(),
     needsSetup: !db.get("SELECT 1 FROM users WHERE id != 'usr_automation' LIMIT 1"),
     setupCodeRequired: !db.get("SELECT 1 FROM users WHERE id != 'usr_automation' LIMIT 1") && !!cfg.setupToken,
   }));
@@ -668,16 +669,30 @@ function createApp(opts = {}) {
       welcome: s.welcome || '', phone: s.phone || prof?.phone || '', email: s.email || from || '', hours: s.hours || '', website: prof?.website || '',
     };
   }
+  // The customer portal's own address (e.g. beacon.sbsva.com): customers sign in there; links in their emails point there.
+  const portalHost = () => String(portalSaved().host || '').toLowerCase();
+  const hostOf = (req) => String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase().replace(/:\d+$/, '');
+  const isPortal = (req) => !!portalHost() && hostOf(req) === portalHost();
+  cfg.portalUrl = () => (portalHost() ? `https://${portalHost()}` : cfg.publicUrl);
+  // Caddy asks before getting an HTTPS certificate for a name it hasn't seen: only the portal address.
+  route('GET', '/api/tls-ask', ({ url }) => {
+    const d = String(url.searchParams.get('domain') || '').toLowerCase();
+    const main = (cfg.publicUrl || '').replace(/^https?:\/\//, '').toLowerCase();
+    if (d && (d === portalHost() || d === main)) return { ok: true };
+    throw new HttpError(404, 'not a name this server answers to');
+  });
   route('GET', '/api/platform/portal', ({ req }) => {
     const u = requireUser(req);
     if (!isSysAdmin(u)) throw new HttpError(403, 'only a System Administrator can change the customer portal');
-    return { saved: { welcome: '', phone: '', email: '', hours: '', ...portalSaved() }, shown: portalInfo() };
+    return { saved: { welcome: '', phone: '', email: '', hours: '', host: '', ...portalSaved() }, shown: portalInfo(), mainHost: (cfg.publicUrl || '').replace(/^https?:\/\//, '') };
   });
   route('PUT', '/api/platform/portal', ({ req, body }) => {
     const u = requireUser(req);
     if (!isSysAdmin(u)) throw new HttpError(403, 'only a System Administrator can change the customer portal');
     const str = (k, n) => String(body[k] || '').trim().slice(0, n);
-    const v = { welcome: str('welcome', 500), phone: str('phone', 40), email: str('email', 200), hours: str('hours', 120) };
+    const v = { welcome: str('welcome', 500), phone: str('phone', 40), email: str('email', 200), hours: str('hours', 120), host: str('host', 200).toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '') };
+    if (v.host && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(v.host)) throw bad(`"${v.host}" is not a web address like support.example.com`);
+    if (v.host && v.host === (cfg.publicUrl || '').replace(/^https?:\/\//, '').toLowerCase()) throw bad('use a different address from the one your team signs in at');
     if (v.email && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(v.email)) throw bad(`"${v.email}" is not an email address`);
     db.run('INSERT INTO platform_settings (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', PORTAL_KEY, JSON.stringify(v));
     audit(providerId(), u.email, 'portal.settings', '', 'customer portal contact details');
@@ -1097,7 +1112,7 @@ function createApp(opts = {}) {
   async function mailTempPassword(email, tempPassword, tid, by, reset) {
     if (!mailer?.configured()) return false;
     const org = db.get('SELECT name FROM tenants WHERE id = ?', providerId() || tid)?.name || 'SBS Beacon';
-    const link = cfg.publicUrl || '';
+    const link = (tid && tid !== providerId() ? cfg.portalUrl?.() : cfg.publicUrl) || '';
     return mailer.send({
       to: email,
       subject: reset ? 'Your SBS Beacon password was reset' : 'Your SBS Beacon account',
