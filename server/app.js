@@ -1423,12 +1423,12 @@ function createApp(opts = {}) {
   const sla = require('./sla').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U });
   const tickets = require('./tickets').install({ route, db, requireRole, requireUser, roleIn, providerId, providerRole, isSysAdmin, ROLE_RANK, HttpError, bad, audit, nodeAuth, U, bus, sla });
 
-  require('./ticketrules').install({ route, db, requireUser, providerId, providerRole, isSysAdmin, HttpError, bad, audit, U, tickets, sla });
+  const ticketRules = require('./ticketrules').install({ route, db, requireUser, providerId, providerRole, isSysAdmin, HttpError, bad, audit, U, tickets, sla, getMailer: () => mailer });
   const autoTickets = require('./autotickets').install({ route, db, requireUser, providerId, HttpError, audit, U, tickets });
   const inventory = require('./inventory').install({ route, db, requireUser, providerId, providerRole, isSysAdmin, HttpError, bad, audit, U, assets, tickets });
 
   // ---- ticket email (Postmark)
-  mailer = require('./email').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, bus, tickets });
+  mailer = require('./email').install({ route, db, cfg, requireUser, providerId, providerRole, isSysAdmin, HttpError, bad, audit, U, bus, tickets });
 
   // Forward an alert by email (typed addresses and/or the customer's contacts).
   route('POST', '/api/t/:tid/alerts/:id/forward', async ({ req, p, body }) => {
@@ -1523,7 +1523,7 @@ function createApp(opts = {}) {
   sweeper.unref();
   server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); support.shutdown(); security.shutdown(); backup.shutdown(); network.shutdown(); billing.shutdown(); });
 
-  return { server, db, cfg, sweep, monitor, backup, network, automation, support, eventscan, autoTickets, patches, alertSettings, screen };
+  return { server, db, cfg, sweep, monitor, backup, network, automation, support, eventscan, autoTickets, patches, alertSettings, screen, ticketRules };
 }
 
 module.exports = { createApp };

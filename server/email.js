@@ -357,7 +357,77 @@ ${sig ? `<div style="margin-top:20px;padding-top:12px;border-top:1px solid #e5e7
     return { text, html, attachments, previewHtml: html.replace('cid:logo', logo ? `data:${logo.type};base64,${logo.data.toString('base64')}` : '') };
   }
 
-  return { send, configured, compose, templates, alertEmail };
+  // ---------- your own templates (sent by ticket automation rules) ----------
+  const ctplPub = (r) => ({ id: r.id, name: r.name, subject: r.subject, body: r.body, toCustomer: !!r.to_customer, updatedAt: r.updated_at });
+  const ctplList = () => db.all('SELECT * FROM email_custom_templates ORDER BY name COLLATE NOCASE').map(ctplPub);
+  if (!db.get('SELECT 1 FROM email_custom_templates LIMIT 1') && !db.get("SELECT 1 FROM platform_settings WHERE key = 'email_ctpl_seeded'")) {
+    db.run('INSERT INTO email_custom_templates (id, name, subject, body, to_customer, created_at, updated_at) VALUES (?,?,?,?,1,?,?)', U.id('etp'), "We're closed today",
+      'Re: [#{number}] {subject}', 'Hello {requester_first},\n\nThanks for your request (ticket #{number}). Our office is closed today; we will get back to you on our next business day.\n\nIf this is an emergency, please call us.', U.now(), U.now());
+    put('email_ctpl_seeded', '1');
+  }
+  const readCtpl = (b, cur) => {
+    const name = String(b.name ?? cur?.name ?? '').trim().slice(0, 80), subject = String(b.subject ?? cur?.subject ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
+    const body = String(b.body ?? cur?.body ?? '').slice(0, 10000);
+    if (!name) throw bad('give the template a name');
+    if (!subject) throw bad('write a subject');
+    if (!body.trim()) throw bad('write the message');
+    return { name, subject, body, toCustomer: b.toCustomer === undefined ? (cur ? cur.toCustomer : true) : !!b.toCustomer };
+  };
+  route('GET', '/api/email/custom-templates', ({ req }) => {
+    const u = requireUser(req);
+    if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'technicians only');
+    return { templates: ctplList(), vars: TPL_VARS, canEdit: canManage({ sysadmin: u.is_superadmin || deps.isSysAdmin?.(u) }), configured: configured() };
+  });
+  const requireCtplAdmin = (req) => { const u = requireUser(req); if (!u.is_superadmin && !deps.isSysAdmin?.(u)) throw new HttpError(403, 'only a System Administrator changes email templates'); return u; };
+  route('POST', '/api/email/custom-templates', ({ req, body }) => {
+    const u = requireCtplAdmin(req);
+    const v = readCtpl(body || {});
+    const id = U.id('etp');
+    db.run('INSERT INTO email_custom_templates (id, name, subject, body, to_customer, created_at, updated_at) VALUES (?,?,?,?,?,?,?)', id, v.name, v.subject, v.body, v.toCustomer ? 1 : 0, U.now(), U.now());
+    audit(providerId() || '', u.email, 'email.template', v.name, 'created');
+    return ctplPub(db.get('SELECT * FROM email_custom_templates WHERE id = ?', id));
+  });
+  route('PATCH', '/api/email/custom-templates/:id', ({ req, p, body }) => {
+    const u = requireCtplAdmin(req);
+    const cur = db.get('SELECT * FROM email_custom_templates WHERE id = ?', p.id);
+    if (!cur) throw new HttpError(404, 'template not found');
+    const v = readCtpl(body || {}, ctplPub(cur));
+    db.run('UPDATE email_custom_templates SET name = ?, subject = ?, body = ?, to_customer = ?, updated_at = ? WHERE id = ?', v.name, v.subject, v.body, v.toCustomer ? 1 : 0, U.now(), p.id);
+    audit(providerId() || '', u.email, 'email.template', v.name, 'changed');
+    return ctplPub(db.get('SELECT * FROM email_custom_templates WHERE id = ?', p.id));
+  });
+  route('DELETE', '/api/email/custom-templates/:id', ({ req, p }) => {
+    const u = requireCtplAdmin(req);
+    const cur = db.get('SELECT * FROM email_custom_templates WHERE id = ?', p.id);
+    if (!cur) throw new HttpError(404, 'template not found');
+    if (db.get('SELECT 1 FROM ticket_rules WHERE actions LIKE ?', `%${p.id}%`)) throw bad('a ticket automation rule sends this template: change the rule first');
+    db.run('DELETE FROM email_custom_templates WHERE id = ?', p.id);
+    audit(providerId() || '', u.email, 'email.template', cur.name, 'deleted');
+    return { ok: true };
+  });
+  // A ticket rule sends one of these to someone; returns false when email is off or the template is gone.
+  function ruleMail(ticketId, templateId, to) {
+    const t = db.get('SELECT * FROM tickets WHERE id = ?', ticketId);
+    const x = db.get('SELECT * FROM email_custom_templates WHERE id = ?', templateId);
+    if (!t || !x || !configured() || !isEmail(to)) return false;
+    const last = db.get('SELECT body FROM ticket_comments WHERE ticket_id = ? AND internal = 0 ORDER BY created_at DESC LIMIT 1', t.id);
+    const tpl = { ...templates(), custom: { subject: x.subject, body: x.body } };
+    const m = compose(x.to_customer ? 'custom' : 'toTech', varsFor(t, { message: last?.body || '' }), t, x.to_customer ? tpl : { ...tpl, toTech: { subject: x.subject, body: x.body } });
+    send({ to, number: t.number, ...m });
+    return true;
+  }
+  // Forward: the ticket and its public conversation to an address.
+  function forward(ticketId, to) {
+    const t = db.get('SELECT t.*, n.name AS customer FROM tickets t JOIN tenants n ON n.id = t.tenant_id WHERE t.id = ?', ticketId);
+    if (!t || !configured() || !isEmail(to)) return false;
+    const conv = db.all('SELECT author_name, author_email, body, created_at FROM ticket_comments WHERE ticket_id = ? AND internal = 0 ORDER BY created_at', t.id)
+      .map((c) => `--- ${c.author_name || c.author_email || 'Someone'} · ${new Date(c.created_at).toUTCString()}\n${c.body}`).join('\n\n');
+    send({ to, number: t.number, subject: `Fwd: [#${t.number}] ${t.subject}`,
+      text: `Ticket #${t.number}: ${t.subject}\nCustomer: ${t.customer}\nRequester: ${[t.requester_name, t.requester_email].filter(Boolean).join(' ') || '—'}\nPriority: ${t.priority} · Status: ${t.status}\n\n${conv}${footer(t, true)}` });
+    return true;
+  }
+
+  return { send, configured, compose, templates, alertEmail, ruleMail, forward };
 }
 
 module.exports = { install };

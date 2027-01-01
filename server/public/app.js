@@ -132,7 +132,7 @@ async function render() {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
     state.routeArg2 = m[4] || null;
-    const pages = { apikeys: apiKeysPage, customfields: customFieldsPage, ticketforms: ticketFormsPage, products: productsPage, configpolicies: configPoliciesPage, alertsettings: alertSettingsPage, remotesettings: remoteSettingsPage, admin: adminHomePage, signin: signinPage, ticketsettings: ticketSettingsPage, files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
+    const pages = { ticketrules: ticketRulesPage, hours: businessHoursPage, apikeys: apiKeysPage, customfields: customFieldsPage, ticketforms: ticketFormsPage, products: productsPage, configpolicies: configPoliciesPage, alertsettings: alertSettingsPage, remotesettings: remoteSettingsPage, admin: adminHomePage, signin: signinPage, ticketsettings: ticketSettingsPage, files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -323,7 +323,7 @@ const ROLE_HELP = {
   customer: { owner: 'Manages the organization: contacts, devices and settings', admin: 'Manages the organization: contacts, devices and settings', member: 'Their own devices and tickets' },
 };
 const userTypeLabel = (t) => (state.me.user.sysadmin ? 'System Administrator' : state.me.user.type === 'technician' ? 'Technician' : t ? roleName(t.role, t.isProvider) : '');
-const MAIN_PAGES = new Set(['apikeys', 'customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['ticketrules', 'hours', 'apikeys', 'customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -4900,9 +4900,9 @@ async function automationPage(main) {
       autoUI.tab === 'ticketrules' ? null : autoUI.tab === 'policies' ? h('button', { class: 'primary', onclick: () => policyModal(d, null) }, '+ New automation') : h('button', { class: 'primary', onclick: () => scriptModal(d, null) }, '+ New script'))));
   const old = d.devices.filter((x) => !x.capable && !x.disabled).length;
   if (old) main.append(h('div', { class: 'secret' }, `${old} device${old === 1 ? ' has' : 's have'} an agent older than ${d.minAgent}. Agents update themselves within a few minutes; scripts for them wait until then.`));
-  const TABS = [['scripts', `Scripts (${d.scripts.length})`], ['policies', `Automations (${d.policies.length})`], ['history', 'Run history'], ['ticketrules', 'Ticket rules']];
+  if (autoUI.tab === 'ticketrules') autoUI.tab = 'scripts'; // moved to Admin → Settings → Ticket automation rules
+  const TABS = [['scripts', `Scripts (${d.scripts.length})`], ['policies', `Automations (${d.policies.length})`], ['history', 'Run history']];
   main.append(h('div', { class: 'bk-tabs', style: 'margin-bottom:14px' }, TABS.map(([k, l]) => h('button', { class: `bk-tab ${autoUI.tab === k ? 'on' : ''}`, onclick: () => { autoUI.tab = k; if (k !== 'history') autoUI.batch = ''; render(); } }, l))));
-  if (autoUI.tab === 'ticketrules') return ticketRulesTab(main);
   if (autoUI.tab === 'scripts') {
     const q = h('input', { type: 'search', placeholder: 'Search scripts', value: autoUI.q, style: 'max-width:320px' });
     const cats = [...new Set(d.scripts.map((x) => x.category || 'Uncategorized'))].sort();
@@ -9504,14 +9504,31 @@ async function devSystemTab(body, t, n, admin, tab) {
 
 
 // ---------- Ticket automation rules (Automation → Ticket rules) ----------
+// Conditions, grouped like Atera's: [label, kind, group].
 const TR_FIELDS = {
-  customer: ['Customer', 'list'], subject: ['Subject', 'text'], body: ['Description / reply text', 'text'], priority: ['Priority', 'priority'],
-  status: ['Status', 'status'], source: ['Came in by', 'source'], type: ['Type', 'type'], impact: ['Impact', 'impact'], group: ['Group', 'group'],
-  requester_email: ['Requester email', 'text'], requester_domain: ['Requester email domain', 'text'], device: ['Device name', 'text'], has_device: ['Has a device', 'bool'],
+  subject: ['Subject', 'text', 'Ticket field'], body: ['Description / reply text', 'text', 'Ticket field'], priority: ['Priority', 'priority', 'Ticket field'],
+  status: ['Status', 'status', 'Ticket field'], type: ['Type', 'type', 'Ticket field'], impact: ['Impact', 'impact', 'Ticket field'], source: ['Source (came in by)', 'source', 'Ticket field'],
+  technician: ['Technician', 'technician', 'Ticket field'], group: ['Technician group', 'group', 'Ticket field'], device: ['Device name', 'text', 'Ticket field'], has_device: ['Has a device', 'bool', 'Ticket field'],
+  customer: ['Customer', 'list', 'Customer and requester'], requester_name: ['Requester name', 'text', 'Customer and requester'], requester_email: ['Requester email', 'text', 'Customer and requester'], requester_domain: ['Requester email domain', 'text', 'Customer and requester'],
+  sbs_closed: ['SBS is closed today', 'bool', 'Time'], business_hours: ['During business hours', 'bool', 'Time'], weekday: ['Day of the week', 'days', 'Time'],
+  hours_since_update: ['Hours since last update', 'number', 'Time'], hours_open: ['Hours since created', 'number', 'Time'],
 };
-const TR_OPS = { text: [['contains', 'contains'], ['not_contains', 'does not contain'], ['is', 'is'], ['is_not', 'is not'], ['starts_with', 'starts with'], ['ends_with', 'ends with']], list: [['is', 'is any of'], ['is_not', 'is none of']], bool: [['is', 'is']], other: [['is', 'is'], ['is_not', 'is not']] };
-const TR_ACTIONS = { assign: 'Assign to technician', priority: 'Set priority', status: 'Set status', type: 'Set type', impact: 'Set impact', group: 'Set group', due_hours: 'Due within (hours)', note: 'Add an internal note' };
-const TR_TRIGGER = { created: 'A ticket is created', reply: 'A customer replies', both: 'Created or customer replies' };
+const trField = (c, k) => TR_FIELDS[k] || (k?.startsWith('cf_') ? [c.customFields?.find((f) => `cf_${f.id}` === k)?.label || 'Custom field', 'text', 'Custom fields'] : [k, 'text', '']);
+const TR_OPS = { text: [['contains', 'contains'], ['not_contains', 'does not contain'], ['is', 'equals'], ['is_not', 'not equals'], ['starts_with', 'starts with'], ['ends_with', 'ends with']], list: [['is', 'is any of'], ['is_not', 'is none of']], days: [['is', 'is any of'], ['is_not', 'is none of']], bool: [['is', 'is']], number: [['at_least', 'at least'], ['less_than', 'less than']], other: [['is', 'equals'], ['is_not', 'not equals']] };
+// Actions, grouped like Atera's: [label, group].
+const TR_ACTIONS = {
+  assign: ['Technician', 'Set field value'], group: ['Technician group', 'Set field value'], priority: ['Priority', 'Set field value'], status: ['Status', 'Set field value'],
+  type: ['Type', 'Set field value'], impact: ['Impact', 'Set field value'], due_hours: ['Due within (hours)', 'Set field value'],
+  email_requester: ['Send email to the requester', 'Send email'], email_technician: ['Send email to the technician', 'Send email'], email_group: ['Send email to all group members', 'Send email'], email_to: ['Send an email to…', 'Send email'],
+  forward: ['Forward the ticket to email', 'Other'], note: ['Add an internal note', 'Other'],
+};
+const TR_TRIGGER = { created: 'New ticket created', reply: 'Customer responded', both: 'New ticket created or customer responded', status: 'Ticket status changed', closed: 'Ticket closed or resolved', assigned: 'Technician assignment changed', group: 'Group assignment changed', time: 'Time-based (checked every 10 minutes)' };
+const TR_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const groupedOptions = (entries, selected) => {
+  const groups = new Map();
+  for (const [k, label, g] of entries) { if (!groups.has(g)) groups.set(g, []); groups.get(g).push(h('option', { value: k, selected: k === selected }, label)); }
+  return [...groups].map(([g, opts]) => (g ? h('optgroup', { label: g }, opts) : opts));
+};
 const TR_SOURCE = { web: 'Console', portal: 'Customer portal', alert: 'Alert', tray: 'Tray icon', email: 'Email' };
 const trWord = (x) => String(x).replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 
@@ -9523,25 +9540,40 @@ function trChoices(c, kind) {
   if (kind === 'impact') return c.impacts.map((x) => [x, trWord(x)]);
   if (kind === 'group') return c.groups.map((x) => [x, x]);
   if (kind === 'assign') return [['', 'Nobody (unassign)'], ...c.technicians.map((x) => [x.id, x.name])];
+  if (kind === 'technician') return [['none', 'Nobody (unassigned)'], ...c.technicians.map((x) => [x.id, x.name])];
+  if (['email_requester', 'email_technician', 'email_group', 'email_to'].includes(kind)) return (c.templates || []).map((x) => [x.id, x.name]);
   return [];
 }
 function trSummary(r, c) {
   const val = (cond) => {
-    const kind = TR_FIELDS[cond.field]?.[1];
+    const kind = trField(c, cond.field)[1];
     if (kind === 'list') return cond.value.map((id) => c.customers.find((x) => x.id === id)?.name || 'deleted customer').join(', ');
+    if (kind === 'days') return cond.value.map((d) => TR_DAYS[d]).join(', ');
     if (kind === 'bool') return cond.value ? 'yes' : 'no';
+    if (kind === 'number') return `${cond.value} h`;
     if (kind === 'text') return `"${cond.value}"`;
     return trChoices(c, kind).find(([k]) => k === cond.value)?.[1] || cond.value;
   };
-  const ops = (cond) => { const k = TR_FIELDS[cond.field]?.[1]; return (TR_OPS[k] || TR_OPS.other).find(([o]) => o === cond.op)?.[1] || cond.op; };
-  const when = r.conditions.length ? r.conditions.map((x) => `${TR_FIELDS[x.field]?.[0] || x.field} ${ops(x)} ${val(x)}`).join(r.match === 'any' ? ' or ' : ' and ') : 'Every ticket';
+  const ops = (cond) => { const k = trField(c, cond.field)[1]; return (TR_OPS[k] || TR_OPS.other).find(([o]) => o === cond.op)?.[1] || cond.op; };
+  const when = r.conditions.length ? r.conditions.map((x) => `${trField(c, x.field)[0]} ${ops(x)} ${val(x)}`).join(r.match === 'any' ? ' or ' : ' and ') : 'Every ticket';
+  const tpl = (id) => `"${(c.templates || []).find((x) => x.id === id)?.name || 'deleted template'}"`;
   const does = r.actions.map((a) => {
     if (a.type === 'note') return 'add a note';
     if (a.type === 'due_hours') return `due in ${a.value} h`;
+    if (a.type === 'forward') return `forward to ${a.to || a.value}`;
+    if (a.type === 'email_requester') return `email ${tpl(a.value)} to the requester`;
+    if (a.type === 'email_technician') return `email ${tpl(a.value)} to the technician`;
+    if (a.type === 'email_group') return `email ${tpl(a.value)} to the group`;
+    if (a.type === 'email_to') return `email ${tpl(a.value)} to ${a.to}`;
     const label = trChoices(c, a.type).find(([k]) => k === a.value)?.[1] || a.value;
-    return `${TR_ACTIONS[a.type].replace('Set ', '').replace('Assign to technician', 'assign to')} ${label}`.replace(/^priority/, 'priority').trim();
+    return `${(TR_ACTIONS[a.type]?.[0] || a.type).toLowerCase()}: ${label}`;
   }).join(', ');
   return { when, does };
+}
+
+async function ticketRulesPage(main) {
+  main.append(header('Ticket automation rules', 'Like Atera: when something happens to a ticket, rules that match set fields, send emails or forward it. Rules run top to bottom; one rule never triggers another.'));
+  return ticketRulesTab(main);
 }
 
 async function ticketRulesTab(main) {
@@ -9549,9 +9581,10 @@ async function ticketRulesTab(main) {
   try { d = await api('GET', '/api/ticket-rules'); } catch (e) { main.append(h('div', { class: 'err' }, e.message)); return; }
   const c = d.choices;
   main.append(h('div', { class: 'row', style: 'margin-bottom:10px;justify-content:space-between' },
-    h('div', { class: 'sub', style: 'max-width:760px' }, 'When a ticket is created, or a customer replies, each rule that matches sets things on the ticket: who it goes to, priority, status, type, group, due time, or a note for technicians. Rules run top to bottom; a rule can stop the ones below it. Beacon\'s automatic tickets are skipped unless a rule includes them.'),
+    h('div', { class: 'sub', style: 'max-width:760px' }, 'Each rule has a trigger, conditions and actions. A rule can stop the ones below it. Beacon\'s automatic tickets are skipped unless a rule includes them. ', h('a', { href: `#/t/${state.me.provider.id}/hours` }, 'Business hours and closed days'), ' · ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); tsUI.tab = 'email'; go(`#/t/${state.me.provider.id}/ticketsettings`); } }, 'Email templates')),
     d.canEdit ? h('button', { class: 'primary', onclick: () => ticketRuleModal(c, null) }, '+ New ticket rule') : null));
   if (!d.canEdit) main.append(h('div', { class: 'secret' }, 'Only a System Administrator can add or change ticket rules.'));
+  if (!c.emailOn && d.rules.some((r) => r.actions.some((a) => a.type.startsWith('email_') || a.type === 'forward'))) main.append(h('div', { class: 'secret' }, 'Ticket email is off (Admin → Settings → Email settings), so rules that send email can\'t send it yet.'));
   const move = (i, dir) => action(async () => {
     const ids = d.rules.map((r) => r.id); const j = i + dir; [ids[i], ids[j]] = [ids[j], ids[i]];
     await api('POST', '/api/ticket-rules/order', { ids }); render();
@@ -9562,7 +9595,7 @@ async function ticketRulesTab(main) {
       h('td', { class: 'sub' }, String(i + 1)),
       h('td', {}, d.canEdit ? h('button', { class: 'bk-namelink', onclick: () => ticketRuleModal(c, r) }, r.name) : r.name,
         r.stop ? h('div', { class: 'sub' }, 'Stops the rules below') : null, r.includeAuto ? h('div', { class: 'sub' }, 'Includes Beacon\'s tickets') : null),
-      h('td', { class: 'sub' }, TR_TRIGGER[r.trigger]),
+      h('td', { class: 'sub' }, TR_TRIGGER[r.trigger] || r.trigger),
       h('td', { style: 'max-width:320px' }, sm.when),
       h('td', { style: 'max-width:260px' }, sm.does),
       h('td', { class: 'sub' }, r.runs ? h('button', { class: 'linkbtn', onclick: () => ticketRuleLog(r) }, `${r.runs}× · ${ago(r.lastRunAt)}`) : 'never'),
@@ -9596,16 +9629,23 @@ function ticketRuleModal(c, r) {
   const preview = h('div', { class: 'sub', style: 'min-height:1.2em' });
 
   function condRow(x) {
-    const field = h('select', { style: 'width:auto' }, Object.entries(TR_FIELDS).map(([k, [l]]) => h('option', { value: k, selected: x.field === k }, l)));
+    const fieldEntries = [...Object.entries(TR_FIELDS).map(([k, [l, , g]]) => [k, l, g]), ...(c.customFields || []).map((f) => [`cf_${f.id}`, f.label, 'Custom fields'])];
+    const field = h('select', { class: 'tr-field' }, groupedOptions(fieldEntries, x.field));
     const op = h('select', { style: 'width:auto' });
     const valWrap = h('span', { style: 'flex:1;min-width:180px' });
     let getVal = () => '';
     const draw = (keep) => {
-      const kind = TR_FIELDS[field.value][1];
+      const kind = trField(c, field.value)[1];
       op.replaceChildren(...(TR_OPS[kind] || TR_OPS.other).map(([k, l]) => h('option', { value: k, selected: keep && x.op === k }, l)));
       if (kind === 'text') { const i = h('input', { type: 'text', value: keep ? x.value || '' : '', placeholder: 'text' }); valWrap.replaceChildren(i); getVal = () => i.value; }
+      else if (kind === 'number') { const i = h('input', { type: 'number', min: 0, step: 1, value: keep ? x.value ?? 24 : 24, style: 'width:110px' }); valWrap.replaceChildren(h('span', { class: 'row', style: 'gap:6px' }, i, 'hours')); getVal = () => Number(i.value); }
       else if (kind === 'bool') { const i = h('select', {}, h('option', { value: '1', selected: !keep || x.value }, 'Yes'), h('option', { value: '0', selected: keep && x.value === false }, 'No')); valWrap.replaceChildren(i); getVal = () => i.value === '1'; }
-      else if (kind === 'list') {
+      else if (kind === 'days') {
+        const picked = new Set(keep && Array.isArray(x.value) ? x.value : [1, 2, 3, 4, 5]);
+        const boxes = TR_DAYS.map((d, i) => { const b = h('input', { type: 'checkbox', checked: picked.has(i) }); return [i, h('label', { class: 'row', style: 'gap:4px;font-weight:normal' }, b, d), b]; });
+        valWrap.replaceChildren(h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' }, boxes.map((b) => b[1])));
+        getVal = () => boxes.filter((b) => b[2].checked).map((b) => b[0]);
+      } else if (kind === 'list') {
         const picked = new Set(keep && Array.isArray(x.value) ? x.value : []);
         const boxes = c.customers.map((cu) => { const b = h('input', { type: 'checkbox', checked: picked.has(cu.id) }); return [cu.id, h('label', { class: 'row', style: 'gap:6px;font-weight:normal' }, b, cu.name), b]; });
         valWrap.replaceChildren(h('div', { style: 'max-height:140px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:6px 8px' }, boxes.map((b) => b[1])));
@@ -9620,20 +9660,31 @@ function ticketRuleModal(c, r) {
     conds.push(item); condBox.append(row);
   }
   function actRow(a) {
-    const type = h('select', { style: 'width:auto' }, Object.entries(TR_ACTIONS).map(([k, l]) => h('option', { value: k, selected: a.type === k }, l)));
+    const type = h('select', { class: 'tr-field' }, groupedOptions(Object.entries(TR_ACTIONS).map(([k, [l, g]]) => [k, l, g]), a.type));
     const valWrap = h('span', { style: 'flex:1;min-width:180px' });
-    let getVal = () => '';
+    let getVal = () => ({});
+    const tplSelect = (keep) => {
+      const list = c.templates || [];
+      const sel = h('select', {}, list.length ? list.map((x) => h('option', { value: x.id, selected: keep && a.value === x.id }, x.name)) : h('option', { value: '' }, 'No templates yet'));
+      return [sel, h('div', { class: 'sub', style: 'margin-top:4px' }, list.length ? 'Template: ' : '', h('a', { href: '#', onclick: (e) => { e.preventDefault(); closeModal(); tsUI.tab = 'email'; go(`#/t/${state.me.provider.id}/ticketsettings`); } }, list.length ? 'edit or add templates' : 'Make a template first'))];
+    };
     const draw = (keep) => {
       const k = type.value;
-      if (k === 'note') { const i = h('textarea', { rows: 3, placeholder: 'Only technicians see this note. It is added by Beacon.' }, keep ? a.value || '' : ''); valWrap.replaceChildren(i); getVal = () => i.value; }
-      else if (k === 'due_hours') { const i = h('input', { type: 'number', min: 1, max: 2160, value: keep ? a.value || 4 : 4, style: 'width:110px' }); valWrap.replaceChildren(i); getVal = () => Number(i.value); }
-      else { const i = h('select', {}, trChoices(c, k).map(([v, l]) => h('option', { value: v, selected: keep && a.value === v }, l))); valWrap.replaceChildren(i); getVal = () => i.value; }
+      if (k === 'note') { const i = h('textarea', { rows: 3, placeholder: 'Only technicians see this note. It is added by Beacon.' }, keep ? a.value || '' : ''); valWrap.replaceChildren(i); getVal = () => ({ value: i.value }); }
+      else if (k === 'due_hours') { const i = h('input', { type: 'number', min: 1, max: 2160, value: keep ? a.value || 4 : 4, style: 'width:110px' }); valWrap.replaceChildren(i); getVal = () => ({ value: Number(i.value) }); }
+      else if (k === 'forward') { const i = h('input', { type: 'email', value: keep ? a.to || a.value || '' : '', placeholder: 'e.g. dispatch@sbsva.com' }); valWrap.replaceChildren(i); getVal = () => ({ value: i.value, to: i.value }); }
+      else if (k === 'email_to') {
+        const [sel, hint] = tplSelect(keep);
+        const to = h('input', { type: 'text', value: keep ? a.to || '' : '', placeholder: 'Email address(es), separated by commas' });
+        valWrap.replaceChildren(h('div', { class: 'stack', style: 'gap:6px' }, to, sel, hint)); getVal = () => ({ value: sel.value, to: to.value });
+      } else if (k.startsWith('email_')) { const [sel, hint] = tplSelect(keep); valWrap.replaceChildren(h('div', {}, sel, hint)); getVal = () => ({ value: sel.value }); }
+      else { const i = h('select', {}, trChoices(c, k).map(([v, l]) => h('option', { value: v, selected: keep && a.value === v }, l))); valWrap.replaceChildren(i); getVal = () => ({ value: i.value }); }
     };
     draw(true);
     type.addEventListener('change', () => draw(false));
     const row = h('div', { class: 'row', style: 'align-items:flex-start;gap:6px' }, type, valWrap,
       h('button', { class: 'sm', title: 'Remove', onclick: () => { acts.splice(acts.indexOf(item), 1); row.remove(); } }, '✕'));
-    const item = { read: () => ({ type: type.value, value: getVal() }) };
+    const item = { read: () => ({ type: type.value, ...getVal() }) };
     acts.push(item); actBox.append(row);
   }
   (r?.conditions || [{ field: 'subject', op: 'contains', value: '' }]).forEach(condRow);
@@ -9649,7 +9700,8 @@ function ticketRuleModal(c, r) {
   modal.addEventListener('close', () => modal.classList.remove('wide'), { once: true });
   openModal(r ? 'Edit ticket rule' : 'New ticket rule', h('div', {},
     h('label', {}, 'Rule name', name),
-    h('label', {}, 'Runs when', trigger),
+    h('label', {}, 'Trigger', trigger),
+    h('div', { class: 'sub', style: 'margin:-4px 0 6px' }, 'Time-based rules check open tickets every 10 minutes and act on each ticket once (again only after someone changes it). Use them with "Hours since last update" or "Hours since created".'),
     h('h4', { style: 'margin:14px 0 6px' }, 'If the ticket matches ', match, ' of these'),
     h('div', { class: 'sub', style: 'margin-bottom:6px' }, 'No conditions means every ticket.'),
     condBox, h('button', { class: 'sm', style: 'margin-top:6px', onclick: () => condRow({ field: 'subject', op: 'contains', value: '' }) }, '+ Condition'),
@@ -9684,6 +9736,90 @@ function portalTheme(hex) {
   root.setProperty('--side', mix(a, [10, 18, 32], 0.78));
 }
 
+// Admin → Templates → Email templates: your own, which ticket automation rules send.
+async function customTemplatesCard(main) {
+  const d = await api('GET', '/api/email/custom-templates').catch(() => null);
+  if (!d) return;
+  const card = h('div', { class: 'card', style: 'max-width:920px' }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('h2', { style: 'margin:0' }, 'Your templates'),
+    d.canEdit ? h('button', { class: 'primary sm', onclick: () => customTemplateModal(d) }, '+ New template') : null),
+  h('p', { class: 'muted small' }, 'Emails that ticket automation rules send: for example "We\'re closed today" to the requester, or "New urgent ticket" to a group. ', !d.configured ? h('b', {}, 'Ticket email is off, so nothing is sent yet.') : ''),
+  d.templates.length ? h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Subject', 'Signature', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.templates.map((x) => h('tr', {},
+      h('td', {}, d.canEdit ? h('button', { class: 'bk-namelink', onclick: () => customTemplateModal(d, x) }, x.name) : x.name),
+      h('td', { class: 'sub' }, x.subject), h('td', { class: 'sub' }, x.toCustomer ? 'Yes (to customers)' : 'No (to staff)'),
+      h('td', { style: 'text-align:right' }, d.canEdit ? h('button', { class: 'sm', onclick: () => customTemplateModal(d, x) }, 'Edit') : null))))))
+    : h('div', { class: 'empty' }, 'No templates yet.'));
+  main.append(card);
+}
+function customTemplateModal(d, x) {
+  const err = h('div');
+  const name = h('input', { type: 'text', value: x?.name || '', placeholder: 'e.g. New urgent ticket' });
+  const subject = h('input', { type: 'text', value: x?.subject || 'Re: [#{number}] {subject}' });
+  const body = h('textarea', { rows: 9 }, x?.body || 'Hello {requester_first},\n\n');
+  const toCustomer = h('input', { type: 'checkbox', checked: x ? x.toCustomer : true });
+  openModal(x ? `Edit template: ${x.name}` : 'New email template', err,
+    h('div', { class: 'field' }, h('label', {}, 'Name'), name),
+    h('div', { class: 'field' }, h('label', {}, 'Subject'), subject, h('div', { class: 'hint' }, '[#{number}] is added if you leave it out: it is how replies find their ticket.')),
+    h('div', { class: 'field' }, h('label', {}, 'Message'), body, h('div', { class: 'hint' }, `Filled in for each ticket: ${d.vars.map((v) => `{${v}}`).join(' ')}`)),
+    h('label', { class: 'check' }, toCustomer, h('span', {}, 'For customers: add the signature and the customer portal link')),
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-top:14px' },
+      x ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete the template "${x.name}"?`)) return; await api('DELETE', `/api/email/custom-templates/${x.id}`); closeModal(); toast('Template deleted'); render(); }, err) }, 'Delete') : h('span'),
+      h('div', { class: 'row' }, h('button', { onclick: closeModal }, 'Cancel'),
+        h('button', { class: 'primary', onclick: action(async () => {
+          const b = { name: name.value, subject: subject.value, body: body.value, toCustomer: toCustomer.checked };
+          await api(x ? 'PATCH' : 'POST', x ? `/api/email/custom-templates/${x.id}` : '/api/email/custom-templates', b); closeModal(); toast('Template saved'); render();
+        }, err) }, x ? 'Save' : 'Add template'))));
+  setTimeout(() => name.focus(), 0);
+}
+
+// Admin → Business → Business hours: when SBS is open, and the days it's closed (holidays).
+async function businessHoursPage(main) {
+  const d = await api('GET', '/api/business-hours');
+  const err = h('div');
+  main.append(header('Business hours', 'When SBS is open, and the days you\'re closed. Ticket automation rules can check "SBS is closed today" and "During business hours" (for example: email the customer that you\'ll reply on the next business day). SLA clocks keep their own hours, set in each SLA.'));
+  const now = d.now;
+  main.append(h('p', { class: 'small' }, 'Right now: ', now.sbs_closed ? h('span', { class: 'chip warn' }, 'Closed today') : now.business_hours ? h('span', { class: 'chip ok' }, 'Open') : h('span', { class: 'chip' }, 'Outside business hours')));
+  const zones = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch { return ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'UTC']; } })();
+  const tz = h('select', { disabled: !d.canEdit }, zones.map((z) => h('option', { value: z, selected: z === d.tz }, z)));
+  const dayBoxes = TR_DAYS.map((l, i) => { const b = h('input', { type: 'checkbox', checked: d.days.includes(i), disabled: !d.canEdit }); return [i, b, h('label', { class: 'row', style: 'gap:4px;font-weight:normal' }, b, l)]; });
+  const start = h('input', { type: 'time', value: d.start, disabled: !d.canEdit, style: 'width:auto' });
+  const end = h('input', { type: 'time', value: d.end, disabled: !d.canEdit, style: 'width:auto' });
+  let closed = d.closed.map((c) => ({ ...c }));
+  const list = h('div');
+  const drawClosed = () => list.replaceChildren(closed.length ? h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Date', 'Name', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, closed.map((c, i) => h('tr', {},
+      h('td', {}, new Date(`${c.date}T12:00:00`).toLocaleDateString([], { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' }), c.date < new Date().toISOString().slice(0, 10) ? h('span', { class: 'sub' }, ' (past)') : null),
+      h('td', {}, c.name || h('span', { class: 'sub' }, '—')),
+      h('td', { style: 'text-align:right' }, d.canEdit ? h('button', { class: 'sm', onclick: () => { closed.splice(i, 1); drawClosed(); } }, 'Remove') : null))))))
+    : h('p', { class: 'muted small' }, 'No closed days yet.'));
+  drawClosed();
+  const nd = h('input', { type: 'date', style: 'width:auto' }), nn = h('input', { type: 'text', placeholder: 'e.g. Christmas Day', style: 'max-width:260px' });
+  const US = (y) => {
+    const nth = (m, wd, n) => { const d0 = new Date(Date.UTC(y, m, 1)); const off = (wd - d0.getUTCDay() + 7) % 7; return new Date(Date.UTC(y, m, 1 + off + 7 * (n - 1))); };
+    const last = (m, wd) => { const d0 = new Date(Date.UTC(y, m + 1, 0)); return new Date(Date.UTC(y, m, d0.getUTCDate() - ((d0.getUTCDay() - wd + 7) % 7))); };
+    const iso = (x) => x.toISOString().slice(0, 10);
+    return [[`${y}-01-01`, 'New Year\'s Day'], [iso(last(4, 1)), 'Memorial Day'], [`${y}-07-04`, 'Independence Day'], [iso(nth(8, 1, 1)), 'Labor Day'], [iso(nth(10, 4, 4)), 'Thanksgiving'], [iso(new Date(Date.UTC(y, 10, nth(10, 4, 4).getUTCDate() + 1))), 'Day after Thanksgiving'], [`${y}-12-24`, 'Christmas Eve'], [`${y}-12-25`, 'Christmas Day']];
+  };
+  const year = new Date().getFullYear();
+  main.append(h('div', { class: 'card', style: 'max-width:820px' }, h('h2', {}, 'Open hours'), err,
+    h('div', { class: 'field', style: 'max-width:360px' }, h('label', {}, 'Time zone'), tz),
+    h('div', { class: 'field' }, h('label', {}, 'Open on'), h('div', { class: 'row', style: 'gap:12px;flex-wrap:wrap' }, dayBoxes.map((b) => b[2]))),
+    h('div', { class: 'field' }, h('label', {}, 'Hours'), h('div', { class: 'row', style: 'gap:8px' }, start, 'to', end))),
+  h('div', { class: 'card', style: 'max-width:820px' }, h('h2', {}, 'Closed days'),
+    h('p', { class: 'muted small' }, 'Holidays and other days SBS is closed. On these days "SBS is closed today" is Yes all day.'),
+    list,
+    d.canEdit ? h('div', { class: 'row', style: 'gap:8px;margin-top:10px;flex-wrap:wrap' }, nd, nn, h('button', { onclick: () => {
+      if (!nd.value) return toast('Pick a date');
+      closed = [...closed.filter((c) => c.date !== nd.value), { date: nd.value, name: nn.value.trim() }].sort((a, b) => a.date.localeCompare(b.date));
+      nd.value = ''; nn.value = ''; drawClosed();
+    } }, '+ Add day'),
+    h('button', { onclick: () => { for (const [date, name] of [...US(year), ...US(year + 1)]) if (date >= new Date().toISOString().slice(0, 10) && !closed.some((c) => c.date === date)) closed.push({ date, name }); closed.sort((a, b) => a.date.localeCompare(b.date)); drawClosed(); toast('US holidays added: remove any you work'); } }, `+ US holidays (${year}–${year + 1})`)) : null),
+  d.canEdit ? h('button', { class: 'primary', onclick: action(async () => {
+    await api('PUT', '/api/business-hours', { tz: tz.value, days: dayBoxes.filter((b) => b[1].checked).map((b) => b[0]), start: start.value, end: end.value, closed });
+    toast('Business hours saved'); render();
+  }, err) }, 'Save') : h('div', { class: 'secret' }, 'Only a System Administrator can change business hours.'));
+}
+
 // ---------- Admin: every setting in one place, grouped like Atera's Admin ----------
 // Each item opens the Beacon screen that does it; items not built yet say so.
 const adminUI = { q: '', group: '' };
@@ -9711,7 +9847,7 @@ function adminGroups() {
       ['Software management', 'Programs and bundles to install.', P('software')],
     ]],
     ['templates', 'Templates', 'doc', [
-      ['Email templates', 'The wording, logo and signature of ticket emails.', sys ? P('ticketsettings', null, 'email') : null],
+      ['Email templates', 'The wording, logo and signature of ticket emails, and your own templates for rules.', sys ? P('ticketsettings', null, 'email') : null],
       ['Quick Reply templates', 'Saved replies to drop into a ticket.', P('ticketsettings', null, 'quick')],
       ['SNMP templates', 'Printer, switch and firewall values to watch.', soon('Later')],
     ]],
@@ -9734,14 +9870,14 @@ function adminGroups() {
       ['Email settings', 'Ticket email in and out (Postmark).', sys ? P('settings', 'Ticket email') : null],
       ['General settings', 'Backup storage, AI assistant, the provider organization and other platform settings.', sys ? P('settings') : null],
       ['Remote access settings', 'Ask the user first or unattended; who may take control.', sys ? P('remotesettings') : null],
-      ['Ticket automation rules', 'When a ticket matches, assign it, set priority or status, add a note.', P('automation', null, 'ticketrules')],
+      ['Ticket automation rules', 'When a ticket is created, changes or waits too long: assign it, set fields, send an email, forward it.', P('ticketrules')],
       ['Ticket forms', 'Forms like "New employee setup" for customers and technicians.', P('ticketforms')],
       ['Ticket settings', 'Default priority, auto-close, statuses, what customer Members may do.', P('ticketsettings', null, 'general')],
       ['WhatsApp settings', 'Tickets by WhatsApp.', soon('Later')],
     ]],
     ['business', 'Business', 'reports', [
       ['Accounting (billing)', 'Monthly billing per customer.', sys ? P('billing') : null],
-      ['Business hours', 'Set in each SLA.', sys ? P('contracts') : null],
+      ['Business hours', 'SBS\'s open hours and closed days (holidays), used by ticket automation rules.', P('hours')],
       ['Contract rates', 'Labor rates and service prices.', sys ? P('billing') : null],
       ['Inventory', 'Computers and parts you keep in stock and sell.', P('inventory')],
       ['Products and expenses', 'Parts, services and expenses to add to tickets and bill.', P('products')],
@@ -9760,7 +9896,7 @@ function adminGroups() {
   ].map(([key, label, ic, items]) => ({ key, label, ic, items: items.map(([name, desc, to]) => ({ name, desc, to })).filter((x) => x.to) }));
 }
 // Pages that belong to Admin (in SBS's own organization): they show the Admin menu bar, and technicians don't open them.
-const ADMIN_PAGES = new Set(['admin', 'apikeys', 'customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'signin', 'ticketsettings', 'users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera', 'automation', 'eventscan', 'software']);
+const ADMIN_PAGES = new Set(['admin', 'ticketrules', 'hours', 'apikeys', 'customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'signin', 'ticketsettings', 'users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera', 'automation', 'eventscan', 'software']);
 // The Admin menu bar: each group opens a list of its settings.
 function adminBar(page) {
   const groups = adminGroups();
@@ -9974,6 +10110,7 @@ async function tsQuick(main) {
       : h('div', { class: 'empty' }, 'No quick replies yet.')));
 }
 async function tsEmail(main) {
+  await customTemplatesCard(main);
   const d = await api('GET', '/api/platform/email/templates');
   const t = structuredClone(d.templates);
   const err = h('div');
