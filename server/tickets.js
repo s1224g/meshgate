@@ -35,7 +35,7 @@ const MAX_FILE = 10 * 1024 * 1024;  // per attachment
 const MAX_FILES = 20;               // per ticket
 
 function install(deps) {
-  const { route, db, requireRole, requireUser, roleIn, providerId, providerRole, ROLE_RANK, HttpError, bad, audit, nodeAuth, U, bus, sla } = deps;
+  const { route, db, requireRole, requireUser, roleIn, providerId, providerRole, isSysAdmin = () => true, ROLE_RANK, HttpError, bad, audit, nodeAuth, U, bus, sla } = deps;
 
   const str = (v, n) => String(v ?? '').replace(/\r\n/g, '\n').trim().slice(0, n);
   const nextNumber = () => (db.get('SELECT MAX(number) AS n FROM tickets').n || 1000) + 1;
@@ -479,18 +479,22 @@ function install(deps) {
         if (n.id !== t.node_id) { set.node_id = n.id; set.node_name = n.name; }
       } else if (t.node_id || t.node_name) { set.node_id = null; set.node_name = ''; }
     }
+    const ruleAfter = []; // ticket automation rules to run once the change is saved
+    const runRules = () => { for (const tr of ruleAfter) rulesHook?.(t.id, tr, ''); };
     const pv = ['type', 'impact', 'group', 'dueAt'].some((k) => body[k] !== undefined);
     if (pv) {
       if (!tech) throw new HttpError(403, 'only technicians change these');
       const before = props(t.id), v = readProps(body);
       setProps(t.id, v);
       if (v.grp && v.grp !== before.grp) event({ type: 'group', ticketId: t.id, group: v.grp, by: user.id });
+      if (v.grp !== undefined && v.grp !== before.grp) ruleAfter.push('group');
       const what = Object.entries(v).filter(([k, x]) => before[k] !== x).map(([k, x]) => `${k === 'grp' ? 'group' : k === 'due_at' ? 'due' : k}: ${k === 'due_at' ? (x ? new Date(x).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'none') : x || 'none'}`);
       if (what.length) db.run('INSERT INTO ticket_comments (id, ticket_id, author_id, author_name, author_email, body, internal, via, created_at) VALUES (?,?,?,?,?,?,1,?,?)',
         U.id('tcm'), t.id, user.id, user.name || user.email, user.email, `Changed ${what.join(', ')}`, 'event', U.now());
       touch(t.id); changed(t.tenant_id);
     }
     if (sub !== undefined && sub !== subOf(t.id)) {
+      if (set.status === t.status) ruleAfter.push('status');
       if (sub) db.run('INSERT INTO ticket_substatus (ticket_id, substatus) VALUES (?,?) ON CONFLICT(ticket_id) DO UPDATE SET substatus = excluded.substatus', t.id, sub);
       else db.run('DELETE FROM ticket_substatus WHERE ticket_id = ?', t.id);
       if (set.status === t.status) { // only the sub-status changed
@@ -502,7 +506,7 @@ function install(deps) {
     }
     if (set.status === t.status && sub === undefined) { delete set.status; delete set.resolved_at; }
     const keys = Object.keys(set);
-    if (!keys.length) { if (tech) markRead(t.id, user.id); return publicTicket(getTicket(user, t.id), tech, user); }
+    if (!keys.length) { runRules(); if (tech) markRead(t.id, user.id); return publicTicket(getTicket(user, t.id), tech, user); }
     db.run(`UPDATE tickets SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`, ...keys.map((k) => set[k]), U.now(), t.id);
     if (set.status && set.status !== t.status) sla?.logStatus(t.id, set.status);
     const label = (k) => (k === 'assignee_id' ? userName(set[k]) || 'nobody' : k === 'tenant_id' ? db.get('SELECT name FROM tenants WHERE id = ?', set[k])?.name : k === 'node_name' ? set[k] || 'none' : set[k]);
@@ -512,6 +516,9 @@ function install(deps) {
     audit(set.tenant_id || t.tenant_id, user.email, 'ticket.update', `#${t.number}`, set);
     changed(t.tenant_id);
     if (set.status === 'resolved' && t.status !== 'resolved' && tech) event({ type: 'resolved', ticketId: t.id, byTech: true });
+    if (set.status && set.status !== t.status) { ruleAfter.push('status'); if (['resolved', 'closed'].includes(set.status)) ruleAfter.push('closed'); }
+    if ('assignee_id' in set && set.assignee_id !== t.assignee_id) ruleAfter.push('assigned');
+    runRules();
     if (tech) markRead(t.id, user.id);
     return publicTicket(getTicket(user, t.id), tech, user);
   });
@@ -541,7 +548,7 @@ function install(deps) {
   route('DELETE', '/api/tickets/:id', ({ req, p }) => {
     const user = requireUser(req);
     const t = getTicket(user, p.id);
-    if (!isTech(user, t.tenant_id) || !canAdmin(user, t.tenant_id)) throw new HttpError(403, 'only admins delete tickets');
+    if (!isTech(user, t.tenant_id) || !canAdmin(user, t.tenant_id) || (providerRole(user) && !isSysAdmin(user))) throw new HttpError(403, 'only a System Administrator can delete tickets');
     db.run('DELETE FROM tickets WHERE id = ?', t.id);
     audit(t.tenant_id, user.email, 'ticket.delete', `#${t.number} ${t.subject}`, '');
     changed(t.tenant_id);

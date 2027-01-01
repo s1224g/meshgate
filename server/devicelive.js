@@ -575,6 +575,22 @@ function install(deps) {
     return start(d, u, NAMES[p.kind], d.windows ? 'powershell' : 'bash', body, 3);
   });
 
+  // Reports: refresh System details or Software inventory on every online managed computer at once.
+  route('POST', '/api/reports/scan', ({ req, body }) => {
+    const u = tech(req);
+    const kind = body?.kind === 'software' ? 'software' : 'system';
+    const tid = body?.tenantId ? String(body.tenantId) : null;
+    let queued = 0, skipped = 0;
+    for (const d of automation.devices()) {
+      if ((tid && d.tenantId !== tid) || !d.online || d.disabled || d.unmanaged || !d.capable) continue;
+      if (db.get("SELECT 1 FROM script_runs WHERE node_id = ? AND script_name = ? AND status IN ('queued','sent','running')", d.id, NAMES[kind])) { skipped++; continue; }
+      const scr = { software: [WIN_SOFTWARE, NIX_SOFTWARE], system: [WIN_SYSTEM, NIX_SYSTEM] }[kind][d.windows ? 0 : 1];
+      try { start(d, u, NAMES[kind], d.windows ? 'powershell' : 'bash', scr, 3); queued++; } catch { skipped++; }
+    }
+    audit(tid || providerId() || '', u.email, 'report.scan', `${NAMES[kind]} on ${queued} computer(s)`);
+    return { queued, skipped };
+  });
+
   // Task Manager: end a program (only if that process ID still belongs to it).
   route('POST', '/api/devices/:nid/process', ({ req, p, body }) => {
     const u = tech(req);

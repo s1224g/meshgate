@@ -1474,6 +1474,16 @@ CREATE TABLE IF NOT EXISTS calendar_feeds (
   scope TEXT NOT NULL DEFAULT 'mine',
   created_at INTEGER NOT NULL
 );
+-- Your own email templates (Admin -> Templates -> Email templates), sent by ticket automation rules.
+CREATE TABLE IF NOT EXISTS email_custom_templates (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  to_customer INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `;
 
 function open(file) {

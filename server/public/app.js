@@ -132,7 +132,7 @@ async function render() {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
     state.routeArg2 = m[4] || null;
-    const pages = { apikeys: apiKeysPage, customfields: customFieldsPage, ticketforms: ticketFormsPage, products: productsPage, configpolicies: configPoliciesPage, alertsettings: alertSettingsPage, remotesettings: remoteSettingsPage, admin: adminHomePage, signin: signinPage, ticketsettings: ticketSettingsPage, files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
+    const pages = { ticketrules: ticketRulesPage, hours: businessHoursPage, apikeys: apiKeysPage, customfields: customFieldsPage, ticketforms: ticketFormsPage, products: productsPage, configpolicies: configPoliciesPage, alertsettings: alertSettingsPage, remotesettings: remoteSettingsPage, admin: adminHomePage, signin: signinPage, ticketsettings: ticketSettingsPage, files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -314,6 +314,8 @@ async function refreshTimers() {
 const isStaff = () => !!state.me.provider && (!!state.me.provider.staff || !!state.me.user.superadmin);
 // User types: System Administrator (full global admin), Technician (runs customers), Customer Administrator, Member.
 const isSysAdmin = () => !!state.me.user.sysadmin;
+// Technicians don't change customers' details, delete tickets or change the inventory: System Administrators do.
+const canEditCustomers = () => !isStaff() || isSysAdmin();
 const ROLE_NAMES = { provider: { owner: 'System Administrator', admin: 'Technician', member: 'Member (no customer access)' }, customer: { owner: 'Customer Administrator', admin: 'Customer Administrator', member: 'Member' } };
 const roleName = (role, provider) => ROLE_NAMES[provider ? 'provider' : 'customer'][role] || role;
 const ROLE_HELP = {
@@ -321,7 +323,7 @@ const ROLE_HELP = {
   customer: { owner: 'Manages the organization: contacts, devices and settings', admin: 'Manages the organization: contacts, devices and settings', member: 'Their own devices and tickets' },
 };
 const userTypeLabel = (t) => (state.me.user.sysadmin ? 'System Administrator' : state.me.user.type === 'technician' ? 'Technician' : t ? roleName(t.role, t.isProvider) : '');
-const MAIN_PAGES = new Set(['apikeys', 'customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['ticketrules', 'hours', 'apikeys', 'customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -363,12 +365,15 @@ async function shell(tid, page, fn) {
   // Staff: provider-wide pages only in the provider organization; everything else is a customer frame.
   if (staff && t && tid !== prov && MAIN_PAGES.has(page) && !['tickets', 'newticket', 'ticket', 'patches', 'assets', 'software', 'docs'].includes(page)) return go(`#/t/${tid}/overview`);
   if (!staff && t && page === 'dashboard') return go(`#/t/${tid}/overview`);
+  // Admin is for System Administrators; technicians use the left menu only.
+  if (staff && !isSysAdmin() && tid === prov && ADMIN_PAGES.has(page)) return go(`#/t/${prov}/dashboard`);
   const framed = staff && t && !(tid === prov && MAIN_PAGES.has(page));
   const many = !staff && state.me.tenants.length > 1;
   const picker = many && h('select', {
     'aria-label': 'Organization',
     onchange: (e) => (e.target.value === '__new' ? go('#/new-org') : go(`#/t/${e.target.value}/${landing()}`)),
   }, state.me.tenants.map((x) => h('option', { value: x.id, selected: x.id === tid }, x.name)), !tid && h('option', { value: '', selected: true }, 'Choose…'));
+  portalTheme(!staff && t ? state.tenantColors?.[t.id] : null);
   const main = h('main');
   const section = staff && !framed && tid === prov ? SECTIONS[sectionOf(page)] : null;
   $app.replaceChildren(h('div', { class: 'shell' },
@@ -378,7 +383,8 @@ async function shell(tid, page, fn) {
       tid && (staff ? staffNav(t, tid, page, framed) : customerNav(t, tid, page, admin)),
       staff ? timersBox : null),
     h('div', { class: 'work' }, topBar(t, tid, staff),
-      section ? h('nav', { class: 'sec-tabs' }, section.map(([p, label]) => h('a', { href: `#/t/${prov}/${p}`, class: sectionPage(page) === p ? 'on' : '' }, label))) : null,
+      staff && !framed && tid === prov && ADMIN_PAGES.has(page) && isSysAdmin() ? adminBar(page) : null,
+      section && !(ADMIN_PAGES.has(page) && isSysAdmin()) ? h('nav', { class: 'sec-tabs' }, section.map(([p, label]) => h('a', { href: `#/t/${prov}/${p}`, class: sectionPage(page) === p ? 'on' : '' }, label))) : null,
       main)));
   if (staff) refreshTimers();
   const bn = sessionStorage.getItem('backupNote');
@@ -430,7 +436,7 @@ async function customerFrame(main, t, page, admin) {
         prof?.phone || addr ? h('div', { class: 'cf-contact' },
           prof?.phone ? h('div', {}, phoneLink(prof.phone)) : null,
           addr ? h('div', {}, h('a', { href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(addr)}`, target: '_blank', rel: 'noopener noreferrer', class: 'cf-addr', title: 'Open in Google Maps' }, '📍 ', addr)) : null)
-          : h('button', { class: 'linkbtn cf-addinfo', onclick: () => profileModal(t, prof || {}) }, '+ Add phone and address')),
+          : t.canManageLogo ? h('button', { class: 'linkbtn cf-addinfo', onclick: () => profileModal(t, prof || {}) }, '+ Add phone and address') : null),
       h('div', { class: 'row' },
         feats && customerPills({ id: t.id, name: t.name, services: feats.counts }, feats.canChange, () => render(), feats.services),
         h('button', { class: 'sm', title: `Windows installer (.msi) for ${t.name}`, onclick: action(() => downloadInstaller(t.id)) }, 'Download installer'),
@@ -468,7 +474,7 @@ function topBar(t, tid, staff) {
       mi('Document', 'IT Documentation', () => go(`#/t/${prov}/docs`)),
       mi('Script', 'Automation', () => go(`#/t/${prov}/automation`)),
       isSysAdmin() ? mi('Contract', 'SLAs & Contracts', () => { slaPageUI.tab = 'contracts'; go(`#/t/${prov}/contracts`); }) : null])
-    : tid ? h('button', { class: 'primary tb-new', onclick: () => go(`#/t/${tid}/newticket`) }, '+ New ticket') : null;
+    : tid ? h('button', { class: 'primary tb-new', onclick: () => go(`#/t/${tid}/newticket`) }, 'Request Support') : null;
   const name = u.name || u.email;
   const acct = menu(h('button', { class: 'tb-acct', title: name }, h('span', { class: 'tb-av', style: `background:${avatarColor(name)}` }, initials(name))), [
     h('div', { class: 'tb-who' }, h('b', {}, name), h('div', { class: 'sub' }, u.email), h('span', { class: 'chip' }, userTypeLabel(t) || 'Signed in')),
@@ -478,7 +484,7 @@ function topBar(t, tid, staff) {
     mi('Sign out', '', action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }))]);
   return h('header', { class: 'topbar' },
     staff ? h('button', { class: 'tb-search', onclick: () => searchPalette() }, icon('search'), h('span', {}, 'Search customers, devices, tickets…'), h('kbd', {}, navigator.platform?.includes('Mac') ? '⌘K' : 'Ctrl K')) : h('div', { class: 'tb-title' }, t?.name || ''),
-    h('button', { class: 'tb-ask', title: 'Ask Beacon (Ctrl+J)', onclick: () => commander(true) }, h('span', { class: 'tb-spark' }, '✦'), h('span', {}, 'Ask Beacon')),
+    staff ? h('button', { class: 'tb-ask', title: 'Ask Beacon (Ctrl+J)', onclick: () => commander(true) }, h('span', { class: 'tb-spark' }, '✦'), h('span', {}, 'Ask Beacon')) : null,
     h('div', { class: 'tb-right' }, staff ? bell() : null, h('a', { class: 'tb-help', title: 'Help', href: `#/t/${(staff ? prov : tid) || prov}/help` }, '?'), newBtn, acct));
 }
 document.addEventListener('click', () => { for (const m of document.querySelectorAll('.tb-menu')) m.style.display = 'none'; });
@@ -747,7 +753,7 @@ async function portalCard(main) {
 }
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && state.me && isStaff()) { e.preventDefault(); searchPalette(); }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j' && state.me) { e.preventDefault(); commander(true); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j' && state.me && isStaff()) { e.preventDefault(); commander(true); }
 });
 
 function passwordModal() {
@@ -822,12 +828,8 @@ function staffNav(t, tid, page, framed) {
   const item = (p, label, ic, count) => h('a', { href: `#/t/${prov}/${p}`, class: `item ${on(p) ? 'on' : ''}` }, icon(ic), h('span', { class: 'lbl' }, label), count ? h('span', { class: 'count' }, count) : null);
   if (t.isProvider) state.navCounts = { tickets: t.stats.tickets, alerts: t.stats.allAlerts };
   const s = state.navCounts || {};
-  const sub = (p, label) => h('a', { href: `#/t/${prov}/${p}`, class: page === p && tid === prov ? 'on' : '' }, label);
-  const adminSub = h('div', { class: 'subnav fly', style: 'display:none' }, sub('admin', 'All admin settings'), sub('automation', 'Automation'), sub('software', 'Software'), isSysAdmin() ? sub('users', 'Team') : null, isSysAdmin() ? sub('billing', 'Billing') : null, isSysAdmin() ? sub('contracts', 'SLAs & Contracts') : null, sub('ticketsettings', 'Ticket settings'), sub('configpolicies', 'Configuration policies'), sub('alertsettings', 'Alert settings'), isSysAdmin() ? sub('remotesettings', 'Remote access') : null, isSysAdmin() ? sub('signin', 'Security & sign-in') : null, sub('keys', 'Auth keys'), sub('audit', 'Audit log'), isSysAdmin() ? sub('settings', 'Settings') : null, isSysAdmin() ? sub('atera', 'Import from Atera') : null);
-  if (sectionOf(page) === 'automation' && tid === prov) for (const a of adminSub.querySelectorAll('a')) if (a.getAttribute('href').endsWith('/automation')) a.classList.add('on');
-  const adminHead = h('button', { type: 'button', class: `item grp ${!framed && tid === prov && ['apikeys', 'customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera', 'automation', 'eventscan', 'software'].includes(page) ? 'on' : ''}`, onclick: () => { const show = adminSub.style.display === 'none'; adminSub.style.display = show ? '' : 'none'; adminHead.classList.toggle('open', show); } },
-    icon('admin'), h('span', { class: 'lbl' }, 'Admin'), icon('chevron', 'ico chev up'));
-  document.addEventListener('click', (e) => { if (!adminSub.contains(e.target) && !adminHead.contains(e.target)) { adminSub.style.display = 'none'; adminHead.classList.remove('open'); } });
+  const adminHead = isSysAdmin() ? h('a', { href: `#/t/${prov}/admin`, class: `item grp ${!framed && tid === prov && ADMIN_PAGES.has(page) ? 'on' : ''}` },
+    icon('admin'), h('span', { class: 'lbl' }, 'Admin')) : null;
   return h('nav', { class: 'nav' },
     h('div', { class: 'navmain' },
       item('dashboard', 'Dashboard', 'dashboard'),
@@ -843,7 +845,7 @@ function staffNav(t, tid, page, framed) {
       item('inventory', 'Inventory', 'cart'),
       item('vault', 'Password Vault', 'lock'),
       quickAccess()),
-    h('div', { class: 'navbottom' }, h('div', { class: 'flywrap' }, adminHead, adminSub)));
+    adminHead ? h('div', { class: 'navbottom' }, adminHead) : null);
 }
 
 // A customer's own staff: their organization's tabs as the menu.
@@ -853,20 +855,14 @@ function customerNav(t, tid, page, admin) {
   const tabs = customerTabs(t, admin), main = PORTAL_MAIN(admin);
   const item = ([p, label, ic, subs, , count]) => {
     const active = p === page || subs?.includes(page);
-    const name = { overview: 'Home', machines: admin ? 'Devices' : 'My devices', tickets: admin ? 'Tickets' : 'My tickets', knowledge: 'Help articles' }[p] || label;
+    const name = { overview: 'Home', machines: admin ? 'Devices' : 'My devices', tickets: admin ? 'Tickets' : 'My tickets', knowledge: 'Knowledge Base' }[p] || label;
     return [h('a', { href: `#/t/${tid}/${p}`, class: `item ${active ? 'on' : ''}` }, icon(p === 'overview' ? 'home' : ic), h('span', { class: 'lbl' }, name), count ? h('span', { class: 'count' }, count) : null),
       active && SUBTABS[p] ? h('div', { class: 'subnav' }, SUBTABS[p].filter((x) => x[2] !== 'admin' || admin).map(([sp, sl]) => h('a', { href: `#/t/${tid}/${sp}`, class: page === sp ? 'on' : '' }, sl))) : null];
   };
-  const more = tabs.filter(([p]) => !main.includes(p));
-  const inMore = more.some(([p, , , subs]) => p === page || subs?.includes(page));
-  let open = inMore || localStorage.getItem('portalMore') === '1';
-  const moreBox = h('div', { class: 'nav-more', style: open ? '' : 'display:none' }, more.map(item));
-  const toggle = h('button', { type: 'button', class: 'item nav-more-btn', onclick: () => { open = !open; localStorage.setItem('portalMore', open ? '1' : '0'); moreBox.style.display = open ? '' : 'none'; toggle.lastChild.textContent = open ? '▴' : '▾'; } },
-    icon('more'), h('span', { class: 'lbl' }, 'More'), h('span', { class: 'sub', style: 'margin-left:auto' }, open ? '▴' : '▾'));
+  // Just the everyday pages: the rest (users, settings, VPN…) is SBS's to manage.
   return h('nav', { class: 'nav' }, h('div', { class: 'navmain' },
-    h('button', { class: 'primary nav-help', onclick: () => go(`#/t/${tid}/newticket`) }, '+ Get help'),
-    tabs.filter(([p]) => main.includes(p)).sort((a, b) => main.indexOf(a[0]) - main.indexOf(b[0])).map(item),
-    more.length ? [toggle, moreBox] : null, quickAccess()));
+    h('button', { class: 'primary nav-help', onclick: () => go(`#/t/${tid}/newticket`) }, 'Request Support'),
+    tabs.filter(([p]) => main.includes(p)).sort((a, b) => main.indexOf(a[0]) - main.indexOf(b[0])).map(item), quickAccess()));
 }
 
 // ---------- Quick access: each person's own links in the left menu ----------
@@ -1044,9 +1040,11 @@ async function machinesPage(main, t, admin) {
     if (state.openNode) { const id = state.openNode; state.openNode = null; return go(`#/t/${t.id}/device/${id}`); }
     return allDevicesPage(main, t, { t, admin });
   }
+  const openTk = ((await api('GET', `/api/t/${t.id}/tickets?status=all`).catch(() => null))?.tickets || []).filter((x) => !['resolved', 'closed'].includes(x.baseStatus || x.status)).length;
   const stats = h('div', { class: 'stats' },
-    [['Machines', t.stats.nodes], ['Online', t.stats.online], ...(t.stats.pendingRoutes ? [['Routes awaiting approval', t.stats.pendingRoutes, 'warn']] : []), ['Users', t.stats.members]]
-      .map(([l, n, c]) => h('div', { class: `stat ${c || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l))));
+    [['Machines', t.stats.nodes], ['Online', t.stats.online], ['Open tickets', openTk, '', `#/t/${t.id}/tickets`]]
+      .map(([l, n, c, href]) => h(href ? 'a' : 'div', { class: `stat ${c || ''}`, href, style: href ? 'text-decoration:none;color:inherit' : null }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l))),
+    h('button', { class: 'stat stat-action', onclick: () => go(`#/t/${t.id}/newticket`) }, h('div', { class: 'n' }, '✚'), h('div', { class: 'l' }, 'Request Support')));
   const filter = h('input', { type: 'text', placeholder: 'Filter by name, IP, tag or owner…', style: 'max-width:320px' });
   const wrap = h('div', { class: 'tablewrap' });
   main.append(header('All devices', `${t.name}: every computer and device, and which services each one has.`, filter, h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/add`) }, '+ Add device')), stats,
@@ -2894,10 +2892,9 @@ async function customerOverviewPage(main, t, admin) {
 
 // ---------- A customer's home page (their own sign-in) ----------
 async function customerHome(main, t, admin) {
-  const [tk, nodes, kb, mon] = await Promise.all([
+  const [tk, nodes, mon] = await Promise.all([
     api('GET', `/api/t/${t.id}/tickets?status=all`).catch(() => ({ tickets: [] })),
     api('GET', `/api/t/${t.id}/nodes`).catch(() => []),
-    api('GET', `/api/kb?scope=${t.id}&include=global`).catch(() => ({ articles: [] })),
     admin ? api('GET', `/api/t/${t.id}/monitoring`).catch(() => ({ alerts: [] })) : null,
   ]);
   const sup = t.support || {}, provName = sup.name || t.managedBy || 'your IT team';
@@ -2917,10 +2914,10 @@ async function customerHome(main, t, admin) {
       h('h1', {}, hello),
       h('p', {}, sup.welcome || `Need a hand? ${provName} is here to help. Tell us what is going on and we will take it from there.`)),
     h('div', { class: 'ph-ways' },
-      h('button', { class: 'ph-way primary', onclick: () => go(`#/t/${t.id}/newticket`) }, h('span', { class: 'ph-way-ic' }, '✚'), h('span', {}, h('b', {}, 'Get help'), h('small', {}, 'Open a ticket'))),
+      h('button', { class: 'ph-way primary ph-way-wide', onclick: () => go(`#/t/${t.id}/newticket`) }, h('span', { class: 'ph-way-ic' }, '✚'), h('span', {}, h('b', {}, 'Request Support'), h('small', {}, 'Tell us what\'s going on'))),
       sup.phone ? h('a', { class: 'ph-way', href: `tel:${sup.phone.replace(/[^+\d]/g, '')}` }, h('span', { class: 'ph-way-ic' }, '☎'), h('span', {}, h('b', {}, sup.phone), h('small', {}, 'Call us'))) : null,
       sup.email ? h('a', { class: 'ph-way', href: `mailto:${sup.email}` }, h('span', { class: 'ph-way-ic' }, '✉'), h('span', {}, h('b', {}, 'Email us'), h('small', {}, sup.email))) : null,
-      h('a', { class: 'ph-way', href: `#/t/${t.id}/remote` }, h('span', { class: 'ph-way-ic' }, '🖥'), h('span', {}, h('b', {}, 'Remote help'), h('small', {}, 'Let us connect to your PC'))))));
+    )));
 
   // At a glance (administrators): how things are going across the organization.
   if (admin) {
@@ -2955,31 +2952,8 @@ async function customerHome(main, t, admin) {
       sorted.length > 6 ? h('a', { class: 'small', href: `#/t/${t.id}/machines` }, `+ ${sorted.length - 6} more`) : null)
       : h('div', { class: 'ph-empty' }, h('div', { class: 'ph-empty-ic' }, '🖥'), h('div', {}, h('b', {}, 'No devices yet'), h('div', { class: 'sub' }, `${provName} will add your computers.`))));
 
-  // Help articles: search plus the newest.
-  const q = h('input', { type: 'search', placeholder: 'Search help articles…', class: 'ph-search' });
-  const found = h('div', { class: 'ph-list' });
-  const showArticles = (list) => found.replaceChildren(...(list.length ? list.slice(0, 5).map((a) => h('a', { class: 'ph-row', href: `#/t/${t.id}/knowledge/${a.id}` },
-    h('span', { class: 'ph-art' }, '📘'), h('div', { style: 'min-width:0;flex:1' }, h('div', { class: 'name' }, a.title), h('div', { class: 'sub' }, a.category || 'Article'))))
-    : [h('div', { class: 'muted small', style: 'padding:8px 2px' }, q.value ? 'No articles match. Try other words, or open a ticket.' : 'No articles yet.')]));
-  showArticles(kb.articles);
-  let timer;
-  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(async () => {
-    const r = q.value.trim() ? await api('GET', `/api/kb?scope=${t.id}&include=global&q=${encodeURIComponent(q.value.trim())}`).catch(() => ({ articles: [] })) : kb;
-    showArticles(r.articles);
-  }, 250); });
-  const help = card('Help articles', h('a', { class: 'small', href: `#/t/${t.id}/knowledge` }, 'Browse all'), q, found);
-
-  // Contact card.
-  const contact = card(`Contact ${provName}`, null, h('div', { class: 'ph-contact' },
-    sup.phone ? h('div', {}, h('span', { class: 'ph-ci' }, '☎'), h('a', { href: `tel:${sup.phone.replace(/[^+\d]/g, '')}` }, sup.phone)) : null,
-    sup.email ? h('div', {}, h('span', { class: 'ph-ci' }, '✉'), h('a', { href: `mailto:${sup.email}` }, sup.email)) : null,
-    sup.hours ? h('div', {}, h('span', { class: 'ph-ci' }, '🕘'), sup.hours) : null,
-    sup.website ? h('div', {}, h('span', { class: 'ph-ci' }, '🌐'), h('a', { href: /^https?:/.test(sup.website) ? sup.website : `https://${sup.website}`, target: '_blank', rel: 'noopener noreferrer' }, sup.website.replace(/^https?:\/\//, ''))) : null,
-    !sup.phone && !sup.email ? h('div', { class: 'muted small' }, 'Open a ticket and we will get back to you.') : null),
-    h('button', { class: 'primary', style: 'margin-top:12px;width:100%', onclick: () => go(`#/t/${t.id}/newticket`) }, 'Open a ticket'));
-
-  main.append(h('div', { class: 'ph-grid' }, h('div', { class: 'ph-col' }, tickets, devices), h('div', { class: 'ph-col' }, help, contact)));
-  state.timer = setInterval(() => { if (!modal.open && document.activeElement !== q) render(); }, 60_000);
+  main.append(h('div', { class: 'ph-col' }, tickets, devices));
+  state.timer = setInterval(() => { if (!modal.open) render(); }, 60_000);
 }
 
 // ---------- every customer's devices (provider staff) ----------
@@ -3487,15 +3461,206 @@ async function patchDeviceModal(x) {
 }
 
 // ---------- Reports ----------
-const rpUI = { tab: 'inventory', tenant: '', from: '', to: '', month: '', problems: false };
+const rpUI = { tab: 'inventory', tenant: '', from: '', to: '', month: '', problems: false, rfrom: '', rto: '', ranges: null };
+// ---------- Reports: a catalog of ready-made reports by category (like Atera's), each with PDF and CSV ----------
+// [key, name, description, renderer]. Renderers: a built-in page, a preset of the report writer, or its own page.
+const RP_DS = (dataset, extra) => ({ ...rbNew(dataset), ...extra });
+const RP_CATS = () => [
+  ['general', 'General', 'dashboard', [
+    ['ticket_metrics', 'General Ticket Metrics', 'Tickets opened and resolved, first response and resolution times, by priority, source and customer.', { own: 'ticketMetrics' }],
+    ['processes', 'Recent Processes', 'What Beacon did on computers (scripts, installs, uninstalls, cleanups) and how each went.', { spec: RP_DS('scripts', { range: { preset: 'last30' }, columns: ['created', 'customer', 'device', 'script', 'status', 'requested_by', 'message'], sort: [{ column: 'created', dir: 'desc' }] }) }],
+  ]],
+  ['monitoring', 'Monitoring', 'alerts', [
+    ['glance', 'System at a Glance', 'Everything in numbers: devices online, alerts, tickets, patches, backups, agent versions.', { own: 'glance' }],
+    ['health', 'Customer Health', 'Each computer\'s missing updates, restart needed and last backup.', { legacy: 'health' }],
+    ['agents', 'Agent Health Report', 'Every agent: online or not, last seen, version, open alerts.', { spec: RP_DS('devices', { columns: ['customer', 'name', 'online', 'last_seen', 'agent', 'open_alerts', 'disabled'], sort: [{ column: 'last_seen', dir: 'asc' }] }) }],
+    ['auditor', 'Auditor Report', 'Who changed what, and when (the audit log).', { spec: RP_DS('audit', { range: { preset: 'last30' }, columns: ['when', 'customer', 'actor', 'action', 'target'], sort: [{ column: 'when', dir: 'desc' }] }) }],
+    ['mslicensing', 'Microsoft Licensing Report', 'Windows edition and activation, Office products and keys on each Windows computer.', { own: 'msLicensing' }],
+    ['software', 'Software Inventory', 'Every program, on how many computers, which versions.', { own: 'software' }],
+  ]],
+  ['technicians', 'Technicians', 'customers', [
+    ['tech_compare', 'Technician Comparison', 'Technicians side by side: tickets, resolution time, replies, hours and billing.', { own: 'techCompare' }],
+    ['tech_performance', 'Technician Performance', 'Hours logged by each technician, month by month.', { spec: RP_DS('time', { mode: 'group', range: { preset: 'this_year' }, groupBy: [{ column: 'technician' }, { column: 'started', bucket: 'month' }], aggregates: [{ fn: 'sum', column: 'hours' }, { fn: 'sum', column: 'amount' }, { fn: 'count' }] }) }],
+  ]],
+  ['profitability', 'Profitability', 'reports', [
+    ['timesheet', 'Timesheet', 'Every time entry: who, when, which ticket, billable and amount.', { spec: RP_DS('time', { range: { preset: 'this_month' }, columns: ['started', 'technician', 'customer', 'ticket', 'note', 'hours', 'billable', 'amount'], sort: [{ column: 'started', dir: 'asc' }] }) }],
+    ['periodic', 'Customer Periodic', 'A month for one customer: devices, alerts, tickets, time and backups, to send them.', { legacy: 'summary' }],
+  ]],
+  ['presets', 'Presets', 'box', [
+    ['cust_tickets', 'Customer Tickets Overview', 'Each customer\'s tickets: how many, how long they took, time spent.', { spec: RP_DS('tickets', { mode: 'group', range: { preset: 'last90' }, groupBy: [{ column: 'customer' }], aggregates: [{ fn: 'count' }, { fn: 'avg', column: 'hours_to_resolve' }, { fn: 'sum', column: 'time' }], sort: [{ column: 'count', dir: 'desc' }], chart: 'bar' }) }],
+    ['ticketing_summary', 'Ticketing Summary', 'Tickets and time for a date range, with totals.', { legacy: 'tickets' }],
+    ['hardware', 'Hardware Inventory', 'Vendor, model, serial #, BIOS, processor and memory of each computer.', { own: 'hardware' }],
+    ['tech_overview', 'Technician Overview', 'Each technician\'s tickets: how many, how long they took, time spent.', { spec: RP_DS('tickets', { mode: 'group', range: { preset: 'last90' }, groupBy: [{ column: 'technician' }], aggregates: [{ fn: 'count' }, { fn: 'avg', column: 'hours_to_resolve' }, { fn: 'sum', column: 'time' }], sort: [{ column: 'count', dir: 'desc' }], chart: 'bar' }) }],
+    ['agents_hw', 'Agents HW Info', 'Each computer\'s processor cores, memory, disk space and uptime.', { legacy: 'inventory' }],
+    ['assets', 'Assets Management', 'Assets with status, serial #, cost and warranty.', { spec: RP_DS('assets', { columns: ['customer', 'number', 'name', 'type', 'status', 'serial', 'total_cost', 'warranty'], sort: [{ column: 'customer', dir: 'asc' }] }) }],
+  ]],
+  ['other', 'More', 'doc', [
+    ['sales', 'Sales', 'Computers and parts sold from Inventory.', { legacy: 'sales' }],
+    ['custom', 'Custom reports', 'Build your own report from any data, save it and share it.', { legacy: 'custom' }],
+  ]],
+];
+const rpFind = (key) => { for (const [, , , items] of RP_CATS()) { const x = items.find((i) => i[0] === key); if (x) return x; } return null; };
+
 async function reportsPage(main, t) {
+  if (!isStaff()) return legacyReport(main, t, rpUI.tab, null);
+  if (state.routeArg) {
+    const it = rpFind(state.routeArg);
+    if (!it) return go(`#/t/${t.id}/reports`);
+    const [key, name, desc, how] = it;
+    main.append(h('div', { class: 'no-print rp-head' }, h('a', { href: `#/t/${t.id}/reports`, class: 'asset-back', title: 'All reports' }, '←'),
+      h('div', {}, h('h1', {}, name), h('div', { class: 'sub' }, desc)), h('span', { style: 'flex:1' }), await rpStar(key)));
+    if (how.legacy) return legacyReport(main, t, how.legacy, name);
+    if (how.spec) return presetReport(main, t, name, how.spec);
+    return RP_OWN[how.own](main, t, name);
+  }
+  main.append(header('Reports', 'Ready-made reports by category. Each one opens with its own filters and exports to PDF (and CSV). ☆ adds a report to Favorites.'));
+  const fav = await rpFavorites();
+  const card = (key, name, desc) => h('a', { class: 'rp-item', href: `#/t/${t.id}/reports/${key}` }, h('div', { class: 'rp-item-name' }, name,
+    h('button', { class: `rp-star ${fav.includes(key) ? 'on' : ''}`, title: fav.includes(key) ? 'Remove from Favorites' : 'Add to Favorites', onclick: action(async (e) => { e.preventDefault(); e.stopPropagation(); await rpToggle(key); render(); }) }, fav.includes(key) ? '★' : '☆')),
+    h('div', { class: 'sub' }, desc));
+  const cats = RP_CATS();
+  const favItems = fav.map(rpFind).filter(Boolean);
+  main.append(h('div', { class: 'rp-cats' },
+    h('div', { class: 'card rp-cat' }, h('h2', {}, '★ Favorites'), favItems.length ? h('div', { class: 'rp-items' }, favItems.map(([k, n, d]) => card(k, n, d))) : h('p', { class: 'muted small' }, 'Click ☆ on a report to keep it here.')),
+    cats.map(([, label, , items]) => h('div', { class: 'card rp-cat' }, h('h2', {}, label), h('div', { class: 'rp-items' }, items.map(([k, n, d]) => card(k, n, d)))))));
+}
+let rpFavCache = null;
+async function rpFavorites() { if (!rpFavCache) rpFavCache = (await api('GET', '/api/me/report-favorites').catch(() => ({ favorites: [] }))).favorites; return rpFavCache; }
+async function rpToggle(key) { const f = await rpFavorites(); rpFavCache = (await api('PUT', '/api/me/report-favorites', { favorites: f.includes(key) ? f.filter((x) => x !== key) : [...f, key] })).favorites; }
+async function rpStar(key) { const f = await rpFavorites(); return h('button', { class: 'no-print', onclick: action(async () => { await rpToggle(key); render(); }) }, f.includes(key) ? '★ In Favorites' : '☆ Add to Favorites'); }
+
+// The customer picker and the date range most reports share.
+async function rpBar(t, opts = {}) {
+  const orgs = (await api('GET', '/api/provider/customers').catch(() => ({ customers: [] }))).customers;
+  const all = [{ id: t.id, name: `${t.name} (your organization)` }, ...orgs];
+  const cust = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'All customers'), all.map((c) => h('option', { value: c.id, selected: c.id === rpUI.tenant }, c.name)));
+  cust.addEventListener('change', () => { rpUI.tenant = cust.value; render(); });
+  const today = new Date(), iso = (x) => x.toISOString().slice(0, 10);
+  if (!rpUI.rfrom) { rpUI.rfrom = iso(new Date(today.getTime() - 29 * 86400_000)); rpUI.rto = iso(today); }
+  const from = h('input', { type: 'date', value: rpUI.rfrom, style: 'width:auto', onchange: (e) => { rpUI.rfrom = e.target.value; render(); } });
+  const to = h('input', { type: 'date', value: rpUI.rto, style: 'width:auto', onchange: (e) => { rpUI.rto = e.target.value; render(); } });
+  const bar = h('div', { class: 'row no-print', style: 'gap:8px;margin-bottom:12px;flex-wrap:wrap' }, cust, opts.dates ? [from, h('span', { class: 'sub' }, 'to'), to] : null);
+  const custName = () => (rpUI.tenant ? all.find((c) => c.id === rpUI.tenant)?.name : 'All customers');
+  const q = (extra = {}) => new URLSearchParams(Object.fromEntries(Object.entries({ tenant: rpUI.tenant, ...(opts.dates ? { from: rpUI.rfrom, to: rpUI.rto } : {}), ...extra }).filter(([, v]) => v !== '' && v != null))).toString();
+  return { bar, q, custName, all, range: opts.dates ? rangeText(rpUI.rfrom, rpUI.rto) : '' };
+}
+const rpTable = (head, rows, numCols = []) => h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, head.map((x, i) => h('th', { class: numCols.includes(i) ? 'num' : '' }, x)))),
+  h('tbody', {}, rows.map((r) => h('tr', {}, r.map((v, i) => h('td', { class: numCols.includes(i) ? 'num' : '' }, v === '' || v == null ? h('span', { class: 'sub' }, '—') : v)))))));
+const rpStat = (n, l, cls) => h('div', { class: `stat ${cls || ''}` }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l));
+
+// A preset of the report writer, with the customer and date range to change, and "Customize" to open it in Custom reports.
+async function presetReport(main, t, name, spec0) {
+  if (!rbUI.meta) rbUI.meta = await api('GET', '/api/report-builder/datasets');
+  const b = await rpBar(t);
+  const spec = { ...rbCopy(spec0), tenantId: rpUI.tenant || '' };
+  const RANGES = [['all', 'All time'], ['today', 'Today'], ['last7', 'Last 7 days'], ['last30', 'Last 30 days'], ['last90', 'Last 90 days'], ['this_month', 'This month'], ['last_month', 'Last month'], ['this_quarter', 'This quarter'], ['last_quarter', 'Last quarter'], ['this_year', 'This year'], ['last_year', 'Last year']];
+  rpUI.ranges = rpUI.ranges || {};
+  if (rpUI.ranges[name]) spec.range = { preset: rpUI.ranges[name] };
+  const rangeSel = h('select', { style: 'width:auto', onchange: (e) => { rpUI.ranges[name] = e.target.value; render(); } }, RANGES.map(([k, l]) => h('option', { value: k, selected: (spec.range?.preset || 'all') === k }, l)));
+  const out = h('div');
+  const run = { ...spec }; if (run.mode !== 'group') run.groupBy = []; else delete run.columns;
+  const r = await api('POST', '/api/report-builder/run', { spec: run, tz: rbTz() });
+  const csvBtn = h('button', { onclick: action(async () => {
+    const res = await fetch('/api/report-builder/csv', { method: 'POST', headers: { 'content-type': 'application/json', 'x-meshgate': '1' }, body: JSON.stringify({ spec: run, tz: rbTz(), name }) });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'export failed');
+    const url = URL.createObjectURL(await res.blob());
+    const a = h('a', { href: url, download: `${name}.csv` }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }) }, '⬇ Export CSV');
+  const customize = h('button', { title: 'Open this report in Custom reports to change columns, filters or grouping', onclick: () => { Object.assign(rbUI, { current: null, spec: rbCopy(spec), name, result: null }); go(`#/t/${t.id}/reports/custom`); } }, 'Customize…');
+  b.bar.append(rangeSel, h('span', { class: 'sub' }, `${r.rows.length.toLocaleString()} row${r.rows.length === 1 ? '' : 's'}`), h('span', { style: 'flex:1' }), customize, csvBtn,
+    reportPdfButton(out, name, [b.custName(), RANGES.find(([k]) => k === (spec.range?.preset || 'all'))?.[1]].join(' · ')));
+  main.append(b.bar, out);
+  const numIdx = r.columns.map((c, i) => [c, i]).filter(([c, i]) => i > 0 && ['number', 'money', 'percent', 'duration', 'bytes'].includes(c.type));
+  if (spec.mode === 'group' && spec.chart && r.rows.length && numIdx.length) out.append(h('div', { class: 'card' }, rbChart(r, numIdx[0][1], spec.chart)));
+  const num = (c) => ['number', 'money', 'percent', 'duration', 'bytes'].includes(c.type);
+  out.append(r.rows.length ? rpTable(r.columns.map((c) => c.label), r.rows.map((row) => row.map((v, i) => {
+    const c = r.columns[i];
+    return c.type === 'text' && v && /^[a-z]+(_[a-z]+)*$/.test(v) && /status|priority|kind|source|severity|type/i.test(c.key) ? titleCase(v) : rbFormat(v, c.type);
+  })), r.columns.map((c, i) => (num(c) ? i : -1)).filter((i) => i >= 0)) : h('div', { class: 'card empty' }, 'Nothing for these filters.'));
+  if (r.truncated) out.append(h('p', { class: 'sub' }, 'Only the first rows are shown: pick one customer or a shorter date range.'));
+}
+
+// Reports with their own page.
+const RP_OWN = {
+  async glance(main, t, name) {
+    const b = await rpBar(t);
+    const d = await api('GET', `/api/reports/glance?${b.q()}`);
+    const out = h('div');
+    b.bar.append(h('span', { style: 'flex:1' }), reportPdfButton(out, name, b.custName()));
+    main.append(b.bar, out);
+    out.append(h('h3', {}, 'Devices'), h('div', { class: 'stats' }, rpStat(d.customers, 'Customers'), rpStat(d.devices, 'Managed devices'), rpStat(d.online, 'Online', 'ok'), rpStat(d.offline, 'Offline', d.offline ? 'warn' : ''), rpStat(d.windows, 'Windows')),
+      h('h3', {}, 'Alerts and tickets'), h('div', { class: 'stats' }, rpStat(d.alerts.critical, 'Critical alerts', d.alerts.critical ? 'bad' : ''), rpStat(d.alerts.warning, 'Warnings', d.alerts.warning ? 'warn' : ''), rpStat(d.tickets.open, 'Open tickets'), rpStat(d.tickets.unassigned, 'Unassigned', d.tickets.unassigned ? 'warn' : ''), rpStat(`${d.tickets.new7} / ${d.tickets.resolved7}`, 'Opened / resolved, last 7 days')),
+      h('h3', {}, 'Patches and backups'), h('div', { class: 'stats' }, rpStat(d.patches.devicesMissing, 'Devices missing updates', d.patches.devicesMissing ? 'warn' : ''), rpStat(d.patches.devicesMissingSecurity, 'Missing security updates', d.patches.devicesMissingSecurity ? 'bad' : ''), rpStat(d.patches.rebootPending, 'Restart pending'), rpStat(d.backups.ok, 'Backups OK', 'ok'), rpStat(d.backups.failed, 'Backups failing', d.backups.failed ? 'bad' : '')),
+      h('h3', {}, 'Agent versions'), rpTable(['Version', 'Devices'], d.agents.map((a) => [a.v || 'unknown', String(a.c)]), [1]));
+  },
+  async ticketMetrics(main, t, name) {
+    const b = await rpBar(t, { dates: true });
+    const d = await api('GET', `/api/reports/ticket-metrics?${b.q()}`);
+    const out = h('div');
+    b.bar.append(h('span', { style: 'flex:1' }), reportPdfButton(out, name, [b.custName(), b.range].join(' · ')));
+    main.append(b.bar, out);
+    const hrs = (x) => (x == null ? '—' : x < 1 ? `${Math.round(x * 60)} min` : x < 48 ? `${x} h` : `${Math.round(x / 24 * 10) / 10} days`);
+    out.append(h('div', { class: 'stats' }, rpStat(d.created, 'Opened'), rpStat(d.resolved, 'Resolved', 'ok'), rpStat(d.stillOpen, 'Opened and still open', d.stillOpen ? 'warn' : ''), rpStat(d.backlog, 'Open now (all)'),
+      rpStat(hrs(d.firstResponse.avg), `Average first response (${d.firstResponse.answered} answered)`), rpStat(hrs(d.firstResponse.median), 'Median first response'), rpStat(hrs(d.resolution.avg), 'Average time to resolve'), rpStat(hrs(d.resolution.median), 'Median time to resolve')));
+    const days = Object.entries(d.byDay).sort();
+    if (days.length > 1) out.append(h('div', { class: 'card' }, h('h3', { style: 'margin-top:0' }, 'Tickets opened per day'), rbChart({ columns: [{ key: 'day', label: 'Day', type: 'day' }, { key: 'n', label: 'Tickets', type: 'number' }], rows: days }, 1, 'line')));
+    const list = (title, rows) => h('div', { class: 'card' }, h('h3', { style: 'margin-top:0' }, title), rows.length ? rpTable(['', 'Tickets'], rows.map(([k, n]) => [titleCase(k), String(n)]), [1]) : h('p', { class: 'muted small' }, 'None.'));
+    out.append(h('div', { class: 'grid2' }, list('By priority', d.byPriority), list('By source', d.bySource), list('By type', d.byType), list('By customer (top 15)', d.byCustomer)));
+  },
+  async techCompare(main, t, name) {
+    const b = await rpBar(t, { dates: true });
+    const d = await api('GET', `/api/reports/technicians?${b.q()}`);
+    const out = h('div');
+    b.bar.append(h('span', { style: 'flex:1' }), reportPdfButton(out, name, [b.custName(), b.range].join(' · ')));
+    main.append(b.bar, out);
+    out.append(rpTable(['Technician', 'Open now', 'Assigned (new)', 'Resolved', 'Avg hours to resolve', 'Replies', 'Hours logged', 'Billable hours', 'Billed'],
+      d.technicians.map((x) => [h('div', {}, h('b', {}, x.name), h('div', { class: 'sub' }, x.email)), String(x.open), String(x.assigned), String(x.resolved), x.avgResolveHours == null ? '' : String(x.avgResolveHours), String(x.replies), x.hours.toFixed(2), x.billableHours.toFixed(2), fmtMoney(x.billed)]),
+      [1, 2, 3, 4, 5, 6, 7, 8]));
+  },
+  async hardware(main, t, name) { return rpScanned(main, t, name, 'hardware', 'system', ['Customer', 'Device', 'Operating system', 'Vendor', 'Model', 'Serial #', 'BIOS', 'Processor', 'Memory', 'Disks', 'Details from'],
+    (r) => [r.customer, h('a', { href: `#/t/${r.tenantId}/device/${r.id}` }, r.name), r.os, r.vendor, r.model, r.serial ? h('span', { class: 'mono' }, r.serial) : '', r.bios, r.cpu, r.memGB ? `${r.memGB} GB` : '', r.disks, r.scannedAt ? ago(r.scannedAt) : h('span', { class: 'chip warn' }, 'not read yet')]); },
+  async msLicensing(main, t, name) { return rpScanned(main, t, name, 'mslicensing', 'system', ['Customer', 'Device', 'Windows', 'Edition', 'Activated', 'Channel', 'Windows key', 'Office', 'Office keys', 'Details from'],
+    (r) => [r.customer, h('a', { href: `#/t/${r.tenantId}/device/${r.id}` }, r.name), r.windows, r.edition, r.activated == null ? '' : r.activated ? h('span', { class: 'chip ok' }, 'Yes') : h('span', { class: 'chip bad' }, 'No'), r.channel, r.windowsKey ? h('span', { class: 'mono' }, r.windowsKey) : '', r.office, r.officeKeys, r.scannedAt ? ago(r.scannedAt) : h('span', { class: 'chip warn' }, 'not read yet')],
+    'Keys show their last 5 characters only.'); },
+  async software(main, t, name) {
+    const b = await rpBar(t);
+    const d = await api('GET', `/api/reports/software?${b.q()}`);
+    const out = h('div');
+    const q = h('input', { type: 'search', placeholder: 'Search programs', style: 'max-width:240px' });
+    b.bar.append(q, h('span', { class: 'sub' }, `${d.rows.length} programs · read on ${d.scanned} of ${d.total} computers`), h('span', { style: 'flex:1' }), rpScanBtn('software', b),
+      h('a', { class: 'btn', href: `/api/reports/software?${b.q({ format: 'csv' })}` }, '⬇ Export CSV'), reportPdfButton(out, name, b.custName()));
+    main.append(b.bar, out);
+    const draw = () => { const w = q.value.trim().toLowerCase(); out.replaceChildren(rpTable(['Program', 'Publisher', 'Computers', 'Versions', 'Customers'],
+      d.rows.filter((x) => !w || `${x.name} ${x.publisher}`.toLowerCase().includes(w)).slice(0, 1000).map((x) => [h('b', {}, x.name), x.publisher, String(x.devices), x.versions.join(', '), x.customers.join(', ')]), [2])); };
+    q.addEventListener('input', draw); draw();
+  },
+};
+function rpScanBtn(kind, b) {
+  return h('button', { title: 'Reads it again on every online computer (takes a minute or two)', onclick: action(async () => {
+    const r = await api('POST', '/api/reports/scan', { kind, tenantId: rpUI.tenant || undefined });
+    toast(`Reading ${kind === 'software' ? 'software' : 'system details'} on ${r.queued} computer${r.queued === 1 ? '' : 's'}: reload this report in a minute or two`);
+  }) }, '↻ Refresh from computers');
+}
+async function rpScanned(main, t, name, path, kind, head, row, note) {
+  const b = await rpBar(t);
+  const d = await api('GET', `/api/reports/${path}?${b.q()}`);
+  const out = h('div');
+  const missing = d.rows.filter((r) => !r.scannedAt).length;
+  b.bar.append(h('span', { class: 'sub' }, `${d.rows.length} computers${missing ? ` · ${missing} not read yet` : ''}`), h('span', { style: 'flex:1' }), rpScanBtn(kind, b),
+    h('a', { class: 'btn', href: `/api/reports/${path}?${b.q({ format: 'csv' })}` }, '⬇ Export CSV'), reportPdfButton(out, name, b.custName()));
+  main.append(b.bar, out);
+  if (note || missing) out.append(h('p', { class: 'muted small no-print' }, [note, missing ? 'Computers "not read yet" fill in after "Refresh from computers" (online ones), or when someone opens their Hardware tab.' : ''].filter(Boolean).join(' ')));
+  out.append(d.rows.length ? rpTable(head, d.rows.map(row)) : h('div', { class: 'card empty' }, 'No computers.'));
+}
+
+// The reports that were tabs before: same pages, one per report.
+async function legacyReport(main, t, tab, title) {
+  rpUI.tab = tab || 'inventory';
   const orgs = (await api('GET', '/api/provider/customers').catch(() => ({ customers: [] }))).customers;
   const all = [{ id: t.id, name: `${t.name} (your organization)` }, ...orgs];
   const today = new Date(), iso = (x) => x.toISOString().slice(0, 10);
   if (!rpUI.from) { rpUI.from = iso(new Date(today.getFullYear(), today.getMonth(), 1)); rpUI.to = iso(today); rpUI.month = iso(today).slice(0, 7); }
-  main.append(h('div', { class: 'no-print' }, header('Reports', 'Device inventory, patch and backup status, tickets and time, and a monthly summary to send to a customer.')));
-  const TABS = [['inventory', 'Device inventory'], ['health', 'Patch & backup status'], ['tickets', 'Tickets & time'], ['summary', 'Customer summary'], ...(isStaff() ? [['sales', 'Sales'], ['custom', 'Custom reports']] : [])];
-  main.append(h('div', { class: 'bk-tabs no-print', style: 'margin-bottom:14px' }, TABS.map(([k, l]) => h('button', { class: `bk-tab ${rpUI.tab === k ? 'on' : ''}`, onclick: () => { rpUI.tab = k; render(); } }, l))));
+  if (!title) main.append(h('div', { class: 'no-print' }, header('Reports', 'Device inventory, patch and backup status, tickets and time, and a monthly summary.')));
   if (rpUI.tab === 'custom') return customReportsTab(main, all);
   const cust = h('select', { style: 'width:auto' }, rpUI.tab !== 'summary' ? h('option', { value: '' }, 'All customers') : null, all.map((c) => h('option', { value: c.id, selected: c.id === rpUI.tenant }, c.name)));
   if (rpUI.tab === 'summary' && !rpUI.tenant) rpUI.tenant = orgs[0]?.id || t.id;
@@ -3903,7 +4068,7 @@ async function ticketsPage(main, t) {
     const b = (label, ic, fn, dis) => h('button', { class: 'tk-bbtn', disabled: dis, onclick: fn }, ic, ' ', label);
     bulk.replaceChildren(
       ...(tech ? [
-        b('Delete', '🗑', action(async () => { if (!confirm(`Delete ${sel.length} ticket${sel.length === 1 ? '' : 's'} and everything on ${sel.length === 1 ? 'it' : 'them'}? This cannot be undone.`)) return; await forSel(sel, (x) => api('DELETE', `/api/tickets/${x.id}`)); render(); }), !sel.length),
+        canEditCustomers() && b('Delete', '🗑', action(async () => { if (!confirm(`Delete ${sel.length} ticket${sel.length === 1 ? '' : 's'} and everything on ${sel.length === 1 ? 'it' : 'them'}? This cannot be undone.`)) return; await forSel(sel, (x) => api('DELETE', `/api/tickets/${x.id}`)); render(); }), !sel.length),
         b('Assign ticket', '👤', () => pickModal(`Assign ${sel.length} ticket(s)`, [['', 'Unassigned'], ...d.technicians.map((u) => [u.id, u.name || u.email])], (v) => forSel(sel, (x) => api('PATCH', `/api/tickets/${x.id}`, { assigneeId: v || null }))), !sel.length),
         b('Set status', '⇅', () => pickModal(`Set status of ${sel.length} ticket(s)`, Object.entries(T_STATUS), (v) => forSel(sel, (x) => api('PATCH', `/api/tickets/${x.id}`, { status: v }))), !sel.length),
         b('Set priority', '↕', () => pickModal(`Set priority of ${sel.length} ticket(s)`, ['urgent', 'high', 'normal', 'low'].map((k) => [k, T_PRIO[k]]), (v) => forSel(sel, (x) => api('PATCH', `/api/tickets/${x.id}`, { priority: v }))), !sel.length),
@@ -4382,7 +4547,7 @@ async function ticketPage(main, t) {
       k.assigneeId !== state.me.user.id ? menuItem('Assign to me', () => update({ assigneeId: state.me.user.id, status: k.status === 'open' ? 'in_progress' : k.status }, 'Assigned to you')()) : null,
       menuItem('Rename ticket', () => { const v = prompt('Ticket subject', k.subject); if (v && v.trim() && v !== k.subject) update({ subject: v.trim() })(); }),
       state.me.provider ? menuItem('Move to another customer', () => moveModal()) : null,
-      menuItem('Delete ticket', action(async () => { if (!confirm(`Delete ticket #${k.number}? This cannot be undone.`)) return; await api('DELETE', `/api/tickets/${id}`); toast('Ticket deleted'); go(`#/t/${t.id}/tickets`); }, err), 'danger')].filter(Boolean));
+      canEditCustomers() && menuItem('Delete ticket', action(async () => { if (!confirm(`Delete ticket #${k.number}? This cannot be undone.`)) return; await api('DELETE', `/api/tickets/${id}`); toast('Ticket deleted'); go(`#/t/${t.id}/tickets`); }, err), 'danger')].filter(Boolean));
     const manage = d.tech ? h('div', { class: 'tkp-manage' }, h('button', { onclick: (e) => { e.stopPropagation(); menu.style.display = menu.style.display === 'none' ? '' : 'none'; } }, '+ Manage ticket ⌄'), menu) : null;
     document.addEventListener('click', () => { menu.style.display = 'none'; }, { once: true });
     head.replaceChildren(
@@ -4926,9 +5091,9 @@ async function automationPage(main) {
       autoUI.tab === 'ticketrules' ? null : autoUI.tab === 'policies' ? h('button', { class: 'primary', onclick: () => policyModal(d, null) }, '+ New automation') : h('button', { class: 'primary', onclick: () => scriptModal(d, null) }, '+ New script'))));
   const old = d.devices.filter((x) => !x.capable && !x.disabled).length;
   if (old) main.append(h('div', { class: 'secret' }, `${old} device${old === 1 ? ' has' : 's have'} an agent older than ${d.minAgent}. Agents update themselves within a few minutes; scripts for them wait until then.`));
-  const TABS = [['scripts', `Scripts (${d.scripts.length})`], ['policies', `Automations (${d.policies.length})`], ['history', 'Run history'], ['ticketrules', 'Ticket rules']];
+  if (autoUI.tab === 'ticketrules') autoUI.tab = 'scripts'; // moved to Admin → Settings → Ticket automation rules
+  const TABS = [['scripts', `Scripts (${d.scripts.length})`], ['policies', `Automations (${d.policies.length})`], ['history', 'Run history']];
   main.append(h('div', { class: 'bk-tabs', style: 'margin-bottom:14px' }, TABS.map(([k, l]) => h('button', { class: `bk-tab ${autoUI.tab === k ? 'on' : ''}`, onclick: () => { autoUI.tab = k; if (k !== 'history') autoUI.batch = ''; render(); } }, l))));
-  if (autoUI.tab === 'ticketrules') return ticketRulesTab(main);
   if (autoUI.tab === 'scripts') {
     const q = h('input', { type: 'search', placeholder: 'Search scripts', value: autoUI.q, style: 'max-width:320px' });
     const cats = [...new Set(d.scripts.map((x) => x.category || 'Uncategorized'))].sort();
@@ -5548,7 +5713,7 @@ async function customerDetails(c, provId) {
         : h('p', { class: 'muted small' }, 'No contacts yet.')),
     h('div', {}, h('div', { class: 'cx-l' }, 'Notes'), p?.notes ? h('div', { class: 'cx-notes' }, mdView(p.notes)) : h('p', { class: 'muted small' }, 'No notes.'),
       h('div', { class: 'row', style: 'margin-top:12px' },
-        h('button', { class: 'sm', onclick: (e) => { e.stopPropagation(); profileModal(c, p); } }, '✎ Edit details'),
+        canEditCustomers() ? h('button', { class: 'sm', onclick: (e) => { e.stopPropagation(); profileModal(c, p); } }, '✎ Edit details') : null,
         h('button', { class: 'sm', onclick: (e) => { e.stopPropagation(); go(`#/t/${c.id}/overview`); } }, 'Open customer'))));
 }
 function profileModal(c, p = {}) {
@@ -5831,7 +5996,7 @@ async function settingsPage(main, t, admin) {
   if (staff && t.isProvider && isSysAdmin()) { await ticketStatusesCard(main); await autoTicketsCard(main); await memberRightsCard(main); }
   if (t.isProvider && isSysAdmin()) { await commanderCard(main); await portalCard(main); }
   if (staff && !t.isProvider) await emailDomainsCard(main, t);
-  if (!t.isProvider) await customerProfileCard(main, t, admin);
+  if (!t.isProvider) await customerProfileCard(main, t, admin && t.canEdit !== false);
   if (state.me.user.superadmin) {
     const e4 = h('div');
     const prov = state.me.provider;
@@ -8875,11 +9040,17 @@ async function commanderCard(main) {
 const invUI = { q: '', type: '', stock: false, sort: 'stock', dir: 'desc' };
 async function inventoryPage(main, t) {
   const base = `#/t/${t.id}/inventory`;
-  if (state.routeArg) return inventoryItemPage(main, t, state.routeArg, base);
+  const ro = !canEditCustomers(); // technicians see the inventory; System Administrators change it
+  if (state.routeArg) {
+    await inventoryItemPage(main, t, state.routeArg, base);
+    if (ro) for (const b of main.querySelectorAll('button')) b.remove();
+    return;
+  }
   const d = await api('GET', '/api/inventory');
   main.append(header('Inventory', 'Computers and parts you sell. Computers are kept one by one by serial number; parts and accessories by quantity.',
-    h('button', { onclick: () => { rpUI.tab = 'sales'; go(`#/t/${t.id}/reports`); } }, 'Sales report'),
-    h('button', { class: 'primary', onclick: () => invItemModal(d) }, '+ New item')));
+    h('button', { onclick: () => go(`#/t/${t.id}/reports/sales`) }, 'Sales report'),
+    ro ? null : h('button', { class: 'primary', onclick: () => invItemModal(d) }, '+ New item')));
+  if (ro) main.append(h('p', { class: 'muted small' }, 'You can look up what\'s in stock. A System Administrator adds stock, changes items and sells.'));
   const tot = d.totals;
   const stat = (n, l) => h('div', { class: 'stat' }, h('div', { class: 'n' }, n), h('div', { class: 'l' }, l));
   main.append(h('div', { class: 'stats' }, stat(tot.items, 'Items'), stat(tot.inStock, 'In stock'), stat(fmtMoney(tot.stockCost), 'Stock at purchase price'), stat(fmtMoney(tot.stockPrice), 'Stock at selling price'), stat(tot.soldThisMonth, 'Sold this month')));
@@ -8904,6 +9075,7 @@ async function inventoryPage(main, t) {
     const th = (k, l) => h('th', { class: 'sortable', onclick: () => { if (invUI.sort === k) invUI.dir = invUI.dir === 'desc' ? 'asc' : 'desc'; else { invUI.sort = k; invUI.dir = k === 'stock' || k === 'sold' ? 'desc' : 'asc'; } draw(); } },
       l, sk === k ? (invUI.dir === 'desc' ? ' ▾' : ' ▴') : '');
     const qtyCell = (i) => {
+      if (ro) return i.inStock ? h('b', {}, String(i.inStock)) : h('span', { class: 'chip warn' }, 'Out');
       if (i.tracking === 'serial') return i.inStock ? h('a', { href: `${base}/${i.id}`, title: 'Kept by serial number: add or remove units on the item page' }, h('b', {}, String(i.inStock))) : h('span', { class: 'chip warn' }, 'Out');
       const n = h('input', { type: 'number', step: 1, min: 0, value: i.inStock, class: `inv-qty ${i.inStock ? '' : 'out'}`, title: 'Type the number you have and press Enter', onclick: (e) => e.stopPropagation() });
       const save = action(async () => {
@@ -8929,7 +9101,7 @@ async function inventoryPage(main, t) {
         h('td', {}, i.cost != null ? fmtMoney(i.cost) : h('span', { class: 'sub' }, '—'), i.inStock && i.stockCost ? h('div', { class: 'sub' }, `${fmtMoney(i.stockCost)} on hand`) : null),
         h('td', {}, i.price != null ? fmtMoney(i.price) : h('span', { class: 'sub' }, '—')),
         h('td', { class: 'sub' }, i.sold ? `${i.sold}${i.lastSold ? ` · last ${fmtDay(i.lastSold)}` : ''}` : '—'),
-        h('td', { style: 'white-space:nowrap;text-align:right' },
+        ro ? h('td') : h('td', { style: 'white-space:nowrap;text-align:right' },
           h('button', { class: 'sm', onclick: () => invStockModal(i) }, '+ Stock'), ' ',
           h('button', { class: 'sm primary', disabled: !i.inStock, onclick: action(async () => invSellModal(i, d.customers)) }, 'Sell'), ' ',
           h('button', { class: 'sm', onclick: () => invItemModal(d, i) }, 'Edit'))))))));
@@ -9523,14 +9695,31 @@ async function devSystemTab(body, t, n, admin, tab) {
 
 
 // ---------- Ticket automation rules (Automation → Ticket rules) ----------
+// Conditions, grouped like Atera's: [label, kind, group].
 const TR_FIELDS = {
-  customer: ['Customer', 'list'], subject: ['Subject', 'text'], body: ['Description / reply text', 'text'], priority: ['Priority', 'priority'],
-  status: ['Status', 'status'], source: ['Came in by', 'source'], type: ['Type', 'type'], impact: ['Impact', 'impact'], group: ['Group', 'group'],
-  requester_email: ['Requester email', 'text'], requester_domain: ['Requester email domain', 'text'], device: ['Device name', 'text'], has_device: ['Has a device', 'bool'],
+  subject: ['Subject', 'text', 'Ticket field'], body: ['Description / reply text', 'text', 'Ticket field'], priority: ['Priority', 'priority', 'Ticket field'],
+  status: ['Status', 'status', 'Ticket field'], type: ['Type', 'type', 'Ticket field'], impact: ['Impact', 'impact', 'Ticket field'], source: ['Source (came in by)', 'source', 'Ticket field'],
+  technician: ['Technician', 'technician', 'Ticket field'], group: ['Technician group', 'group', 'Ticket field'], device: ['Device name', 'text', 'Ticket field'], has_device: ['Has a device', 'bool', 'Ticket field'],
+  customer: ['Customer', 'list', 'Customer and requester'], requester_name: ['Requester name', 'text', 'Customer and requester'], requester_email: ['Requester email', 'text', 'Customer and requester'], requester_domain: ['Requester email domain', 'text', 'Customer and requester'],
+  sbs_closed: ['SBS is closed today', 'bool', 'Time'], business_hours: ['During business hours', 'bool', 'Time'], weekday: ['Day of the week', 'days', 'Time'],
+  hours_since_update: ['Hours since last update', 'number', 'Time'], hours_open: ['Hours since created', 'number', 'Time'],
 };
-const TR_OPS = { text: [['contains', 'contains'], ['not_contains', 'does not contain'], ['is', 'is'], ['is_not', 'is not'], ['starts_with', 'starts with'], ['ends_with', 'ends with']], list: [['is', 'is any of'], ['is_not', 'is none of']], bool: [['is', 'is']], other: [['is', 'is'], ['is_not', 'is not']] };
-const TR_ACTIONS = { assign: 'Assign to technician', priority: 'Set priority', status: 'Set status', type: 'Set type', impact: 'Set impact', group: 'Set group', due_hours: 'Due within (hours)', note: 'Add an internal note' };
-const TR_TRIGGER = { created: 'A ticket is created', reply: 'A customer replies', both: 'Created or customer replies' };
+const trField = (c, k) => TR_FIELDS[k] || (k?.startsWith('cf_') ? [c.customFields?.find((f) => `cf_${f.id}` === k)?.label || 'Custom field', 'text', 'Custom fields'] : [k, 'text', '']);
+const TR_OPS = { text: [['contains', 'contains'], ['not_contains', 'does not contain'], ['is', 'equals'], ['is_not', 'not equals'], ['starts_with', 'starts with'], ['ends_with', 'ends with']], list: [['is', 'is any of'], ['is_not', 'is none of']], days: [['is', 'is any of'], ['is_not', 'is none of']], bool: [['is', 'is']], number: [['at_least', 'at least'], ['less_than', 'less than']], other: [['is', 'equals'], ['is_not', 'not equals']] };
+// Actions, grouped like Atera's: [label, group].
+const TR_ACTIONS = {
+  assign: ['Technician', 'Set field value'], group: ['Technician group', 'Set field value'], priority: ['Priority', 'Set field value'], status: ['Status', 'Set field value'],
+  type: ['Type', 'Set field value'], impact: ['Impact', 'Set field value'], due_hours: ['Due within (hours)', 'Set field value'],
+  email_requester: ['Send email to the requester', 'Send email'], email_technician: ['Send email to the technician', 'Send email'], email_group: ['Send email to all group members', 'Send email'], email_to: ['Send an email to…', 'Send email'],
+  forward: ['Forward the ticket to email', 'Other'], note: ['Add an internal note', 'Other'],
+};
+const TR_TRIGGER = { created: 'New ticket created', reply: 'Customer responded', both: 'New ticket created or customer responded', status: 'Ticket status changed', closed: 'Ticket closed or resolved', assigned: 'Technician assignment changed', group: 'Group assignment changed', time: 'Time-based (checked every 10 minutes)' };
+const TR_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const groupedOptions = (entries, selected) => {
+  const groups = new Map();
+  for (const [k, label, g] of entries) { if (!groups.has(g)) groups.set(g, []); groups.get(g).push(h('option', { value: k, selected: k === selected }, label)); }
+  return [...groups].map(([g, opts]) => (g ? h('optgroup', { label: g }, opts) : opts));
+};
 const TR_SOURCE = { web: 'Console', portal: 'Customer portal', alert: 'Alert', tray: 'Tray icon', email: 'Email' };
 const trWord = (x) => String(x).replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 
@@ -9542,25 +9731,40 @@ function trChoices(c, kind) {
   if (kind === 'impact') return c.impacts.map((x) => [x, trWord(x)]);
   if (kind === 'group') return c.groups.map((x) => [x, x]);
   if (kind === 'assign') return [['', 'Nobody (unassign)'], ...c.technicians.map((x) => [x.id, x.name])];
+  if (kind === 'technician') return [['none', 'Nobody (unassigned)'], ...c.technicians.map((x) => [x.id, x.name])];
+  if (['email_requester', 'email_technician', 'email_group', 'email_to'].includes(kind)) return (c.templates || []).map((x) => [x.id, x.name]);
   return [];
 }
 function trSummary(r, c) {
   const val = (cond) => {
-    const kind = TR_FIELDS[cond.field]?.[1];
+    const kind = trField(c, cond.field)[1];
     if (kind === 'list') return cond.value.map((id) => c.customers.find((x) => x.id === id)?.name || 'deleted customer').join(', ');
+    if (kind === 'days') return cond.value.map((d) => TR_DAYS[d]).join(', ');
     if (kind === 'bool') return cond.value ? 'yes' : 'no';
+    if (kind === 'number') return `${cond.value} h`;
     if (kind === 'text') return `"${cond.value}"`;
     return trChoices(c, kind).find(([k]) => k === cond.value)?.[1] || cond.value;
   };
-  const ops = (cond) => { const k = TR_FIELDS[cond.field]?.[1]; return (TR_OPS[k] || TR_OPS.other).find(([o]) => o === cond.op)?.[1] || cond.op; };
-  const when = r.conditions.length ? r.conditions.map((x) => `${TR_FIELDS[x.field]?.[0] || x.field} ${ops(x)} ${val(x)}`).join(r.match === 'any' ? ' or ' : ' and ') : 'Every ticket';
+  const ops = (cond) => { const k = trField(c, cond.field)[1]; return (TR_OPS[k] || TR_OPS.other).find(([o]) => o === cond.op)?.[1] || cond.op; };
+  const when = r.conditions.length ? r.conditions.map((x) => `${trField(c, x.field)[0]} ${ops(x)} ${val(x)}`).join(r.match === 'any' ? ' or ' : ' and ') : 'Every ticket';
+  const tpl = (id) => `"${(c.templates || []).find((x) => x.id === id)?.name || 'deleted template'}"`;
   const does = r.actions.map((a) => {
     if (a.type === 'note') return 'add a note';
     if (a.type === 'due_hours') return `due in ${a.value} h`;
+    if (a.type === 'forward') return `forward to ${a.to || a.value}`;
+    if (a.type === 'email_requester') return `email ${tpl(a.value)} to the requester`;
+    if (a.type === 'email_technician') return `email ${tpl(a.value)} to the technician`;
+    if (a.type === 'email_group') return `email ${tpl(a.value)} to the group`;
+    if (a.type === 'email_to') return `email ${tpl(a.value)} to ${a.to}`;
     const label = trChoices(c, a.type).find(([k]) => k === a.value)?.[1] || a.value;
-    return `${TR_ACTIONS[a.type].replace('Set ', '').replace('Assign to technician', 'assign to')} ${label}`.replace(/^priority/, 'priority').trim();
+    return `${(TR_ACTIONS[a.type]?.[0] || a.type).toLowerCase()}: ${label}`;
   }).join(', ');
   return { when, does };
+}
+
+async function ticketRulesPage(main) {
+  main.append(header('Ticket automation rules', 'Like Atera: when something happens to a ticket, rules that match set fields, send emails or forward it. Rules run top to bottom; one rule never triggers another.'));
+  return ticketRulesTab(main);
 }
 
 async function ticketRulesTab(main) {
@@ -9568,9 +9772,10 @@ async function ticketRulesTab(main) {
   try { d = await api('GET', '/api/ticket-rules'); } catch (e) { main.append(h('div', { class: 'err' }, e.message)); return; }
   const c = d.choices;
   main.append(h('div', { class: 'row', style: 'margin-bottom:10px;justify-content:space-between' },
-    h('div', { class: 'sub', style: 'max-width:760px' }, 'When a ticket is created, or a customer replies, each rule that matches sets things on the ticket: who it goes to, priority, status, type, group, due time, or a note for technicians. Rules run top to bottom; a rule can stop the ones below it. Beacon\'s automatic tickets are skipped unless a rule includes them.'),
+    h('div', { class: 'sub', style: 'max-width:760px' }, 'Each rule has a trigger, conditions and actions. A rule can stop the ones below it. Beacon\'s automatic tickets are skipped unless a rule includes them. ', h('a', { href: `#/t/${state.me.provider.id}/hours` }, 'Business hours and closed days'), ' · ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); tsUI.tab = 'email'; go(`#/t/${state.me.provider.id}/ticketsettings`); } }, 'Email templates')),
     d.canEdit ? h('button', { class: 'primary', onclick: () => ticketRuleModal(c, null) }, '+ New ticket rule') : null));
   if (!d.canEdit) main.append(h('div', { class: 'secret' }, 'Only a System Administrator can add or change ticket rules.'));
+  if (!c.emailOn && d.rules.some((r) => r.actions.some((a) => a.type.startsWith('email_') || a.type === 'forward'))) main.append(h('div', { class: 'secret' }, 'Ticket email is off (Admin → Settings → Email settings), so rules that send email can\'t send it yet.'));
   const move = (i, dir) => action(async () => {
     const ids = d.rules.map((r) => r.id); const j = i + dir; [ids[i], ids[j]] = [ids[j], ids[i]];
     await api('POST', '/api/ticket-rules/order', { ids }); render();
@@ -9581,7 +9786,7 @@ async function ticketRulesTab(main) {
       h('td', { class: 'sub' }, String(i + 1)),
       h('td', {}, d.canEdit ? h('button', { class: 'bk-namelink', onclick: () => ticketRuleModal(c, r) }, r.name) : r.name,
         r.stop ? h('div', { class: 'sub' }, 'Stops the rules below') : null, r.includeAuto ? h('div', { class: 'sub' }, 'Includes Beacon\'s tickets') : null),
-      h('td', { class: 'sub' }, TR_TRIGGER[r.trigger]),
+      h('td', { class: 'sub' }, TR_TRIGGER[r.trigger] || r.trigger),
       h('td', { style: 'max-width:320px' }, sm.when),
       h('td', { style: 'max-width:260px' }, sm.does),
       h('td', { class: 'sub' }, r.runs ? h('button', { class: 'linkbtn', onclick: () => ticketRuleLog(r) }, `${r.runs}× · ${ago(r.lastRunAt)}`) : 'never'),
@@ -9615,16 +9820,23 @@ function ticketRuleModal(c, r) {
   const preview = h('div', { class: 'sub', style: 'min-height:1.2em' });
 
   function condRow(x) {
-    const field = h('select', { style: 'width:auto' }, Object.entries(TR_FIELDS).map(([k, [l]]) => h('option', { value: k, selected: x.field === k }, l)));
+    const fieldEntries = [...Object.entries(TR_FIELDS).map(([k, [l, , g]]) => [k, l, g]), ...(c.customFields || []).map((f) => [`cf_${f.id}`, f.label, 'Custom fields'])];
+    const field = h('select', { class: 'tr-field' }, groupedOptions(fieldEntries, x.field));
     const op = h('select', { style: 'width:auto' });
     const valWrap = h('span', { style: 'flex:1;min-width:180px' });
     let getVal = () => '';
     const draw = (keep) => {
-      const kind = TR_FIELDS[field.value][1];
+      const kind = trField(c, field.value)[1];
       op.replaceChildren(...(TR_OPS[kind] || TR_OPS.other).map(([k, l]) => h('option', { value: k, selected: keep && x.op === k }, l)));
       if (kind === 'text') { const i = h('input', { type: 'text', value: keep ? x.value || '' : '', placeholder: 'text' }); valWrap.replaceChildren(i); getVal = () => i.value; }
+      else if (kind === 'number') { const i = h('input', { type: 'number', min: 0, step: 1, value: keep ? x.value ?? 24 : 24, style: 'width:110px' }); valWrap.replaceChildren(h('span', { class: 'row', style: 'gap:6px' }, i, 'hours')); getVal = () => Number(i.value); }
       else if (kind === 'bool') { const i = h('select', {}, h('option', { value: '1', selected: !keep || x.value }, 'Yes'), h('option', { value: '0', selected: keep && x.value === false }, 'No')); valWrap.replaceChildren(i); getVal = () => i.value === '1'; }
-      else if (kind === 'list') {
+      else if (kind === 'days') {
+        const picked = new Set(keep && Array.isArray(x.value) ? x.value : [1, 2, 3, 4, 5]);
+        const boxes = TR_DAYS.map((d, i) => { const b = h('input', { type: 'checkbox', checked: picked.has(i) }); return [i, h('label', { class: 'row', style: 'gap:4px;font-weight:normal' }, b, d), b]; });
+        valWrap.replaceChildren(h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' }, boxes.map((b) => b[1])));
+        getVal = () => boxes.filter((b) => b[2].checked).map((b) => b[0]);
+      } else if (kind === 'list') {
         const picked = new Set(keep && Array.isArray(x.value) ? x.value : []);
         const boxes = c.customers.map((cu) => { const b = h('input', { type: 'checkbox', checked: picked.has(cu.id) }); return [cu.id, h('label', { class: 'row', style: 'gap:6px;font-weight:normal' }, b, cu.name), b]; });
         valWrap.replaceChildren(h('div', { style: 'max-height:140px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:6px 8px' }, boxes.map((b) => b[1])));
@@ -9639,20 +9851,31 @@ function ticketRuleModal(c, r) {
     conds.push(item); condBox.append(row);
   }
   function actRow(a) {
-    const type = h('select', { style: 'width:auto' }, Object.entries(TR_ACTIONS).map(([k, l]) => h('option', { value: k, selected: a.type === k }, l)));
+    const type = h('select', { class: 'tr-field' }, groupedOptions(Object.entries(TR_ACTIONS).map(([k, [l, g]]) => [k, l, g]), a.type));
     const valWrap = h('span', { style: 'flex:1;min-width:180px' });
-    let getVal = () => '';
+    let getVal = () => ({});
+    const tplSelect = (keep) => {
+      const list = c.templates || [];
+      const sel = h('select', {}, list.length ? list.map((x) => h('option', { value: x.id, selected: keep && a.value === x.id }, x.name)) : h('option', { value: '' }, 'No templates yet'));
+      return [sel, h('div', { class: 'sub', style: 'margin-top:4px' }, list.length ? 'Template: ' : '', h('a', { href: '#', onclick: (e) => { e.preventDefault(); closeModal(); tsUI.tab = 'email'; go(`#/t/${state.me.provider.id}/ticketsettings`); } }, list.length ? 'edit or add templates' : 'Make a template first'))];
+    };
     const draw = (keep) => {
       const k = type.value;
-      if (k === 'note') { const i = h('textarea', { rows: 3, placeholder: 'Only technicians see this note. It is added by Beacon.' }, keep ? a.value || '' : ''); valWrap.replaceChildren(i); getVal = () => i.value; }
-      else if (k === 'due_hours') { const i = h('input', { type: 'number', min: 1, max: 2160, value: keep ? a.value || 4 : 4, style: 'width:110px' }); valWrap.replaceChildren(i); getVal = () => Number(i.value); }
-      else { const i = h('select', {}, trChoices(c, k).map(([v, l]) => h('option', { value: v, selected: keep && a.value === v }, l))); valWrap.replaceChildren(i); getVal = () => i.value; }
+      if (k === 'note') { const i = h('textarea', { rows: 3, placeholder: 'Only technicians see this note. It is added by Beacon.' }, keep ? a.value || '' : ''); valWrap.replaceChildren(i); getVal = () => ({ value: i.value }); }
+      else if (k === 'due_hours') { const i = h('input', { type: 'number', min: 1, max: 2160, value: keep ? a.value || 4 : 4, style: 'width:110px' }); valWrap.replaceChildren(i); getVal = () => ({ value: Number(i.value) }); }
+      else if (k === 'forward') { const i = h('input', { type: 'email', value: keep ? a.to || a.value || '' : '', placeholder: 'e.g. dispatch@sbsva.com' }); valWrap.replaceChildren(i); getVal = () => ({ value: i.value, to: i.value }); }
+      else if (k === 'email_to') {
+        const [sel, hint] = tplSelect(keep);
+        const to = h('input', { type: 'text', value: keep ? a.to || '' : '', placeholder: 'Email address(es), separated by commas' });
+        valWrap.replaceChildren(h('div', { class: 'stack', style: 'gap:6px' }, to, sel, hint)); getVal = () => ({ value: sel.value, to: to.value });
+      } else if (k.startsWith('email_')) { const [sel, hint] = tplSelect(keep); valWrap.replaceChildren(h('div', {}, sel, hint)); getVal = () => ({ value: sel.value }); }
+      else { const i = h('select', {}, trChoices(c, k).map(([v, l]) => h('option', { value: v, selected: keep && a.value === v }, l))); valWrap.replaceChildren(i); getVal = () => ({ value: i.value }); }
     };
     draw(true);
     type.addEventListener('change', () => draw(false));
     const row = h('div', { class: 'row', style: 'align-items:flex-start;gap:6px' }, type, valWrap,
       h('button', { class: 'sm', title: 'Remove', onclick: () => { acts.splice(acts.indexOf(item), 1); row.remove(); } }, '✕'));
-    const item = { read: () => ({ type: type.value, value: getVal() }) };
+    const item = { read: () => ({ type: type.value, ...getVal() }) };
     acts.push(item); actBox.append(row);
   }
   (r?.conditions || [{ field: 'subject', op: 'contains', value: '' }]).forEach(condRow);
@@ -9668,7 +9891,8 @@ function ticketRuleModal(c, r) {
   modal.addEventListener('close', () => modal.classList.remove('wide'), { once: true });
   openModal(r ? 'Edit ticket rule' : 'New ticket rule', h('div', {},
     h('label', {}, 'Rule name', name),
-    h('label', {}, 'Runs when', trigger),
+    h('label', {}, 'Trigger', trigger),
+    h('div', { class: 'sub', style: 'margin:-4px 0 6px' }, 'Time-based rules check open tickets every 10 minutes and act on each ticket once (again only after someone changes it). Use them with "Hours since last update" or "Hours since created".'),
     h('h4', { style: 'margin:14px 0 6px' }, 'If the ticket matches ', match, ' of these'),
     h('div', { class: 'sub', style: 'margin-bottom:6px' }, 'No conditions means every ticket.'),
     condBox, h('button', { class: 'sm', style: 'margin-top:6px', onclick: () => condRow({ field: 'subject', op: 'contains', value: '' }) }, '+ Condition'),
@@ -9686,73 +9910,203 @@ function ticketRuleModal(c, r) {
 }
 
 
+// A customer's own sign-in takes that customer's color (Customers → Edit → Color): buttons, links, the banner and the menu.
+function portalTheme(hex) {
+  const root = document.documentElement.style;
+  const keys = ['--accent', '--accent-soft', '--portal-dark', '--side'];
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+  if (!m) { for (const k of keys) root.removeProperty(k); return; }
+  const rgb = [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16));
+  const mix = (c, w, t) => `#${c.map((x, i) => Math.round(x * (1 - t) + w[i] * t).toString(16).padStart(2, '0')).join('')}`;
+  const lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+  const accent = lum > 0.55 ? mix(rgb, [0, 0, 0], 0.45) : lum > 0.42 ? mix(rgb, [0, 0, 0], 0.25) : mix(rgb, [0, 0, 0], 0); // dark enough for white text
+  const a = [1, 3, 5].map((i) => parseInt(accent.slice(i, i + 2), 16));
+  root.setProperty('--accent', accent);
+  root.setProperty('--accent-soft', mix(a, [255, 255, 255], 0.88));
+  root.setProperty('--portal-dark', mix(a, [10, 18, 32], 0.55));
+  root.setProperty('--side', mix(a, [10, 18, 32], 0.78));
+}
+
+// Admin → Templates → Email templates: your own, which ticket automation rules send.
+async function customTemplatesCard(main) {
+  const d = await api('GET', '/api/email/custom-templates').catch(() => null);
+  if (!d) return;
+  const card = h('div', { class: 'card', style: 'max-width:920px' }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('h2', { style: 'margin:0' }, 'Your templates'),
+    d.canEdit ? h('button', { class: 'primary sm', onclick: () => customTemplateModal(d) }, '+ New template') : null),
+  h('p', { class: 'muted small' }, 'Emails that ticket automation rules send: for example "We\'re closed today" to the requester, or "New urgent ticket" to a group. ', !d.configured ? h('b', {}, 'Ticket email is off, so nothing is sent yet.') : ''),
+  d.templates.length ? h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Subject', 'Signature', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, d.templates.map((x) => h('tr', {},
+      h('td', {}, d.canEdit ? h('button', { class: 'bk-namelink', onclick: () => customTemplateModal(d, x) }, x.name) : x.name),
+      h('td', { class: 'sub' }, x.subject), h('td', { class: 'sub' }, x.toCustomer ? 'Yes (to customers)' : 'No (to staff)'),
+      h('td', { style: 'text-align:right' }, d.canEdit ? h('button', { class: 'sm', onclick: () => customTemplateModal(d, x) }, 'Edit') : null))))))
+    : h('div', { class: 'empty' }, 'No templates yet.'));
+  main.append(card);
+}
+function customTemplateModal(d, x) {
+  const err = h('div');
+  const name = h('input', { type: 'text', value: x?.name || '', placeholder: 'e.g. New urgent ticket' });
+  const subject = h('input', { type: 'text', value: x?.subject || 'Re: [#{number}] {subject}' });
+  const body = h('textarea', { rows: 9 }, x?.body || 'Hello {requester_first},\n\n');
+  const toCustomer = h('input', { type: 'checkbox', checked: x ? x.toCustomer : true });
+  openModal(x ? `Edit template: ${x.name}` : 'New email template', err,
+    h('div', { class: 'field' }, h('label', {}, 'Name'), name),
+    h('div', { class: 'field' }, h('label', {}, 'Subject'), subject, h('div', { class: 'hint' }, '[#{number}] is added if you leave it out: it is how replies find their ticket.')),
+    h('div', { class: 'field' }, h('label', {}, 'Message'), body, h('div', { class: 'hint' }, `Filled in for each ticket: ${d.vars.map((v) => `{${v}}`).join(' ')}`)),
+    h('label', { class: 'check' }, toCustomer, h('span', {}, 'For customers: add the signature and the customer portal link')),
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-top:14px' },
+      x ? h('button', { class: 'danger', onclick: action(async () => { if (!confirm(`Delete the template "${x.name}"?`)) return; await api('DELETE', `/api/email/custom-templates/${x.id}`); closeModal(); toast('Template deleted'); render(); }, err) }, 'Delete') : h('span'),
+      h('div', { class: 'row' }, h('button', { onclick: closeModal }, 'Cancel'),
+        h('button', { class: 'primary', onclick: action(async () => {
+          const b = { name: name.value, subject: subject.value, body: body.value, toCustomer: toCustomer.checked };
+          await api(x ? 'PATCH' : 'POST', x ? `/api/email/custom-templates/${x.id}` : '/api/email/custom-templates', b); closeModal(); toast('Template saved'); render();
+        }, err) }, x ? 'Save' : 'Add template'))));
+  setTimeout(() => name.focus(), 0);
+}
+
+// Admin → Business → Business hours: when SBS is open, and the days it's closed (holidays).
+async function businessHoursPage(main) {
+  const d = await api('GET', '/api/business-hours');
+  const err = h('div');
+  main.append(header('Business hours', 'When SBS is open, and the days you\'re closed. Ticket automation rules can check "SBS is closed today" and "During business hours" (for example: email the customer that you\'ll reply on the next business day). SLA clocks keep their own hours, set in each SLA.'));
+  const now = d.now;
+  main.append(h('p', { class: 'small' }, 'Right now: ', now.sbs_closed ? h('span', { class: 'chip warn' }, 'Closed today') : now.business_hours ? h('span', { class: 'chip ok' }, 'Open') : h('span', { class: 'chip' }, 'Outside business hours')));
+  const zones = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch { return ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'UTC']; } })();
+  const tz = h('select', { disabled: !d.canEdit }, zones.map((z) => h('option', { value: z, selected: z === d.tz }, z)));
+  const dayBoxes = TR_DAYS.map((l, i) => { const b = h('input', { type: 'checkbox', checked: d.days.includes(i), disabled: !d.canEdit }); return [i, b, h('label', { class: 'row', style: 'gap:4px;font-weight:normal' }, b, l)]; });
+  const start = h('input', { type: 'time', value: d.start, disabled: !d.canEdit, style: 'width:auto' });
+  const end = h('input', { type: 'time', value: d.end, disabled: !d.canEdit, style: 'width:auto' });
+  let closed = d.closed.map((c) => ({ ...c }));
+  const list = h('div');
+  const drawClosed = () => list.replaceChildren(closed.length ? h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Date', 'Name', ''].map((x) => h('th', {}, x)))),
+    h('tbody', {}, closed.map((c, i) => h('tr', {},
+      h('td', {}, new Date(`${c.date}T12:00:00`).toLocaleDateString([], { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' }), c.date < new Date().toISOString().slice(0, 10) ? h('span', { class: 'sub' }, ' (past)') : null),
+      h('td', {}, c.name || h('span', { class: 'sub' }, '—')),
+      h('td', { style: 'text-align:right' }, d.canEdit ? h('button', { class: 'sm', onclick: () => { closed.splice(i, 1); drawClosed(); } }, 'Remove') : null))))))
+    : h('p', { class: 'muted small' }, 'No closed days yet.'));
+  drawClosed();
+  const nd = h('input', { type: 'date', style: 'width:auto' }), nn = h('input', { type: 'text', placeholder: 'e.g. Christmas Day', style: 'max-width:260px' });
+  const US = (y) => {
+    const nth = (m, wd, n) => { const d0 = new Date(Date.UTC(y, m, 1)); const off = (wd - d0.getUTCDay() + 7) % 7; return new Date(Date.UTC(y, m, 1 + off + 7 * (n - 1))); };
+    const last = (m, wd) => { const d0 = new Date(Date.UTC(y, m + 1, 0)); return new Date(Date.UTC(y, m, d0.getUTCDate() - ((d0.getUTCDay() - wd + 7) % 7))); };
+    const iso = (x) => x.toISOString().slice(0, 10);
+    return [[`${y}-01-01`, 'New Year\'s Day'], [iso(last(4, 1)), 'Memorial Day'], [`${y}-07-04`, 'Independence Day'], [iso(nth(8, 1, 1)), 'Labor Day'], [iso(nth(10, 4, 4)), 'Thanksgiving'], [iso(new Date(Date.UTC(y, 10, nth(10, 4, 4).getUTCDate() + 1))), 'Day after Thanksgiving'], [`${y}-12-24`, 'Christmas Eve'], [`${y}-12-25`, 'Christmas Day']];
+  };
+  const year = new Date().getFullYear();
+  main.append(h('div', { class: 'card', style: 'max-width:820px' }, h('h2', {}, 'Open hours'), err,
+    h('div', { class: 'field', style: 'max-width:360px' }, h('label', {}, 'Time zone'), tz),
+    h('div', { class: 'field' }, h('label', {}, 'Open on'), h('div', { class: 'row', style: 'gap:12px;flex-wrap:wrap' }, dayBoxes.map((b) => b[2]))),
+    h('div', { class: 'field' }, h('label', {}, 'Hours'), h('div', { class: 'row', style: 'gap:8px' }, start, 'to', end))),
+  h('div', { class: 'card', style: 'max-width:820px' }, h('h2', {}, 'Closed days'),
+    h('p', { class: 'muted small' }, 'Holidays and other days SBS is closed. On these days "SBS is closed today" is Yes all day.'),
+    list,
+    d.canEdit ? h('div', { class: 'row', style: 'gap:8px;margin-top:10px;flex-wrap:wrap' }, nd, nn, h('button', { onclick: () => {
+      if (!nd.value) return toast('Pick a date');
+      closed = [...closed.filter((c) => c.date !== nd.value), { date: nd.value, name: nn.value.trim() }].sort((a, b) => a.date.localeCompare(b.date));
+      nd.value = ''; nn.value = ''; drawClosed();
+    } }, '+ Add day'),
+    h('button', { onclick: () => { for (const [date, name] of [...US(year), ...US(year + 1)]) if (date >= new Date().toISOString().slice(0, 10) && !closed.some((c) => c.date === date)) closed.push({ date, name }); closed.sort((a, b) => a.date.localeCompare(b.date)); drawClosed(); toast('US holidays added: remove any you work'); } }, `+ US holidays (${year}–${year + 1})`)) : null),
+  d.canEdit ? h('button', { class: 'primary', onclick: action(async () => {
+    await api('PUT', '/api/business-hours', { tz: tz.value, days: dayBoxes.filter((b) => b[1].checked).map((b) => b[0]), start: start.value, end: end.value, closed });
+    toast('Business hours saved'); render();
+  }, err) }, 'Save') : h('div', { class: 'secret' }, 'Only a System Administrator can change business hours.'));
+}
+
 // ---------- Admin: every setting in one place, grouped like Atera's Admin ----------
 // Each item opens the Beacon screen that does it; items not built yet say so.
 const adminUI = { q: '', group: '' };
 function adminGroups() {
-  const prov = state.me.provider.id;
   const sys = isSysAdmin();
   const P = (page, card, tab) => ({ page, card, tab });
   const soon = (note) => ({ soon: note || 'Coming soon' });
+  // The groups and their order follow SBS's Admin navigation (like Atera's Admin menu).
   return [
-    ['account', 'My account', 'user', [
+    ['account', 'My Account', 'user', [
       ['Change password', 'Your sign-in password.', { fn: () => passwordModal() }],
       ['Two-step sign-in', 'A code from your phone after your password.', { fn: action(mfaModal) }],
     ]],
-    ['users', 'Users and security', 'lock', [
-      ['Technicians', 'SBS staff: add, remove, set their role.', sys ? P('users') : null],
-      ['Technician groups', 'Groups with members: unassigned tickets in a group tell its members.', P('ticketsettings', null, 'groups')],
-      ['Access roles', 'Your own roles, like "Tier 1: tickets and remote, no scripts".', soon('Planned')],
-      ['Security and authentication', 'Two-step sign-in, lockout after wrong passwords, how long a sign-in lasts.', sys ? P('signin') : null],
-      ['Audit log', 'Who did what, and when.', P('audit')],
-    ]],
-    ['monitoring', 'Monitoring and automation', 'patch', [
-      ['Patch management', 'Patch profiles: what installs, where and when.', P('patches')],
-      ['IT automation', 'Scheduled scripts and "when this alert opens, run that".', P('automation', null, 'policies')],
-      ['Scripts', 'Your script library.', P('automation', null, 'scripts')],
-      ['Thresholds', 'CPU, memory, disk, temperature and offline limits: the defaults, and customers with their own.', P('configpolicies')],
+    ['monitoring', 'Monitoring & Automation', 'patch', [
       ['Alert settings', 'Who hears about each kind of alert: the bell, email; and which make tickets.', P('alertsettings')],
       ['Configuration policies', 'What applies to each customer: alert rules, remote access, patch profile, automations.', P('configpolicies')],
-      ['Software management', 'Programs and bundles to install.', P('software')],
       ['Event log scans', 'Search Windows event logs on a schedule.', P('eventscan')],
+      ['IT automation', 'Scheduled scripts and "when this alert opens, run that".', P('automation', null, 'policies')],
       ['Network Discovery alerts', 'Who hears about new devices on a network.', soon('Planned')],
-      ['SNMP templates', 'Printer, switch and firewall values to watch.', soon('Later')],
-      ['Remote access settings', 'Ask the user first or unattended; who may take control.', sys ? P('remotesettings') : null],
-      ['Auth keys', 'Keys for installing the agent.', P('keys')],
+      ['Patch management', 'Patch profiles: what installs, where and when.', P('patches')],
+      ['Thresholds', 'CPU, memory, disk, temperature and offline limits: the defaults, and customers with their own.', P('configpolicies')],
     ]],
-    ['ticketing', 'Support and ticketing', 'tickets', [
-      ['Email settings', 'Ticket email in and out (Postmark).', sys ? P('settings', 'Ticket email') : null],
-      ['Ticket automation rules', 'When a ticket matches, assign it, set priority or status, add a note.', P('automation', null, 'ticketrules')],
-      ['Ticket settings', 'Default priority, auto-close, statuses, what customer Members may do.', P('ticketsettings', null, 'general')],
-      ['Ticket forms', 'Forms like "New employee setup" for customers and technicians.', P('ticketforms')],
-      ['Email templates', 'The wording, logo and signature of ticket emails.', sys ? P('ticketsettings', null, 'email') : null],
+    ['software', 'Software & Tools', 'download', [
+      ['Scripts', 'Your script library; run one now or on a schedule.', P('automation', null, 'scripts')],
+      ['Software management', 'Programs and bundles to install.', P('software')],
+    ]],
+    ['templates', 'Templates', 'doc', [
+      ['Email templates', 'The wording, logo and signature of ticket emails, and your own templates for rules.', sys ? P('ticketsettings', null, 'email') : null],
       ['Quick Reply templates', 'Saved replies to drop into a ticket.', P('ticketsettings', null, 'quick')],
-      ['Calendar integration', 'Your tickets with a due time in your Microsoft 365 / Outlook calendar.', { fn: action(calendarModal) }],
-      ['WhatsApp settings', 'Tickets by WhatsApp.', soon('Later')],
+      ['SNMP templates', 'Printer, switch and firewall values to watch.', soon('Later')],
     ]],
-    ['customers', 'Customer service', 'customers', [
-      ['Customer portal', 'What customers see when they sign in: welcome, phone, email, hours.', sys ? P('settings', 'Customer portal') : null],
+    ['users', 'Users & Security', 'lock', [
+      ['Access roles', 'Your own roles, like "Tier 1: tickets and remote, no scripts".', soon('Planned')],
+      ['Audit log', 'Who did what, and when.', P('audit')],
+      ['Security and authentication', 'Two-step sign-in, lockout after wrong passwords, how long a sign-in lasts.', sys ? P('signin') : null],
+      ['Technicians', 'SBS staff: add, remove, set their role.', sys ? P('users') : null],
+      ['Technician groups', 'Groups with members: unassigned tickets in a group tell its members.', P('ticketsettings', null, 'groups')],
+    ]],
+    ['customers', 'Customers', 'customers', [
+      ['Contract expiration', 'Reminders before a contract ends.', sys ? P('contracts') : null],
+      ['Contracts', 'Customer contracts and what they include.', sys ? P('contracts') : null],
+      ['Customer portal', 'What customers see when they sign in, and the portal\'s address.', sys ? P('settings', 'Customer portal') : null],
+      ['Service Level Agreements', 'Response and fix times.', sys ? P('contracts') : null],
       ['White label', 'Your logo and colors on the portal and emails.', soon('Planned')],
     ]],
-    ['data', 'Data management', 'box', [
-      ['Custom fields', 'Your own fields on customers, devices, contacts and tickets.', P('customfields')],
+    ['settings', 'Settings', 'admin', [
+      ['Auth keys', 'Keys for installing the agent.', P('keys')],
+      ['Email settings', 'Ticket email in and out (Postmark).', sys ? P('settings', 'Ticket email') : null],
+      ['General settings', 'Backup storage, AI assistant, the provider organization and other platform settings.', sys ? P('settings') : null],
+      ['Remote access settings', 'Ask the user first or unattended; who may take control.', sys ? P('remotesettings') : null],
+      ['Ticket automation rules', 'When a ticket is created, changes or waits too long: assign it, set fields, send an email, forward it.', P('ticketrules')],
+      ['Ticket forms', 'Forms like "New employee setup" for customers and technicians.', P('ticketforms')],
+      ['Ticket settings', 'Default priority, auto-close, statuses, what customer Members may do.', P('ticketsettings', null, 'general')],
+      ['WhatsApp settings', 'Tickets by WhatsApp.', soon('Later')],
+    ]],
+    ['business', 'Business', 'reports', [
+      ['Accounting (billing)', 'Monthly billing per customer.', sys ? P('billing') : null],
+      ['Business hours', 'SBS\'s open hours and closed days (holidays), used by ticket automation rules.', P('hours')],
+      ['Contract rates', 'Labor rates and service prices.', sys ? P('billing') : null],
+      ['Inventory', 'Computers and parts you keep in stock and sell.', P('inventory')],
+      ['Products and expenses', 'Parts, services and expenses to add to tickets and bill.', P('products')],
+      ['Taxes', 'Sales tax rate, exempt customers, whether services are taxed.', sys ? P('billing', 'Sales tax') : null],
+    ]],
+    ['custom', 'Custom', 'box', [
       ['Custom assets', 'Asset types and their fields.', P('assets')],
+      ['Custom fields', 'Your own fields on customers, devices, contacts and tickets.', P('customfields')],
+    ]],
+    ['apps', 'Apps', 'network', [
       ['API', 'Keys for other tools to read SBS Beacon or open tickets.', sys ? P('apikeys') : null],
+      ['Calendar integration', 'Your tickets with a due time in your Microsoft 365 / Outlook calendar.', { fn: action(calendarModal) }],
       ['Import data', 'Bring customers, contacts, devices and tickets over from Atera.', sys ? P('atera') : null],
       ['Integrations', 'Backup storage (Backblaze), AI assistant, Webroot.', sys ? P('settings', 'Backup storage') : null],
     ]],
-    ['business', 'Business administration', 'reports', [
-      ['Contracts', 'Customer contracts and what they include.', sys ? P('contracts') : null],
-      ['Service Level Agreements', 'Response and fix times.', sys ? P('contracts') : null],
-      ['Business hours', 'Set in each SLA.', sys ? P('contracts') : null],
-      ['Accounting', 'Monthly billing per customer.', sys ? P('billing') : null],
-      ['Products and expenses', 'Parts, services and expenses to add to tickets and bill.', P('products')],
-      ['Inventory', 'Computers and parts you keep in stock and sell.', P('inventory')],
-      ['Contract rates', 'Labor rates and service prices.', sys ? P('billing') : null],
-      ['Contract expiration', 'Reminders before a contract ends.', sys ? P('contracts') : null],
-      ['Taxes', 'Sales tax rate, exempt customers, whether services are taxed.', sys ? P('billing', 'Sales tax') : null],
-    ]],
   ].map(([key, label, ic, items]) => ({ key, label, ic, items: items.map(([name, desc, to]) => ({ name, desc, to })).filter((x) => x.to) }));
+}
+// Pages that belong to Admin (in SBS's own organization): they show the Admin menu bar, and technicians don't open them.
+const ADMIN_PAGES = new Set(['admin', 'ticketrules', 'hours', 'apikeys', 'customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'signin', 'ticketsettings', 'users', 'billing', 'contracts', 'keys', 'audit', 'settings', 'atera', 'automation', 'eventscan', 'software']);
+// The Admin menu bar: each group opens a list of its settings.
+function adminBar(page) {
+  const groups = adminGroups();
+  const tabOf = (to) => (to.page === 'automation' ? autoUI.tab : to.page === 'ticketsettings' ? tsUI.tab : null);
+  const isHere = (it) => it.to.page === page && (!it.to.tab || it.to.tab === tabOf(it.to)) && !it.to.card;
+  const cur = page === 'admin' ? groups.find((g) => g.key === adminUI.group) : groups.find((g) => g.items.some(isHere)) || groups.find((g) => g.items.some((it) => it.to.page === page));
+  const close = () => { for (const m of bar.querySelectorAll('.admbar-menu')) m.style.display = 'none'; for (const b of bar.querySelectorAll('.admbar-btn')) b.classList.remove('open'); };
+  const bar = h('nav', { class: 'admbar' },
+    h('a', { href: `#/t/${state.me.provider.id}/admin`, class: `admbar-home ${page === 'admin' && !adminUI.group ? 'on' : ''}`, onclick: () => { adminUI.group = ''; adminUI.q = ''; } }, 'Admin'),
+    groups.map((g) => {
+      const menu = h('div', { class: 'admbar-menu', style: 'display:none' }, g.items.map((it) => h(it.to.soon ? 'div' : 'button', {
+        type: 'button', class: `admbar-item ${it.to.soon ? 'soon' : ''} ${isHere(it) ? 'on' : ''}`, onclick: it.to.soon ? null : () => { close(); adminOpen(it); },
+      }, h('span', {}, it.name), it.to.soon ? h('span', { class: 'chip' }, it.to.soon) : null)));
+      const btn = h('button', { type: 'button', class: `admbar-btn ${cur === g ? 'on' : ''}`, onclick: (e) => { e.stopPropagation(); const open = menu.style.display === 'none'; close(); if (open) { menu.style.display = ''; btn.classList.add('open'); } } },
+        g.label, h('span', { class: 'admbar-caret' }, '▾'));
+      return h('div', { class: 'admbar-grp' }, btn, menu);
+    }));
+  document.addEventListener('click', (e) => { if (!bar.contains(e.target)) close(); });
+  return bar;
 }
 function adminOpen(it) {
   const to = it.to;
@@ -9765,24 +10119,22 @@ function adminOpen(it) {
 }
 async function adminHomePage(main) {
   const groups = adminGroups();
-  main.append(header('Admin', 'Every setting in one place. Items marked "Coming soon" or "Planned" aren\'t built yet.'));
-  const q = h('input', { type: 'search', placeholder: 'Search settings', value: adminUI.q, style: 'margin-bottom:10px' });
-  const left = h('div', { class: 'adm-menu' });
-  const right = h('div', { class: 'adm-body' });
+  main.append(header('Admin', 'Every setting in one place. Pick a group in the bar above, or search. Items marked "Coming soon" or "Planned" aren\'t built yet.'));
+  const q = h('input', { type: 'search', placeholder: 'Search settings', value: adminUI.q, style: 'max-width:420px;margin-bottom:14px' });
+  const body = h('div', { class: 'adm-body' });
   const draw = () => {
     const words = adminUI.q.toLowerCase().split(/\s+/).filter(Boolean);
     const hit = (it, g) => words.every((w) => `${it.name} ${it.desc} ${g.label}`.toLowerCase().includes(w));
     const shown = groups.map((g) => ({ ...g, items: g.items.filter((it) => hit(it, g)) })).filter((g) => g.items.length && (words.length || !adminUI.group || adminUI.group === g.key));
-    left.replaceChildren(...groups.map((g) => h('button', { type: 'button', class: `adm-grp ${adminUI.group === g.key && !words.length ? 'on' : ''}`, onclick: () => { adminUI.group = adminUI.group === g.key ? '' : g.key; adminUI.q = ''; q.value = ''; draw(); } },
-      icon(g.ic), h('span', {}, g.label), h('span', { class: 'sub' }, String(g.items.filter((x) => !x.to.soon).length)))));
-    right.replaceChildren(...(shown.length ? shown.map((g) => h('div', { class: 'card adm-card' }, h('h2', {}, g.label),
+    body.replaceChildren(...(shown.length ? shown.map((g) => h('div', { class: 'card adm-card' }, h('h2', {}, g.label),
       h('div', { class: 'adm-items' }, g.items.map((it) => h(it.to.soon ? 'div' : 'button', { type: 'button', class: `adm-item ${it.to.soon ? 'soon' : ''}`, onclick: it.to.soon ? null : () => adminOpen(it) },
         h('div', { class: 'adm-name' }, it.name, it.to.soon ? h('span', { class: 'chip' }, it.to.soon) : null),
         h('div', { class: 'sub' }, it.desc)))))) : [h('div', { class: 'empty' }, 'No settings match.')]));
   };
   q.addEventListener('input', () => { adminUI.q = q.value; draw(); });
   draw();
-  main.append(h('div', { class: 'adm-wrap' }, h('div', {}, q, left), right));
+  main.append(q, body);
+  if (adminUI.group) { const g = groups.find((x) => x.key === adminUI.group); if (g) main.append(h('p', { class: 'small' }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); adminUI.group = ''; render(); } }, '← All groups'))); }
   q.focus();
 }
 
@@ -9949,6 +10301,7 @@ async function tsQuick(main) {
       : h('div', { class: 'empty' }, 'No quick replies yet.')));
 }
 async function tsEmail(main) {
+  await customTemplatesCard(main);
   const d = await api('GET', '/api/platform/email/templates');
   const t = structuredClone(d.templates);
   const err = h('div');

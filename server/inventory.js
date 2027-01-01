@@ -17,13 +17,19 @@ const TRACKING = ['serial', 'quantity'];
 const DEFAULT_TYPES = ['Computer', 'Laptop', 'Server', 'Monitor', 'Printer', 'Network', 'Phone', 'Peripheral', 'Cable', 'Adapters', 'Power', 'Switch', 'Software license', 'Misc'];
 
 function install(deps) {
-  const { route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, assets, tickets } = deps;
+  const { route, db, requireUser, providerId, providerRole, isSysAdmin = () => true, HttpError, bad, audit, U, assets, tickets } = deps;
   const str = (v, n) => String(v ?? '').trim().slice(0, n);
   const r2 = (n) => Math.round(n * 100) / 100;
   const who = (u) => u.name || u.email;
   function requireTech(req) {
     const u = requireUser(req);
     if (!u.is_superadmin && !providerRole(u)) throw new HttpError(403, 'only technicians manage inventory');
+    return u;
+  }
+  // Technicians see the inventory; System Administrators change it (stock, prices, selling, returns).
+  function requireManager(req) {
+    const u = requireTech(req);
+    if (!isSysAdmin(u)) throw new HttpError(403, 'only a System Administrator can change the inventory');
     return u;
   }
   const money = (v, what) => {
@@ -113,7 +119,7 @@ function install(deps) {
   });
 
   route('POST', '/api/inventory/items', ({ req, body }) => {
-    const u = requireTech(req);
+    const u = requireManager(req);
     const v = readItem(body, null);
     const id = U.id('inv'), now = U.now();
     db.run(`INSERT INTO inv_items (id, name, tracking, type, sku, cost, price, warranty_months, notes, created_by, created_at, updated_at)
@@ -134,7 +140,7 @@ function install(deps) {
   });
 
   route('PATCH', '/api/inventory/items/:id', ({ req, p, body }) => {
-    const u = requireTech(req);
+    const u = requireManager(req);
     const i = getItem(p.id);
     const v = readItem(body, i);
     db.run('UPDATE inv_items SET name = ?, type = ?, sku = ?, cost = ?, price = ?, warranty_months = ?, notes = ?, updated_at = ? WHERE id = ?',
@@ -144,7 +150,7 @@ function install(deps) {
   });
 
   route('DELETE', '/api/inventory/items/:id', ({ req, p }) => {
-    const u = requireTech(req);
+    const u = requireManager(req);
     const i = getItem(p.id);
     if (inStock(i) > 0) throw bad(`${i.name} still has stock; sell or remove it first`);
     db.run('DELETE FROM inv_items WHERE id = ?', i.id); // past sales keep the name
@@ -155,7 +161,7 @@ function install(deps) {
   // ---------- stock ----------
   // Serial items: { serials: ['ABC', 'DEF'] or "ABC\nDEF", cost, note }. Quantity items: { quantity: 5 (or -2 to take off), cost }.
   route('POST', '/api/inventory/items/:id/stock', ({ req, p, body }) => {
-    const u = requireTech(req);
+    const u = requireManager(req);
     const i = getItem(p.id);
     const cost = body.cost === undefined || body.cost === '' ? i.cost : money(body.cost, 'Purchase price');
     if (i.tracking === 'quantity') {
@@ -188,7 +194,7 @@ function install(deps) {
 
   const getUnit = (id) => { const x = db.get("SELECT * FROM inv_units WHERE id = ? AND status = 'in_stock'", id); if (!x) throw new HttpError(404, 'that unit is not in stock'); return x; };
   route('PATCH', '/api/inventory/units/:id', ({ req, p, body }) => {
-    const u = requireTech(req);
+    const u = requireManager(req);
     const x = getUnit(p.id);
     const serial = body.serial !== undefined ? str(body.serial, 200) : x.serial;
     if (!serial) throw bad('the serial number can\'t be empty');
@@ -205,7 +211,7 @@ function install(deps) {
     return { ok: true };
   });
   route('DELETE', '/api/inventory/units/:id', ({ req, p }) => {
-    const u = requireTech(req);
+    const u = requireManager(req);
     const x = getUnit(p.id);
     db.run('DELETE FROM inv_units WHERE id = ?', x.id);
     audit(providerId(), u.email, 'inventory.unit', x.serial, `removed from stock (${getItem(x.item_id).name})`);
@@ -215,7 +221,7 @@ function install(deps) {
   // ---------- selling ----------
   // { itemId, tenantId, unitIds: [...] (serial items) | quantity (quantity items), price (each), soldOn, note, asset, bill, ticket }
   route('POST', '/api/inventory/sell', ({ req, body }) => {
-    const u = requireTech(req);
+    const u = requireManager(req);
     const i = getItem(body.itemId);
     const c = customer(body.tenantId);
     const price = money(body.price, 'Selling price');
@@ -276,7 +282,7 @@ function install(deps) {
 
   // Back to stock: the unit (or quantity) returns; the asset this sale made is removed and the charge comes off the bill.
   route('POST', '/api/inventory/sales/:id/return', ({ req, p }) => {
-    const u = requireTech(req);
+    const u = requireManager(req);
     const s = db.get('SELECT * FROM inv_sales WHERE id = ?', p.id);
     if (!s) throw new HttpError(404, 'sale not found');
     const item = s.item_id ? db.get('SELECT * FROM inv_items WHERE id = ?', s.item_id) : null;
