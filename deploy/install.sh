@@ -153,45 +153,32 @@ else
   systemctl disable -q --now meshgate-relays 2>/dev/null || true
 fi
 
-say "Configuring HTTPS (Caddy) for $DOMAIN"
-# The main address, plus the customer portal's address (Admin -> Settings -> Customer portal): Caddy gets its
-# certificate on the first visit, after asking SBS Beacon that the name is the portal's.
-caddy_main() {
+# The customer portal's address (Admin -> Settings -> Customer portal), if one is set: its own site, same app.
+PORTAL="$(sqlite3 "$DATA/meshgate.db" "SELECT json_extract(value, '\$.host') FROM platform_settings WHERE key = 'portal_settings'" 2>/dev/null | tr 'A-Z' 'a-z' | head -n1)"
+echo "$PORTAL" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' && [ "$PORTAL" != "$DOMAIN" ] || PORTAL=""
+say "Configuring HTTPS (Caddy) for $DOMAIN${PORTAL:+ and the customer portal $PORTAL}"
+caddy_site() {
   cat <<EOF
-$DOMAIN {
+$1 {
 	encode gzip
 	header Strict-Transport-Security "max-age=31536000"
 	reverse_proxy 127.0.0.1:8080
 }
 EOF
 }
-{
-  printf '{\n'
-  if [ -n "$EMAIL" ]; then printf '\temail %s\n' "$EMAIL"; fi
-  printf '\ton_demand_tls {\n\t\task http://127.0.0.1:8080/api/tls-ask\n\t}\n}\n\n'
-  caddy_main
-  cat <<'EOF'
-
-https:// {
-	tls {
-		on_demand
-	}
-	encode gzip
-	header Strict-Transport-Security "max-age=31536000"
-	reverse_proxy 127.0.0.1:8080
+caddy_file() {
+  if [ -n "$EMAIL" ]; then printf '{\n\temail %s\n}\n\n' "$EMAIL"; fi
+  caddy_site "$DOMAIN"
+  for h in "$@"; do printf '\n'; caddy_site "$h"; done
 }
-
-http:// {
-	redir https://{host}{uri} permanent
-}
-EOF
-} > /etc/caddy/Caddyfile.new
-if caddy validate --config /etc/caddy/Caddyfile.new --adapter caddyfile >/dev/null 2>&1; then
+caddy_file $PORTAL > /etc/caddy/Caddyfile.new
+if [ -z "$PORTAL" ] || CHECK="$(caddy validate --config /etc/caddy/Caddyfile.new --adapter caddyfile 2>&1)"; then
   mv /etc/caddy/Caddyfile.new /etc/caddy/Caddyfile
 else
-  warn "This Caddy version can't serve the customer portal address; serving $DOMAIN only"
+  warn "Caddy didn't accept the customer portal address $PORTAL; serving $DOMAIN only:"
+  echo "$CHECK" | tail -n 3
   rm -f /etc/caddy/Caddyfile.new
-  { if [ -n "$EMAIL" ]; then printf '{\n\temail %s\n}\n\n' "$EMAIL"; fi; caddy_main; } > /etc/caddy/Caddyfile
+  caddy_file > /etc/caddy/Caddyfile
 fi
 systemctl enable -q caddy
 systemctl reload caddy 2>/dev/null || systemctl restart caddy

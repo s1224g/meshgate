@@ -739,7 +739,7 @@ async function portalCard(main) {
     h('div', { class: 'grid2' }, h('div', { class: 'field' }, h('label', {}, 'Support phone'), f.phone), h('div', { class: 'field' }, h('label', {}, 'Support email'), f.email)),
     h('div', { class: 'field', style: 'max-width:420px' }, h('label', {}, 'Support hours'), f.hours),
     h('div', { class: 'field', style: 'max-width:420px' }, h('label', {}, 'Portal address'), host,
-      h('div', { class: 'hint' }, `Optional. Customers sign in here, and links in their emails point here; your team keeps using ${d.mainHost || 'the main address'}. First add a DNS A record for it pointing to this server. HTTPS is set up by itself on the first visit.`)),
+      h('div', { class: 'hint' }, `Optional. Customers sign in here, and links in their emails point here; your team keeps using ${d.mainHost || 'the main address'}. First add a DNS A record for it pointing to this server. After saving a new address, run the install script on the server once: that turns on HTTPS for it.`)),
     d.saved.host ? h('p', { class: 'small' }, 'Portal: ', h('a', { href: `https://${d.saved.host}`, target: '_blank', rel: 'noopener' }, `https://${d.saved.host}`)) : null,
     h('div', { class: 'row' }, h('button', { class: 'primary', onclick: action(async () => {
       await api('PUT', '/api/platform/portal', { welcome: welcome.value, phone: f.phone.value, email: f.email.value, hours: f.hours.value, host: host.value }); toast('Saved'); render();
