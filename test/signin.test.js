@@ -81,7 +81,7 @@ test('requiring it for staff: a technician without it can only set it up; then e
   const t = browser();
   const login = await t.post('/api/auth/login', { email: 'tech@sbsva.com', password: 'tech-password-1' });
   assert.equal(login.status, 200);
-  assert.match(login.cookie, /Max-Age=43200/, 'a sign-in lasts 12 hours');
+  { const left = app.db.get('SELECT expires_at AS e FROM sessions ORDER BY rowid DESC LIMIT 1').e - Date.now(); assert.ok(left > 43100_000 && left <= 43200_000, 'a sign-in lasts 12 hours'); }
   const me = (await t.get('/api/me')).data;
   assert.equal(me.user.mustSetUpMfa, true);
   assert.equal((await t.get('/api/provider/customers')).status, 403, 'nothing else until it is set up');

@@ -287,10 +287,16 @@ function createApp(opts = {}) {
   function sessionUser(req) {
     const tok = cookies(req).mg_session;
     if (!tok) return null;
-    const s = db.get('SELECT * FROM sessions WHERE token_hash = ?', U.sha256(tok));
+    const th = U.sha256(tok);
+    const s = db.get('SELECT * FROM sessions WHERE token_hash = ?', th);
     if (!s || s.expires_at < U.now()) return null;
     const u = db.get('SELECT id, email, name, is_superadmin, must_change_password FROM users WHERE id = ?', s.user_id);
     if (u) u.sysadmin = isSysAdmin(u);
+    // A sign-in that's being used stays good: past half its time, it starts over (phones stay signed in).
+    const ms = signin.sessionMs();
+    if (u && s.expires_at - U.now() < ms / 2) db.run('UPDATE sessions SET expires_at = ? WHERE token_hash = ?', U.now() + ms, th);
+    if (u) { const mt = sessionSeen.get(th) || 0; if (U.now() - mt > 5 * 60_000) { sessionSeen.set(th, U.now()); db.run('UPDATE session_meta SET last_seen_at = ? WHERE token_hash = ?', U.now(), th); } }
+    if (u) u.sessionHash = th;
     return u;
   }
 
@@ -359,12 +365,22 @@ function createApp(opts = {}) {
     return n;
   }
 
-  function startSession(res, userId) {
+  const sessionSeen = new Map();
+  function startSession(res, userId, req) {
     const tok = U.token('mgs', 32);
     const ms = signin.sessionMs();
     db.run('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)', U.sha256(tok), userId, U.now() + ms);
-    res.setHeader('set-cookie', `mg_session=${tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(ms / 1000)}${cfg.secureCookies ? '; Secure' : ''}`);
+    db.run('INSERT OR REPLACE INTO session_meta (token_hash, user_id, agent, ip, created_at, last_seen_at) VALUES (?,?,?,?,?,?)', U.sha256(tok), userId,
+      String(req?.headers['user-agent'] || '').slice(0, 300), String(req?.headers['x-forwarded-for'] || req?.socket?.remoteAddress || '').split(',')[0].trim().slice(0, 60), U.now(), U.now());
+    // The cookie outlives the sign-in; the server decides when it ends (and renews it while it's used).
+    res.setHeader('set-cookie', `mg_session=${tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(Math.max(ms, 90 * 86400_000) / 1000)}${cfg.secureCookies ? '; Secure' : ''}`);
   }
+  // "iPhone · Safari", "Windows · Chrome"…
+  const deviceName = (ua) => {
+    const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac OS X|Macintosh/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : 'Unknown device';
+    const br = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /CriOS|Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
+    return br ? `${os} · ${br}` : os;
+  };
 
   function rateLimit(key) {
     const t = U.now();
@@ -404,6 +420,22 @@ function createApp(opts = {}) {
   // ---- public / auth
   // Public sign-up: always for the very first account; afterwards only if allowed and no provider runs this server.
   const signupOpen = () => !db.get("SELECT 1 FROM users WHERE id != 'usr_automation' LIMIT 1") || (cfg.allowSignup && !providerId());
+  route('GET', '/api/me/sessions', ({ req }) => {
+    const u = requireUser(req);
+    return { sessions: db.all(`SELECT s.token_hash, s.expires_at, m.agent, m.ip, m.created_at, m.last_seen_at FROM sessions s LEFT JOIN session_meta m ON m.token_hash = s.token_hash
+      WHERE s.user_id = ? AND s.expires_at > ? ORDER BY COALESCE(m.last_seen_at, 0) DESC`, u.id, U.now()).map((r) => ({
+      id: r.token_hash.slice(0, 16), device: deviceName(r.agent || ''), ip: r.ip || '', signedInAt: r.created_at || null, lastSeenAt: r.last_seen_at || null, expiresAt: r.expires_at, current: r.token_hash === u.sessionHash,
+    })) };
+  });
+  route('DELETE', '/api/me/sessions/:id', ({ req, p }) => {
+    const u = requireUser(req);
+    const rows = p.id === 'others' ? db.all('SELECT token_hash FROM sessions WHERE user_id = ? AND token_hash != ?', u.id, u.sessionHash)
+      : db.all('SELECT token_hash FROM sessions WHERE user_id = ? AND substr(token_hash, 1, 16) = ?', u.id, String(p.id));
+    if (!rows.length && p.id !== 'others') throw new HttpError(404, 'that sign-in has already ended');
+    for (const r of rows) { db.run('DELETE FROM sessions WHERE token_hash = ?', r.token_hash); db.run('DELETE FROM session_meta WHERE token_hash = ?', r.token_hash); }
+    audit(providerId() || '', u.email, 'signin.signout', p.id === 'others' ? `${rows.length} other device(s)` : 'a device');
+    return { ok: true, ended: rows.length };
+  });
   route('GET', '/api/config', ({ req }) => ({
     ...(isPortal(req) ? { portal: { name: portalInfo().name || 'Support', mainUrl: cfg.publicUrl } } : {}),
     allowSignup: isPortal(req) ? false : signupOpen(),
@@ -432,7 +464,7 @@ function createApp(opts = {}) {
         uid, email, String(body.name || email.split('@')[0]).slice(0, 80), U.hashPassword(body.password), first ? 1 : 0, U.now());
       const t = createTenant(body.orgName || `${email.split('@')[1]}`, body.cidr, uid);
       audit(t.id, email, 'org.create', t.name);
-      startSession(res, uid);
+      startSession(res, uid, req);
       return { ok: true, tenantId: t.id };
     });
   });
@@ -454,18 +486,18 @@ function createApp(opts = {}) {
     const ticket = signin.afterPassword(u);
     if (ticket) return { mfa: true, ticket }; // step 2: the code from their phone
     signin.clear(email);
-    startSession(res, u.id);
+    startSession(res, u.id, req);
     return { ok: true };
   });
-  route('POST', '/api/auth/mfa', ({ body, res }) => {
+  route('POST', '/api/auth/mfa', ({ req, body, res }) => {
     const r = signin.finishCode(body.ticket, body.code);
-    startSession(res, r.user.id);
+    startSession(res, r.user.id, req);
     return { ok: true, usedBackup: r.usedBackup, backupLeft: r.backupLeft };
   });
 
   route('POST', '/api/auth/logout', ({ req, res }) => {
     const tok = cookies(req).mg_session;
-    if (tok) db.run('DELETE FROM sessions WHERE token_hash = ?', U.sha256(tok));
+    if (tok) { db.run('DELETE FROM sessions WHERE token_hash = ?', U.sha256(tok)); db.run('DELETE FROM session_meta WHERE token_hash = ?', U.sha256(tok)); }
     res.setHeader('set-cookie', 'mg_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
     return { ok: true };
   });
@@ -1326,7 +1358,7 @@ function createApp(opts = {}) {
   // ---------- static files ----------
   const PUBLIC = path.join(__dirname, 'public');
   const AGENT = path.join(__dirname, '..', 'agent', 'meshgate-agent.js');
-  const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' };
+  const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json' };
   function serveStatic(req, res, pathname) {
     if (pathname === '/agent/restic.exe') { // restic for Windows agents (see scripts/fetch-restic.js)
       const exe = path.join(__dirname, '..', 'agent', 'vendor', 'restic.exe');
