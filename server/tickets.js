@@ -261,7 +261,7 @@ function install(deps) {
       if (work > 0 && author) addTime({ id }, author, { seconds: work, note: 'Ticket creation' });
       rulesHook?.(id, 'created', body || '');
       changed(tid);
-      event({ type: 'created', ticketId: id });
+      event({ type: 'created', ticketId: id, by: author?.id || null });
       return db.get('SELECT t.*, n.name AS tenant_name FROM tickets t JOIN tenants n ON n.id = t.tenant_id WHERE t.id = ?', id);
     });
   }
@@ -517,7 +517,7 @@ function install(deps) {
     changed(t.tenant_id);
     if (set.status === 'resolved' && t.status !== 'resolved' && tech) event({ type: 'resolved', ticketId: t.id, byTech: true });
     if (set.status && set.status !== t.status) { ruleAfter.push('status'); if (['resolved', 'closed'].includes(set.status)) ruleAfter.push('closed'); }
-    if ('assignee_id' in set && set.assignee_id !== t.assignee_id) ruleAfter.push('assigned');
+    if ('assignee_id' in set && set.assignee_id !== t.assignee_id) { ruleAfter.push('assigned'); if (set.assignee_id) event({ type: 'assigned', ticketId: t.id, to: set.assignee_id, by: user.id }); }
     runRules();
     if (tech) markRead(t.id, user.id);
     return publicTicket(getTicket(user, t.id), tech, user);
