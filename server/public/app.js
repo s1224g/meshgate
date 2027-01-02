@@ -403,6 +403,7 @@ async function shell(tid, page, fn) {
   let body = main;
   if (framed) body = await customerFrame(main, t, page, admin);
   if (isPhone() && tid && !isApp() && page !== 'install') installBanner(main);
+  if (tid) pushNudge(main);
   try { await fn(body, t, admin); } catch (e) { if (e.message !== 'signed out') body.append(h('div', { class: 'err' }, e.message)); }
   const card = sessionStorage.getItem('scrollToCard');
   if (card) {
@@ -490,6 +491,7 @@ function topBar(t, tid, staff) {
     mi('Change password', '', () => passwordModal()),
     mi('Two-step sign-in', state.me.user.mfa ? 'On' : 'Off', action(mfaModal)),
     isStaff() ? mi('Calendar in Outlook', '', action(calendarModal)) : null,
+    isStaff() ? mi('Notifications', 'Phone and browser', action(pushModal)) : null,
     mi('Your devices', 'Where you\'re signed in', action(sessionsModal)),
     !isApp() ? mi('Install the app', 'On your phone', () => go(`#/t/${(staff ? prov : tid) || prov}/install`)) : null,
     mi('Sign out', '', action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }))]);
@@ -547,7 +549,10 @@ async function phoneMorePage(main, t) {
       row('cart', 'Inventory', '', null, `#/t/${prov}/inventory`),
       row('lock', 'Password Vault', '', null, `#/t/${prov}/passwords`),
       isSysAdmin() ? row('admin', 'Admin', 'Best on a computer', null, `#/t/${prov}/admin`) : null),
+    grp('Tools',
+      row('search', 'Scan a barcode', 'Find an asset, inventory item or device', () => scanModal())),
     grp('You',
+      row('alerts', 'Notifications', 'On this phone', action(pushModal)),
       row('user', 'Your devices', 'Where you\'re signed in', action(sessionsModal)),
       row('lock', 'Two-step sign-in', u.mfa ? 'On' : 'Off', action(mfaModal)),
       row('lock', 'Change password', '', () => passwordModal()),
@@ -667,6 +672,138 @@ async function installPage(main) {
   main.append(...(android ? [andCard, iosCard] : ios ? [iosCard, andCard] : [iosCard, andCard]));
   if (!ios && !android) main.append(h('div', { class: 'card' }, h('h2', {}, 'On this computer'), h('p', { class: 'muted small' }, 'Chrome and Edge can install Beacon as a desktop app too: look for the install icon at the right end of the address bar.'),
     h('p', {}, 'Or scan this with your phone\'s camera:'), (() => { const q = h('div', { class: 'inst-qr' }); try { q.innerHTML = qrSvg(`${location.origin}/#/go/install`, 4); } catch { q.textContent = location.origin; } return q; })()));
+}
+
+// ---------- Push notifications on this phone or browser ----------
+const pushOK = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const b64uToBytes = (s) => { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
+const deviceLabel = () => { const ua = navigator.userAgent; const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac/.test(ua) ? 'Mac' : 'Device'; const br = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /CriOS|Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : ''; return br ? `${os} · ${br}` : os; };
+async function pushSub() { if (!pushOK()) return null; const reg = await navigator.serviceWorker.ready; return reg.pushManager.getSubscription(); }
+async function pushEnable(publicKey) {
+  if (!pushOK()) throw new Error(/iPhone|iPad/.test(navigator.userAgent) && !isApp() ? 'On iPhone, install Beacon on your home screen first (Share → Add to Home Screen), then turn notifications on from the app.' : 'This browser can\'t get notifications.');
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') throw new Error('Notifications are blocked for Beacon. Allow them in the phone\'s settings (or the browser\'s site settings), then try again.');
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(publicKey) });
+  await api('POST', '/api/push/subscribe', { subscription: sub.toJSON(), device: deviceLabel() });
+}
+async function pushModal() {
+  const d = await api('GET', '/api/push');
+  const sub = await pushSub().catch(() => null);
+  const on = !!sub && d.devices.length > 0;
+  const err = h('div');
+  const LABELS = { assigned: 'A ticket is assigned to me', group: 'A new ticket for one of my groups', reply: 'A customer replies to my ticket', mention: 'Someone @mentions me in a note', alert: 'Alerts (as set in Alert settings)', sla: 'SLA warnings' };
+  const boxes = d.kinds.map((k) => { const b = h('input', { type: 'checkbox', checked: d.prefs[k] !== false }); return [k, b, h('label', { class: 'check' }, b, h('span', {}, LABELS[k] || k))]; });
+  const q = d.prefs.quiet;
+  const qOn = h('input', { type: 'checkbox', checked: q.on }), qs = h('input', { type: 'time', value: q.start, style: 'width:auto' }), qe = h('input', { type: 'time', value: q.end, style: 'width:auto' }), qa = h('input', { type: 'checkbox', checked: q.alertsAnyway });
+  const save = async () => api('PUT', '/api/push/prefs', { ...Object.fromEntries(boxes.map(([k, b]) => [k, b.checked])), quiet: { on: qOn.checked, start: qs.value, end: qe.value, alertsAnyway: qa.checked, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } });
+  openModal('Notifications', err,
+    h('div', { class: 'card', style: 'margin:0 0 12px' }, h('div', { class: 'row', style: 'justify-content:space-between;gap:10px;flex-wrap:wrap' },
+      h('div', {}, h('b', {}, on ? '✓ On for this device' : 'Off on this device'), h('div', { class: 'sub' }, deviceLabel())),
+      on ? h('div', { class: 'row' }, h('button', { class: 'sm', onclick: action(async () => { const r = await api('POST', '/api/push/test'); toast(r.sent ? 'Sent: check your notifications' : 'Nothing sent (quiet hours?)'); }, err) }, 'Send a test'),
+        h('button', { class: 'sm', onclick: action(async () => { await api('POST', '/api/push/unsubscribe', { endpoint: sub.endpoint }); await sub.unsubscribe().catch(() => {}); closeModal(); toast('Notifications off here'); }, err) }, 'Turn off'))
+        : h('button', { class: 'primary', onclick: action(async () => { await pushEnable(d.publicKey); closeModal(); toast('Notifications on'); pushModal(); }, err) }, 'Turn on'))),
+    h('h3', {}, 'Tell me when'), h('div', { class: 'stack', style: 'gap:4px' }, boxes.map((b) => b[2])),
+    h('h3', {}, 'Quiet hours'), h('label', { class: 'check' }, qOn, h('span', {}, 'No notifications between')), h('div', { class: 'row', style: 'gap:8px;margin:4px 0 6px 26px' }, qs, 'and', qe),
+    h('label', { class: 'check', style: 'margin-left:26px' }, qa, h('span', {}, 'Critical alerts still come through')),
+    d.devices.length ? [h('h3', {}, 'Your devices that get them'), h('div', { class: 'pc-list' }, d.devices.map((x) => h('div', { class: 'pc' }, h('div', { class: 'pc-main' }, h('div', { class: 'pc-title' }, x.device || 'Device', sub && x.id && false ? '' : ''), h('div', { class: 'pc-sub' }, `Since ${fmtDate(x.createdAt)}${x.lastOkAt ? ` · last sent ${ago(x.lastOkAt)}` : ''}`)),
+      h('button', { class: 'sm', onclick: action(async () => { await api('POST', '/api/push/unsubscribe', { id: x.id }); closeModal(); pushModal(); }, err) }, 'Remove'))))] : null,
+    h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:14px' }, h('button', { onclick: closeModal }, 'Close'), h('button', { class: 'primary', onclick: action(async () => { await save(); closeModal(); toast('Saved'); }, err) }, 'Save')));
+}
+// Installed app with notifications not yet decided: a one-time nudge.
+function pushNudge(main) {
+  if (!isApp() || !isStaff() || !pushOK() || Notification.permission !== 'default' || localStorage.getItem('pushNudgeHide')) return;
+  const bar = h('div', { class: 'inst-bar' }, h('span', { style: 'font-size:26px' }, '🔔'), h('div', {}, h('b', {}, 'Turn on notifications'), h('div', { class: 'sub' }, 'New tickets, customer replies and critical alerts on this phone.')),
+    h('button', { class: 'sm primary', onclick: action(pushModal) }, 'Set up'), h('button', { class: 'sm', title: 'Hide', onclick: () => { localStorage.setItem('pushNudgeHide', '1'); bar.remove(); } }, '✕'));
+  main.prepend(bar);
+}
+
+// ---------- Field work on a ticket: mileage, the customer's signature ----------
+async function mileageModal(ticketId, k, done) {
+  const m = await api('GET', '/api/mileage');
+  const err = h('div');
+  const miles = h('input', { type: 'number', min: 0.1, step: 0.1, inputmode: 'decimal', placeholder: 'e.g. 12.5', style: 'max-width:160px' });
+  const odoA = h('input', { type: 'number', inputmode: 'numeric', placeholder: 'Start', style: 'max-width:130px' }), odoB = h('input', { type: 'number', inputmode: 'numeric', placeholder: 'End', style: 'max-width:130px' });
+  const from = h('input', { type: 'text', placeholder: 'e.g. Office', value: localStorage.getItem('mileFrom') || '' }), to = h('input', { type: 'text', value: k.customer || k.tenantName || '' });
+  const billable = h('input', { type: 'checkbox', checked: true });
+  const total = h('div', { class: 'sub' });
+  const calc = () => { const n = Number(miles.value) || 0; total.textContent = n ? `${n} mi × ${fmtMoney(m.rate)} = ${fmtMoney(Math.round(n * m.rate * 100) / 100)}` : `Rate ${fmtMoney(m.rate)} a mile`; };
+  const odo = () => { const a = Number(odoA.value), b = Number(odoB.value); if (a && b && b > a) { miles.value = String(Math.round((b - a) * 10) / 10); calc(); } };
+  miles.addEventListener('input', calc); odoA.addEventListener('input', odo); odoB.addEventListener('input', odo); calc();
+  openModal(`Mileage: #${k.number}`, err,
+    h('div', { class: 'field' }, h('label', {}, 'Miles'), miles, total),
+    h('div', { class: 'field' }, h('label', {}, 'Or the odometer'), h('div', { class: 'row', style: 'gap:8px' }, odoA, 'to', odoB)),
+    h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' }, h('div', { class: 'field', style: 'flex:1;min-width:140px' }, h('label', {}, 'From'), from), h('div', { class: 'field', style: 'flex:1;min-width:140px' }, h('label', {}, 'To'), to)),
+    h('label', { class: 'check' }, billable, h('span', {}, 'Bill the customer')),
+    m.canEdit ? h('p', { class: 'sub' }, 'The rate is set in Admin → Business → Products and expenses.') : null,
+    h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:12px' }, h('button', { onclick: closeModal }, 'Cancel'),
+      h('button', { class: 'primary', onclick: action(async () => {
+        const r = await api('POST', `/api/tickets/${ticketId}/mileage`, { miles: Number(miles.value), from: from.value, to: to.value, billable: billable.checked });
+        localStorage.setItem('mileFrom', from.value); closeModal(); toast('Mileage added'); done?.(r.items);
+      }, err) }, 'Add mileage')));
+  setTimeout(() => miles.focus(), 0);
+}
+function signatureModal(ticketId, k, done) {
+  const err = h('div');
+  const cv = h('canvas', { class: 'sig-pad', width: 900, height: 360 });
+  const name = h('input', { type: 'text', placeholder: 'Their name', value: k.requester?.name || '' });
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.strokeStyle = '#0f1b2d'; ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  let drawing = false, drawn = false;
+  const pos = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * (cv.width / r.width), (e.clientY - r.top) * (cv.height / r.height)]; };
+  cv.addEventListener('pointerdown', (e) => { drawing = true; drawn = true; cv.setPointerCapture(e.pointerId); const [x, y] = pos(e); ctx.beginPath(); ctx.moveTo(x, y); e.preventDefault(); });
+  cv.addEventListener('pointermove', (e) => { if (!drawing) return; const [x, y] = pos(e); ctx.lineTo(x, y); ctx.stroke(); e.preventDefault(); });
+  const end = () => { drawing = false; };
+  cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+  const clear = () => { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height); drawn = false; };
+  openModal(`Customer signature: #${k.number}`, err,
+    h('p', { class: 'muted small' }, `${k.subject}. Hand the phone to the customer to sign with a finger.`),
+    cv, h('div', { class: 'row', style: 'justify-content:space-between;margin:6px 0 10px' }, h('span', { class: 'sub' }, 'Sign above'), h('button', { class: 'sm', onclick: clear }, 'Clear')),
+    h('div', { class: 'field' }, h('label', {}, 'Name'), name),
+    h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: closeModal }, 'Cancel'),
+      h('button', { class: 'primary', onclick: action(async () => {
+        if (!drawn) throw new Error('sign in the box first');
+        if (!name.value.trim()) throw new Error('type their name');
+        const when = new Date();
+        ctx.fillStyle = '#5b6475'; ctx.font = '22px system-ui, sans-serif';
+        ctx.fillText(`${name.value.trim()} · ${when.toLocaleString()} · Ticket #${k.number}`, 16, cv.height - 16);
+        const data = cv.toDataURL('image/png').split(',')[1];
+        await api('POST', `/api/tickets/${ticketId}/files`, { name: `Signature ${name.value.trim()} ${when.toISOString().slice(0, 10)}.png`, type: 'image/png', data });
+        await api('POST', `/api/tickets/${ticketId}/comments`, { body: `✍ Signed off by ${name.value.trim()} on ${when.toLocaleString()} (signature attached).`, internal: true });
+        closeModal(); toast('Signature saved on the ticket'); done?.();
+      }, err) }, 'Save signature')));
+}
+
+// ---------- Scan a barcode: find what it belongs to ----------
+async function scanModal() {
+  const err = h('div');
+  const code = h('input', { type: 'text', placeholder: 'Serial #, asset #, SKU or device name', autocapitalize: 'characters' });
+  const out = h('div', { class: 'pc-list', style: 'margin-top:10px' });
+  const video = h('video', { class: 'scan-video', playsinline: true, muted: true, style: 'display:none' });
+  let stream = null, timer = null;
+  const stop = () => { clearInterval(timer); stream?.getTracks().forEach((x) => x.stop()); stream = null; video.style.display = 'none'; };
+  const look = action(async () => {
+    const r = await api('GET', `/api/scan?code=${encodeURIComponent(code.value.trim())}`);
+    out.replaceChildren(...(r.hits.length ? r.hits.map((x) => h('a', { class: 'pc', href: x.href, onclick: () => { stop(); closeModal(); } }, h('div', { class: 'pc-main' }, h('div', { class: 'pc-title' }, x.title), h('div', { class: 'pc-sub' }, x.sub))))
+      : [h('div', { class: 'empty' }, `Nothing matches "${r.code}".`)]));
+  }, err);
+  const canScan = 'BarcodeDetector' in window && navigator.mediaDevices?.getUserMedia;
+  const camBtn = h('button', { class: 'primary', onclick: action(async () => {
+    if (!canScan) throw new Error('This browser can\'t read barcodes with the camera (iPhone Safari can\'t yet): type the code instead.');
+    const det = new window.BarcodeDetector();
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    video.srcObject = stream; video.style.display = ''; await video.play();
+    timer = setInterval(async () => {
+      try { const found = await det.detect(video); if (found[0]?.rawValue) { code.value = found[0].rawValue; stop(); if (navigator.vibrate) navigator.vibrate(80); look(); } } catch { /* keep trying */ }
+    }, 300);
+  }, err) }, '📷 Scan with the camera');
+  openModal('Scan a barcode', err, canScan ? camBtn : h('p', { class: 'muted small' }, 'Camera scanning works in Chrome on Android and computers. Here, type the code.'), video,
+    h('form', { class: 'row', style: 'gap:8px;margin-top:10px', onsubmit: (e) => { e.preventDefault(); look(); } }, code, h('button', { type: 'submit' }, 'Find')), out,
+    h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:12px' }, h('button', { onclick: () => { stop(); closeModal(); } }, 'Close')));
+  modal.addEventListener('close', stop, { once: true });
+  setTimeout(() => (canScan ? camBtn : code).focus(), 0);
 }
 
 // Where you're signed in: see each browser or phone, sign one (or all the others) out.
@@ -4450,18 +4587,21 @@ function richEditor(placeholder, opts = {}) {
     pendingImages: () => [...ed.querySelectorAll('img[data-pending]')].map((i) => [+i.dataset.pending, pending[+i.dataset.pending]]).filter(([, f]) => f) };
 }
 // Files picked to attach (sent after the ticket is created).
-function filePicker(maxMB = 10, label = '📎 Attach files') {
+function filePicker(maxMB = 10, label = '📎 Attach files', camera = false) {
   const files = [];
   const list = h('div', { class: 'att-list' });
   const input = h('input', { type: 'file', multiple: true, style: 'display:none' });
+  const cam = camera ? h('input', { type: 'file', accept: 'image/*', capture: 'environment', style: 'display:none' }) : null; // phones open the camera
   const draw = () => list.replaceChildren(...files.map((f, i) => h('span', { class: 'att' }, `📎 ${f.name} (${fmtBytes(f.size)})`,
     h('button', { type: 'button', class: 'att-x', title: 'Remove', onclick: () => { files.splice(i, 1); draw(); } }, '×'))));
   input.addEventListener('change', () => {
     for (const f of input.files) { if (f.size > maxMB * 1024 * 1024) toast(`${f.name} is over ${maxMB} MB`); else files.push(f); }
     input.value = ''; draw();
   });
+  cam?.addEventListener('change', () => { for (const f of cam.files) { if (f.size > maxMB * 1024 * 1024) toast(`${f.name} is over ${maxMB} MB`); else files.push(new File([f], `Photo ${new Date().toLocaleString().replace(/[/:]/g, '-')}.${(f.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg')}`, { type: f.type })); } cam.value = ''; draw(); });
   const link = h('button', { type: 'button', class: 'linkbtn', onclick: () => input.click() }, label);
-  return { el: h('div', {}, link, input, list), files };
+  const camLink = cam ? h('button', { type: 'button', class: 'linkbtn', style: 'margin-left:12px', onclick: () => cam.click() }, '📷 Photo') : null;
+  return { el: h('div', {}, link, camLink, input, cam, list), files };
 }
 const readB64 = (f) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(new Error(`could not read ${f.name}`)); r.readAsDataURL(f); });
 async function uploadFiles(ticketId, files, internal = false) {
@@ -4707,7 +4847,7 @@ async function ticketPage(main, t) {
 
   // Reply box: built once, so a draft survives property changes.
   const reply = richEditor(d.tech ? 'Type your message here' : 'Add a reply');
-  const replyFiles = filePicker();
+  const replyFiles = filePicker(10, '📎 Attach files', true);
   let internal = false;
   const modeBtns = h('div', { class: 'tkp-modes' });
   const drawModes = () => modeBtns.replaceChildren(...[
@@ -4823,6 +4963,10 @@ async function ticketPage(main, t) {
         prop('⚑', 'Priority', T_PRIO[k.priority] || k.priority),
         k.dueAt ? prop('⏰', 'Due', fmtDate(k.dueAt)) : null,
       ],
+      d.tech ? h('div', { class: 'tkp-field' },
+        h('button', { class: 'sm', onclick: () => mileageModal(id, k, (items) => { d.items = items; draw(); }) }, '🚗 Mileage'),
+        h('button', { class: 'sm', onclick: () => signatureModal(id, k, () => render()) }, '✍ Signature'),
+        h('button', { class: 'sm', onclick: () => { const c = h('input', { type: 'file', accept: 'image/*', capture: 'environment', style: 'display:none' }); c.addEventListener('change', action(async () => { const f = c.files[0]; if (!f) return; await api('POST', `/api/tickets/${id}/files`, { name: `Photo ${new Date().toLocaleString().replace(/[/:]/g, '-')}.jpg`, type: f.type, data: await readB64(f) }); toast('Photo added'); render(); }, err)); document.body.append(c); c.click(); setTimeout(() => c.remove(), 60_000); } }, '📷 Photo')) : null,
       d.tech ? [h('div', { class: 'tkp-sub row', style: 'justify-content:space-between' }, h('span', {}, `Products & expenses${d.items?.length ? ` (${d.items.length})` : ''}`),
         h('button', { class: 'linkbtn', onclick: () => ticketItemModal(id, null, (items) => { d.items = items; draw(); }) }, '+ Add')),
         d.items?.length ? [h('div', { class: 'tkp-te-list' }, d.items.map((x) => h('div', { class: 'tkp-te' },
@@ -10612,7 +10756,13 @@ function productModal(p) {
   name.focus();
 }
 async function productsPage(main) {
-  const { products } = await api('GET', '/api/products');
+  const [{ products }, mile] = await Promise.all([api('GET', '/api/products'), api('GET', '/api/mileage').catch(() => null)]);
+  if (mile) setTimeout(() => {
+    const rate = h('input', { type: 'number', min: 0, step: 0.01, value: mile.rate, style: 'width:110px', disabled: !mile.canEdit });
+    main.append(h('div', { class: 'card', style: 'max-width:620px;margin-top:16px' }, h('h2', {}, 'Mileage rate'),
+      h('p', { class: 'muted small' }, 'What a mile costs the customer when a technician logs mileage on a ticket (🚗 Mileage on the ticket).'),
+      h('div', { class: 'row', style: 'gap:8px' }, '$', rate, 'a mile', mile.canEdit ? h('button', { onclick: action(async () => { await api('PUT', '/api/mileage', { rate: rate.value }); toast('Mileage rate saved'); }) }, 'Save') : null)));
+  }, 0);
   const KIND = { product: 'Product', service: 'Service', expense: 'Expense' };
   main.append(header('Products and expenses', 'Things you add to tickets: parts and licenses, flat-fee services, and expenses like mileage. Billable ones go on the customer\'s bill for the month, with sales tax where it applies. Computers you keep in stock are under Inventory.',
     h('button', { class: 'primary', onclick: () => productModal(null) }, '+ New')));

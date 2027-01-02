@@ -1559,3 +1559,6 @@ body.is-app .topbar { padding-top: max(8px, env(safe-area-inset-top)); }
   .cf-head > .row { flex-wrap: wrap; }
   .grid2 { grid-template-columns: 1fr; }
 }
+.tkp-field { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
+.sig-pad { width: 100%; height: auto; aspect-ratio: 900 / 360; border: 2px dashed var(--line); border-radius: 10px; touch-action: none; background: #fff; }
+.scan-video { width: 100%; border-radius: 10px; margin-top: 10px; background: #000; max-height: 50vh; object-fit: cover; }

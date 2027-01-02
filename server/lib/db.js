@@ -1493,6 +1493,18 @@ CREATE TABLE IF NOT EXISTS session_meta (
   created_at INTEGER NOT NULL,
   last_seen_at INTEGER NOT NULL
 );
+-- Phones and browsers that get push notifications (Web Push subscriptions), per technician.
+CREATE TABLE IF NOT EXISTS push_subs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  device TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  last_ok_at INTEGER,
+  fails INTEGER NOT NULL DEFAULT 0
+);
 `;
 
 function open(file) {

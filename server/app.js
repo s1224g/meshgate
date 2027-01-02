@@ -1518,6 +1518,7 @@ function createApp(opts = {}) {
   require('./help').install({ route, requireUser, providerRole });
   require('./notices').install({ route, db, cfg, requireUser, providerId, HttpError, bad, audit, U, sla, mailer });
   require('./ticketsettings').install({ route, db, cfg, requireUser, providerId, providerRole, isSysAdmin, HttpError, bad, audit, U, bus, tickets, sla, mailer });
+  const push = require('./push').install({ route, db, cfg, requireUser, providerRole, providerId, HttpError, bad, U, bus, allowHttpPush: !!opts.allowHttpPush, fetch: opts.fetch });
   const commander = require('./commander').install({ route, db, cfg, requireUser, providerId, providerRole, HttpError, bad, audit, U, server });
   const eventscan = require('./eventscan').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, automation, tickets, commander });
   require('./reportbuilder').install({ route, db, requireUser, providerId, providerRole, HttpError, bad, audit, U, ONLINE_MS });
@@ -1555,7 +1556,7 @@ function createApp(opts = {}) {
   sweeper.unref();
   server.on('close', () => { clearInterval(sweeper); rd.shutdown(); monitor.shutdown(); screen.shutdown(); support.shutdown(); security.shutdown(); backup.shutdown(); network.shutdown(); billing.shutdown(); });
 
-  return { server, db, cfg, sweep, monitor, backup, network, automation, support, eventscan, autoTickets, patches, alertSettings, screen, ticketRules };
+  return { server, db, cfg, sweep, monitor, backup, network, automation, support, eventscan, autoTickets, patches, alertSettings, screen, ticketRules, push };
 }
 
 module.exports = { createApp };
