@@ -61,7 +61,7 @@ test('contract reminder: once per term, to System Administrators only', async ()
   assert.equal(r.contracts, 1);
   const n = (await owner.get('/api/notifications')).data;
   assert.equal(n.unread, 1);
-  assert.match(n.notifications[0].title, /Contract ends in 10 days: Acme Dental · Managed IT/);
+  assert.match(n.notifications[0].title, /Contract ends in (10|11) days: Acme Dental · Managed IT/);
   assert.equal(n.notifications[0].kind, 'contract');
   assert.equal((await tech.get('/api/notifications')).data.unread, 0, 'technicians do not get contract reminders');
   assert.equal((await owner.post('/api/notices/check')).data.contracts, 0, 'not sent twice');

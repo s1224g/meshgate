@@ -126,13 +126,19 @@ async function render() {
   if (after) { sessionStorage.removeItem('after'); if (after !== hash) return go(after); }
   let m;
   if ((m = /^#\/authorize\/([\w-]+)/.exec(hash))) return authorizePage(m[1]);
+  if ((m = /^#\/go\/(\w+)/.exec(hash))) { // the app icon's shortcuts (long-press)
+    const prov = state.me.provider?.id, first = state.me.tenants[0]?.id;
+    if (!isStaff() || !prov) return go(`#/t/${first}/${m[1] === 'install' ? 'install' : 'overview'}`);
+    if (m[1] === 'mytickets') { tkUI.view = 'mine'; tkUI.filters = null; return go(`#/t/${prov}/tickets`); }
+    return go(`#/t/${prov}/${m[1] === 'alerts' ? 'alerts' : m[1] === 'install' ? 'install' : 'dashboard'}`);
+  }
   // New customer: inside SBS's own frame, so the left menu stays (a first organization has none yet).
   if (hash === '#/new-org') return state.me.provider && isStaff() ? shell(state.me.provider.id, 'customers', newOrgPage) : shell(null, 'new-org', newOrgPage);
   if ((m = /^#\/t\/([\w-]+)\/?(\w*)(?:\/([\w-]+))?(?:\/([\w-]+))?/.exec(hash))) {
     const page = m[2] || 'machines';
     state.routeArg = m[3] || null;
     state.routeArg2 = m[4] || null;
-    const pages = { ticketrules: ticketRulesPage, hours: businessHoursPage, apikeys: apiKeysPage, customfields: customFieldsPage, ticketforms: ticketFormsPage, products: productsPage, configpolicies: configPoliciesPage, alertsettings: alertSettingsPage, remotesettings: remoteSettingsPage, admin: adminHomePage, signin: signinPage, ticketsettings: ticketSettingsPage, files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
+    const pages = { more: phoneMorePage, install: installPage, ticketrules: ticketRulesPage, hours: businessHoursPage, apikeys: apiKeysPage, customfields: customFieldsPage, ticketforms: ticketFormsPage, products: productsPage, configpolicies: configPoliciesPage, alertsettings: alertSettingsPage, remotesettings: remoteSettingsPage, admin: adminHomePage, signin: signinPage, ticketsettings: ticketSettingsPage, files: customerFilesPage, billing: billingPage, dashboard: dashboardPage, customers: customersPage, machines: machinesPage, device: devicePage, contracts: contractsPage, help: helpPage, eventscan: eventScanPage, vpn: vpnPage, tickets: ticketsPage, newticket: newTicketPage, ticket: ticketPage, overview: customerOverviewPage, devices: allDevicesPage, alerts: allAlertsPage, patches: patchesPage, automation: automationPage, helpdesk: helpdeskPage, kb: kbMainPage, knowledge: kbCustomerPage, vault: vaultMainPage, passwords: vaultCustomerPage, assets: assetsPage, inventory: inventoryPage, software: softwarePage, docs: docsPage, reports: reportsPage, monitoring: monitoringPage, protect: protectPage, security: securityPage, atera: ateraPage, network: networkPage, backup: backupPage, remote: remotePage, add: addPage, sites: sitesPage, access: accessPage, keys: keysPage, users: usersPage, contacts: contactsPage, audit: auditPage, settings: settingsPage };
     if (!pages[page]) return go(`#/t/${m[1]}/${landing()}`);
     return shell(m[1], page, pages[page]);
   }
@@ -323,7 +329,7 @@ const ROLE_HELP = {
   customer: { owner: 'Manages the organization: contacts, devices and settings', admin: 'Manages the organization: contacts, devices and settings', member: 'Their own devices and tickets' },
 };
 const userTypeLabel = (t) => (state.me.user.sysadmin ? 'System Administrator' : state.me.user.type === 'technician' ? 'Technician' : t ? roleName(t.role, t.isProvider) : '');
-const MAIN_PAGES = new Set(['ticketrules', 'hours', 'apikeys', 'customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
+const MAIN_PAGES = new Set(['more', 'install', 'ticketrules', 'hours', 'apikeys', 'customfields', 'ticketforms', 'products', 'configpolicies', 'alertsettings', 'remotesettings', 'admin', 'signin', 'ticketsettings', 'eventscan', 'help', 'contracts', 'dashboard', 'tickets', 'newticket', 'ticket', 'automation', 'helpdesk', 'kb', 'vault', 'assets', 'inventory', 'software', 'docs', 'customers', 'devices', 'alerts', 'patches', 'reports', 'billing', 'atera']);
 // A customer's tabs (also the menu of a customer's own staff). [page, label, icon, sub-pages, shown?]
 function customerTabs(t, admin) {
   return [
@@ -385,7 +391,9 @@ async function shell(tid, page, fn) {
     h('div', { class: 'work' }, topBar(t, tid, staff),
       staff && !framed && tid === prov && ADMIN_PAGES.has(page) && isSysAdmin() ? adminBar(page) : null,
       section && !(ADMIN_PAGES.has(page) && isSysAdmin()) ? h('nav', { class: 'sec-tabs' }, section.map(([p, label]) => h('a', { href: `#/t/${prov}/${p}`, class: sectionPage(page) === p ? 'on' : '' }, label))) : null,
-      main)));
+      main)),
+    tid ? phoneNav(t, tid, page, staff) : null);
+  document.body.classList.toggle('is-app', matchMedia('(display-mode: standalone)').matches || navigator.standalone === true);
   if (staff) refreshTimers();
   const bn = sessionStorage.getItem('backupNote');
   if (bn !== null) { sessionStorage.removeItem('backupNote'); main.append(h('div', { class: 'secret' }, `You signed in with a backup code; ${bn} left. `, h('a', { href: '#', onclick: (e) => { e.preventDefault(); mfaModal(); } }, 'Make new ones'), ' or set the app up on your new phone.')); }
@@ -394,6 +402,7 @@ async function shell(tid, page, fn) {
   }
   let body = main;
   if (framed) body = await customerFrame(main, t, page, admin);
+  if (isPhone() && tid && !isApp() && page !== 'install') installBanner(main);
   try { await fn(body, t, admin); } catch (e) { if (e.message !== 'signed out') body.append(h('div', { class: 'err' }, e.message)); }
   const card = sessionStorage.getItem('scrollToCard');
   if (card) {
@@ -481,6 +490,8 @@ function topBar(t, tid, staff) {
     mi('Change password', '', () => passwordModal()),
     mi('Two-step sign-in', state.me.user.mfa ? 'On' : 'Off', action(mfaModal)),
     isStaff() ? mi('Calendar in Outlook', '', action(calendarModal)) : null,
+    mi('Your devices', 'Where you\'re signed in', action(sessionsModal)),
+    !isApp() ? mi('Install the app', 'On your phone', () => go(`#/t/${(staff ? prov : tid) || prov}/install`)) : null,
     mi('Sign out', '', action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }))]);
   return h('header', { class: 'topbar' },
     staff ? h('button', { class: 'tb-search', onclick: () => searchPalette() }, icon('search'), h('span', {}, 'Search customers, devices, tickets…'), h('kbd', {}, navigator.platform?.includes('Mac') ? '⌘K' : 'Ctrl K')) : h('div', { class: 'tb-title' }, t?.name || ''),
@@ -488,6 +499,189 @@ function topBar(t, tid, staff) {
     h('div', { class: 'tb-right' }, staff ? bell() : null, h('a', { class: 'tb-help', title: 'Help', href: `#/t/${(staff ? prov : tid) || prov}/help` }, '?'), newBtn, acct));
 }
 document.addEventListener('click', () => { for (const m of document.querySelectorAll('.tb-menu')) m.style.display = 'none'; });
+
+// ---------- On a phone: bottom tabs, card lists, installing the app, signed-in devices ----------
+const isPhone = () => matchMedia('(max-width: 700px)').matches;
+const isApp = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+{ let was = isPhone(); matchMedia('(max-width: 700px)').addEventListener?.('change', () => { if (isPhone() !== was) { was = isPhone(); if (state.me && !modal.open) render(); } }); }
+if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+let installEvt = null; // Android / Chrome: the browser's own "Install app" prompt, kept for our button
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; });
+window.addEventListener('appinstalled', () => { installEvt = null; localStorage.setItem('installDone', '1'); });
+
+function phoneNav(t, tid, page, staff) {
+  const prov = state.me.provider?.id;
+  const counts = state.navCounts || {};
+  const tab = (href, ic, label, on, count) => h('a', { href, class: `pn-tab ${on ? 'on' : ''}` }, h('span', { class: 'pn-ic' }, icon(ic), count ? h('span', { class: 'pn-count' }, count > 99 ? '99+' : count) : null), h('span', {}, label));
+  if (staff) {
+    const cust = tid !== prov;
+    return h('nav', { class: 'phone-nav' },
+      tab(`#/t/${prov}/tickets`, 'tickets', 'Tickets', ['tickets', 'ticket', 'newticket'].includes(page), counts.tickets),
+      tab(`#/t/${prov}/alerts`, 'alerts', 'Alerts', page === 'alerts', counts.alerts),
+      tab(`#/t/${prov}/devices`, 'devices', 'Devices', page === 'devices' || page === 'device'),
+      tab(`#/t/${prov}/customers`, 'customers', 'Customers', page === 'customers' || (cust && !['tickets', 'ticket', 'device'].includes(page))),
+      tab(`#/t/${prov}/more`, 'more', 'More', !cust && !['tickets', 'ticket', 'newticket', 'alerts', 'devices', 'device', 'customers'].includes(page)));
+  }
+  return h('nav', { class: 'phone-nav' },
+    tab(`#/t/${tid}/overview`, 'dashboard', 'Home', page === 'overview'),
+    tab(`#/t/${tid}/tickets`, 'tickets', 'Tickets', ['tickets', 'ticket'].includes(page)),
+    tab(`#/t/${tid}/newticket`, 'plus', 'Request', page === 'newticket'),
+    tab(`#/t/${tid}/machines`, 'devices', 'Devices', page === 'machines' || page === 'device'),
+    tab(`#/t/${tid}/knowledge`, 'kb', 'Help', page === 'knowledge'));
+}
+
+// The rest of the left menu, as a list (phones).
+async function phoneMorePage(main, t) {
+  const prov = state.me.provider?.id;
+  const u = state.me.user;
+  const row = (ic, label, sub, onclick, href) => h(href ? 'a' : 'button', { class: 'pm-row', href, onclick }, h('span', { class: 'pm-ic' }, icon(ic)), h('span', { class: 'pm-txt' }, h('b', {}, label), sub ? h('span', { class: 'sub' }, sub) : null), h('span', { class: 'pm-go' }, '›'));
+  const grp = (title, ...rows) => h('div', { class: 'pm-grp' }, title ? h('div', { class: 'pm-title' }, title) : null, h('div', { class: 'card pm-card' }, rows.filter(Boolean)));
+  main.append(h('div', { class: 'pm-me' }, h('span', { class: 'tb-av', style: `background:${avatarColor(u.name || u.email)}` }, initials(u.name || u.email)), h('div', {}, h('b', {}, u.name || u.email), h('div', { class: 'sub' }, u.email))),
+    grp('Work',
+      row('dashboard', 'Dashboard', '', null, `#/t/${prov}/dashboard`),
+      row('patch', 'Patch Management', '', null, `#/t/${prov}/patches`),
+      row('reports', 'Reports', '', null, `#/t/${prov}/reports`),
+      row('helpdesk', 'Help Desk', 'Remote support sessions', null, `#/t/${prov}/helpdesk`),
+      row('kb', 'Knowledge Base', '', null, `#/t/${prov}/knowledge`),
+      row('box', 'Assets', '', null, `#/t/${prov}/assets`),
+      row('cart', 'Inventory', '', null, `#/t/${prov}/inventory`),
+      row('lock', 'Password Vault', '', null, `#/t/${prov}/passwords`),
+      isSysAdmin() ? row('admin', 'Admin', 'Best on a computer', null, `#/t/${prov}/admin`) : null),
+    grp('You',
+      row('user', 'Your devices', 'Where you\'re signed in', action(sessionsModal)),
+      row('lock', 'Two-step sign-in', u.mfa ? 'On' : 'Off', action(mfaModal)),
+      row('lock', 'Change password', '', () => passwordModal()),
+      isApp() ? null : row('download', 'Install the app', 'Beacon on your home screen', null, `#/t/${prov}/install`),
+      row('more', 'Sign out', '', action(async () => { await api('POST', '/api/auth/logout'); state.me = null; go('#/login'); }))));
+}
+
+// Card lists for phones: one tap opens the item.
+const pCard = (href, top, title, sub, right) => h('a', { class: 'pc', href }, h('div', { class: 'pc-main' }, top ? h('div', { class: 'pc-top' }, top) : null, h('div', { class: 'pc-title' }, title), sub ? h('div', { class: 'pc-sub' }, sub) : null), right ? h('div', { class: 'pc-right' }, right) : null);
+const pSearch = (placeholder, value, onq) => { const i = h('input', { type: 'search', placeholder, value: value || '', class: 'pc-search' }); i.addEventListener('input', () => onq(i.value)); return i; };
+const pChips = (opts, cur, onpick) => h('div', { class: 'pc-chips' }, opts.map(([k, l, n]) => h('button', { type: 'button', class: `pc-chip ${cur === k ? 'on' : ''}`, onclick: () => onpick(k) }, l, n != null ? h('span', { class: 'pc-n' }, n) : null)));
+const phUI = { tk: 'mine', tq: '', al: '', aq: '', dv: 'all', dq: '', cq: '' };
+
+function phoneTickets(main, t, d) {
+  const me = state.me.user.id, mine = (x) => x.assigneeId === me || (!x.assigneeId && x.group && (d.myGroups || []).includes(x.group));
+  const active = d.tickets.filter((x) => !['resolved', 'closed'].includes(x.baseStatus || x.status));
+  const sets = { mine: active.filter(mine), group: active.filter((x) => x.group && (d.myGroups || []).includes(x.group)), unassigned: active.filter((x) => !x.assigneeId && !x.group), all: active };
+  const list = h('div', { class: 'pc-list' });
+  const draw = () => {
+    const w = phUI.tq.trim().toLowerCase();
+    const rows = (sets[phUI.tk] || active).filter((x) => !w || `${x.number} ${x.subject} ${x.customer} ${x.requester?.name || ''}`.toLowerCase().includes(w))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    list.replaceChildren(...(rows.length ? rows.map((x) => pCard(`#/t/${x.tenantId}/ticket/${x.id}`,
+      [h('span', { class: 'sub' }, `#${x.number} · ${x.customer}`), x.unread ? h('span', { class: 'pc-dot', title: 'Unread' }) : null],
+      x.subject, [x.assignee?.name || x.group || 'Unassigned', ' · ', ago(x.updatedAt || x.createdAt)],
+      h('div', { class: 'pc-badges' }, tkChip(x.status, x.baseStatus), x.priority !== 'normal' ? h('span', { class: `chip ${x.priority === 'urgent' || x.priority === 'high' ? 'bad' : ''}` }, titleCase(x.priority)) : null)))
+      : [h('div', { class: 'empty' }, phUI.tk === 'mine' ? 'Nothing assigned to you.' : 'No tickets.')]));
+  };
+  main.append(h('div', { class: 'ph-head' }, h('h1', {}, 'Tickets'), h('button', { class: 'primary', onclick: () => go(`#/t/${t.id}/newticket`) }, '+ Ticket')),
+    pChips([['mine', 'Mine', sets.mine.length], ['group', 'My groups', sets.group.length], ['unassigned', 'Unassigned', sets.unassigned.length], ['all', 'All', active.length]], phUI.tk, (k) => { phUI.tk = k; render(); }),
+    pSearch('Search tickets', phUI.tq, (q) => { phUI.tq = q; draw(); }), list);
+  draw();
+  state.timer = setInterval(() => { if (!modal.open && !document.activeElement?.matches('input')) render(); }, 60_000);
+}
+function tkChip(status, baseStatus) {
+  const base = baseStatus || status;
+  return h('span', { class: `chip ${base === 'open' ? 'info' : base === 'waiting' ? 'warn' : base === 'resolved' || base === 'closed' ? 'ok' : ''}` }, T_STATUS[status] || titleCase(status));
+}
+
+function phoneAlerts(main, t, d) {
+  const list = h('div', { class: 'pc-list' });
+  const crit = d.alerts.filter((a) => a.severity === 'critical').length;
+  const draw = () => {
+    const w = phUI.aq.trim().toLowerCase();
+    const rows = d.alerts.filter((a) => (!phUI.al || a.severity === phUI.al) && (!w || `${a.machine} ${a.customer} ${a.message}`.toLowerCase().includes(w)));
+    list.replaceChildren(...(rows.length ? rows.map((a) => pCard(a.nodeId ? `#/t/${a.tenantId}/device/${a.nodeId}` : `#/t/${a.tenantId}/alerts`,
+      [h('span', { class: `chip ${a.severity === 'critical' ? 'bad' : 'warn'}` }, titleCase(a.severity)), h('span', { class: 'sub' }, ` ${a.customer}`)],
+      a.message, [a.machine || '', ' · ', ago(a.openedAt), a.ackedBy ? ' · acknowledged' : '']))
+      : [h('div', { class: 'empty' }, 'No open alerts.')]));
+  };
+  main.append(h('div', { class: 'ph-head' }, h('h1', {}, 'Alerts')),
+    pChips([['', 'All', d.alerts.length], ['critical', 'Critical', crit], ['warning', 'Warnings', d.alerts.length - crit]], phUI.al, (k) => { phUI.al = k; render(); }),
+    pSearch('Search alerts', phUI.aq, (q) => { phUI.aq = q; draw(); }), list);
+  draw();
+  state.timer = setInterval(() => { if (!modal.open && !document.activeElement?.matches('input')) render(); }, 60_000);
+}
+
+function phoneDevices(main, t, d) {
+  const list = h('div', { class: 'pc-list' });
+  const devs = d.devices.filter((x) => x.managed);
+  const sets = { all: devs, offline: devs.filter((x) => !x.online), alerts: devs.filter((x) => x.alerts) };
+  const draw = () => {
+    const w = phUI.dq.trim().toLowerCase();
+    const rows = (sets[phUI.dv] || devs).filter((x) => !w || `${x.name} ${x.customer} ${x.lastUser?.user || ''} ${(x.lanIps || []).join(' ')}`.toLowerCase().includes(w)).slice(0, 300);
+    list.replaceChildren(...(rows.length ? rows.map((x) => pCard(`#/t/${x.tenantId}/device/${x.id}`,
+      [h('span', { class: `dot ${x.online ? 'on' : ''}` }), h('span', { class: 'sub' }, ` ${x.customer}`)],
+      x.name, [x.os || '', x.lastUser?.user ? ` · ${x.lastUser.user}` : '', x.online ? '' : ` · seen ${x.lastSeen ? ago(x.lastSeen) : 'never'}`],
+      x.alerts ? h('span', { class: `chip ${x.critical ? 'bad' : 'warn'}` }, `${x.alerts} alert${x.alerts === 1 ? '' : 's'}`) : null))
+      : [h('div', { class: 'empty' }, 'No devices.')]));
+  };
+  main.append(h('div', { class: 'ph-head' }, h('h1', {}, 'Devices'), h('span', { class: 'sub' }, `${devs.filter((x) => x.online).length} of ${devs.length} online`)),
+    pChips([['all', 'All', devs.length], ['offline', 'Offline', sets.offline.length], ['alerts', 'With alerts', sets.alerts.length]], phUI.dv, (k) => { phUI.dv = k; render(); }),
+    pSearch('Search devices, users, IPs', phUI.dq, (q) => { phUI.dq = q; draw(); }), list);
+  draw();
+}
+
+function phoneCustomers(main, t, d) {
+  const list = h('div', { class: 'pc-list' });
+  const draw = () => {
+    const w = phUI.cq.trim().toLowerCase();
+    const rows = d.customers.filter((c) => !w || c.name.toLowerCase().includes(w));
+    list.replaceChildren(h('a', { class: 'pc', href: `#/t/${t.id}/overview` }, h('div', { class: 'pc-main' }, h('div', { class: 'pc-title' }, `${t.name}`), h('div', { class: 'pc-sub' }, 'Your organization'))),
+      ...rows.map((c) => h('a', { class: 'pc', href: `#/t/${c.id}/overview` }, orgBadge(c.id, c.name, c.logo, 'pc-logo'),
+        h('div', { class: 'pc-main' }, h('div', { class: 'pc-title' }, c.name), h('div', { class: 'pc-sub' }, `${c.online ?? 0} of ${c.machines ?? 0} devices online${c.openTickets ? ` · ${c.openTickets} open ticket${c.openTickets === 1 ? '' : 's'}` : ''}`)),
+        c.critical ? h('div', { class: 'pc-right' }, h('span', { class: 'chip bad' }, `${c.critical} critical`)) : null)));
+  };
+  main.append(h('div', { class: 'ph-head' }, h('h1', {}, 'Customers'), h('span', { class: 'sub' }, `${d.customers.length}`)), pSearch('Search customers', phUI.cq, (q) => { phUI.cq = q; draw(); }), list);
+  draw();
+}
+
+// "Add Beacon to your home screen": on a phone's browser, until installed or dismissed.
+function installBanner(main) {
+  if (localStorage.getItem('installHide') || localStorage.getItem('installDone')) return;
+  const prov = state.me.provider?.id || state.tenant?.id;
+  const bar = h('div', { class: 'inst-bar' }, h('img', { src: '/icon-192.png', alt: '' }), h('div', {}, h('b', {}, 'Get the Beacon app'), h('div', { class: 'sub' }, 'Add it to your home screen: full screen, with notifications.')),
+    h('a', { class: 'btn sm primary', href: `#/t/${prov}/install` }, 'How'), h('button', { class: 'sm', title: 'Hide', onclick: () => { localStorage.setItem('installHide', '1'); bar.remove(); } }, '✕'));
+  main.prepend(bar);
+}
+async function installPage(main) {
+  const ua = navigator.userAgent, ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1), android = /Android/.test(ua);
+  const step = (n, text) => h('li', {}, h('span', { class: 'inst-n' }, n), h('div', {}, text));
+  main.append(header('Install the Beacon app', 'Beacon on your phone\'s home screen: it opens full screen like any app, stays signed in, and (soon) notifies you about tickets and alerts.'));
+  if (isApp()) return main.append(h('div', { class: 'card' }, h('p', {}, '✓ You\'re using the installed app.')));
+  const iosCard = h('div', { class: 'card inst-card' }, h('h2', {}, ' iPhone or iPad'), h('ol', { class: 'inst-steps' },
+    step(1, ['Open ', h('b', {}, location.host), ' in ', h('b', {}, 'Safari'), ' (it has to be Safari).']),
+    step(2, ['Tap the ', h('b', {}, 'Share'), ' button (the square with an arrow, at the bottom or top).']),
+    step(3, ['Scroll down and tap ', h('b', {}, 'Add to Home Screen'), ', then ', h('b', {}, 'Add'), '.']),
+    step(4, ['Open ', h('b', {}, 'Beacon'), ' from your home screen and sign in.'])),
+  h('p', { class: 'muted small' }, 'Notifications on iPhone need iOS 16.4 or newer and only work in the installed app.'));
+  const andCard = h('div', { class: 'card inst-card' }, h('h2', {}, 'Android'),
+    installEvt ? h('button', { class: 'primary', style: 'margin-bottom:10px', onclick: async () => { installEvt.prompt(); const r = await installEvt.userChoice.catch(() => null); if (r?.outcome === 'accepted') { installEvt = null; toast('Installed: find Beacon on your home screen'); } } }, 'Install Beacon') : null,
+    h('ol', { class: 'inst-steps' },
+      step(1, ['Open ', h('b', {}, location.host), ' in ', h('b', {}, 'Chrome'), '.']),
+      step(2, ['Tap the ', h('b', {}, '⋮'), ' menu at the top right.']),
+      step(3, ['Tap ', h('b', {}, 'Install app'), ' (or ', h('b', {}, 'Add to Home screen'), '), then ', h('b', {}, 'Install'), '.']),
+      step(4, ['Open ', h('b', {}, 'Beacon'), ' from your home screen or app drawer.'])));
+  main.append(...(android ? [andCard, iosCard] : ios ? [iosCard, andCard] : [iosCard, andCard]));
+  if (!ios && !android) main.append(h('div', { class: 'card' }, h('h2', {}, 'On this computer'), h('p', { class: 'muted small' }, 'Chrome and Edge can install Beacon as a desktop app too: look for the install icon at the right end of the address bar.'),
+    h('p', {}, 'Or scan this with your phone\'s camera:'), (() => { const q = h('div', { class: 'inst-qr' }); try { q.innerHTML = qrSvg(`${location.origin}/#/go/install`, 4); } catch { q.textContent = location.origin; } return q; })()));
+}
+
+// Where you're signed in: see each browser or phone, sign one (or all the others) out.
+async function sessionsModal() {
+  const d = await api('GET', '/api/me/sessions');
+  const err = h('div');
+  const list = h('div', { class: 'pc-list' }, d.sessions.map((x) => h('div', { class: 'pc' }, h('div', { class: 'pc-main' },
+    h('div', { class: 'pc-title' }, x.device, x.current ? h('span', { class: 'chip ok', style: 'margin-left:6px' }, 'This one') : null),
+    h('div', { class: 'pc-sub' }, `Signed in ${x.signedInAt ? ago(x.signedInAt) : 'earlier'}${x.lastSeenAt ? ` · last used ${ago(x.lastSeenAt)}` : ''}${x.ip ? ` · ${x.ip}` : ''}`)),
+    x.current ? null : h('button', { class: 'sm', onclick: action(async () => { await api('DELETE', `/api/me/sessions/${x.id}`); toast('Signed out'); closeModal(); sessionsModal(); }, err) }, 'Sign out'))));
+  openModal('Your devices', err, h('p', { class: 'muted small' }, 'Every browser and phone where you\'re signed in. Lost a phone? Sign it out here.'), list,
+    h('div', { class: 'row', style: 'justify-content:space-between;margin-top:14px' },
+      d.sessions.length > 1 ? h('button', { class: 'danger', onclick: action(async () => { const r = await api('DELETE', '/api/me/sessions/others'); toast(`Signed out ${r.ended} other device${r.ended === 1 ? '' : 's'}`); closeModal(); }, err) }, 'Sign out all the others') : h('span'),
+      h('button', { onclick: closeModal }, 'Close')));
+}
 
 // ---------- Notifications (the bell): SLA warnings and contract reminders ----------
 const NOTE_ICON = { sla_breach: ['bad', '!'], sla_risk: ['warn', '⏱'], contract: ['', '📄'] };
@@ -939,6 +1133,7 @@ const ICON = {
   add: () => [svg('path', { d: 'M12 5v14M5 12h14' })],
   search: () => [svg('circle', { cx: 11, cy: 11, r: 6.5 }), svg('path', { d: 'm20 20-4.2-4.2' })],
   home: () => [svg('path', { d: 'M3.5 11 12 4l8.5 7' }), svg('path', { d: 'M5.5 9.5V20h13V9.5' }), svg('path', { d: 'M10 20v-5.5h4V20' })],
+  plus: () => [svg('circle', { cx: 12, cy: 12, r: 8.5 }), svg('path', { d: 'M12 8v8M8 12h8' })],
   more: () => [svg('circle', { cx: 6, cy: 12, r: 1.3 }), svg('circle', { cx: 12, cy: 12, r: 1.3 }), svg('circle', { cx: 18, cy: 12, r: 1.3 })],
   bell: () => [svg('path', { d: 'M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z' }), svg('path', { d: 'M10 20.5a2 2 0 0 0 4 0' })],
   user: () => [svg('circle', { cx: 12, cy: 8, r: 3.6 }), svg('path', { d: 'M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5' })],
@@ -3009,6 +3204,7 @@ const DEV_SORT = {
 async function allDevicesPage(main, t, only = null) {
   if (!only?.t) only = null; // called as a page, the third argument is the admin flag
   const d = await api('GET', '/api/provider/devices');
+  if (isPhone() && !only) return phoneDevices(main, t, d);
   let nodes = new Map(); // one customer: its devices as the customer page knows them (for switching services)
   if (only) {
     d.devices = d.devices.filter((x) => x.tenantId === only.t.id);
@@ -3128,6 +3324,7 @@ async function forwardAlertModal(tid, customer, a) {
 const alUI = { customer: '', sev: '' };
 async function allAlertsPage(main, t) {
   const d = await api('GET', '/api/provider/alerts');
+  if (isPhone()) return phoneAlerts(main, t, d);
   const customers = [...new Map(d.alerts.map((x) => [x.tenantId, x.customer])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const cust = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'All customers'), customers.map(([id, name]) => h('option', { value: id, selected: id === alUI.customer }, name)));
   const sev = h('select', { style: 'width:auto' }, [['', 'All severities'], ['critical', 'Critical'], ['warning', 'Warning']].map(([v, l]) => h('option', { value: v, selected: v === alUI.sev }, l)));
@@ -3984,6 +4181,7 @@ async function ticketsPage(main, t) {
   const f = tkUI.filters || structuredClone(view[2]);
   const needAll = !f.statuses || f.statuses.some((x) => !ACTIVE_ST.includes(x));
   const d = await api('GET', `/api/t/${t.id}/tickets?status=${needAll ? 'all' : 'active'}`);
+  if (isPhone()) return phoneTickets(main, t, d);
   const me = state.me.user.id;
   const tech = d.tech;
   const changedView = !!tkUI.filters;
@@ -5826,6 +6024,7 @@ function fileEditModal(t, f, folders = []) {
 
 async function customersPage(main, t) {
   const d = await api('GET', '/api/provider/customers');
+  if (isPhone()) return phoneCustomers(main, t, d);
   main.append(header('Customers', `Organizations managed by ${t.name}. Click a customer to open its dashboard.`,
     h('a', { class: 'btn', href: `#/t/${t.id}/overview` }, `${t.name} (your organization)`),
     h('button', { class: 'primary', onclick: () => go('#/new-org') }, '+ New customer')));

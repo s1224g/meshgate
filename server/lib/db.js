@@ -1484,6 +1484,15 @@ CREATE TABLE IF NOT EXISTS email_custom_templates (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+-- Which browser or phone each sign-in is on (Your devices: see them, sign one out).
+CREATE TABLE IF NOT EXISTS session_meta (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  agent TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL
+);
 `;
 
 function open(file) {
